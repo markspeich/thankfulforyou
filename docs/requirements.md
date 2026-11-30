@@ -700,6 +700,7 @@ The website should be a practical production tool rather than a marketing site. 
 - Under the selected-order header action row on desktop, the content area should split into two main columns.
 - The left editor column should contain the imported listing details, imported color and quantity, the `Design Text` field, and the preview with connectedness status.
 - In the selected-order editor, the `Design Text` title and textarea should use slightly larger type than the surrounding compact controls so entered personalization is easier to read while editing.
+- Directly under the `Design Text` textarea, show an `Uppercase` checkbox. When checked, the design text is rendered in all uppercase for the preview, connectedness analysis, and exported geometry. The operator's typed text is saved unchanged; the checkbox is a per-design setting saved with the design (default off) and is not part of presets or Copy/Paste Layout. Turning it on or off changes the design's settings signature, so the design must be re-analyzed on Save.
 - The right editor column should begin with the `Preset` card, and `Copy Layout` plus `Paste Layout` should live in that card's ellipses menu rather than a separate utility row.
 - The selected-order editor should split preset selection and global layout settings into two separate cards titled `Preset` and `Global Settings`.
 - The `Preset` card should contain the preset dropdown, while its ellipses menu should contain `Copy Layout`, `Paste Layout`, `Save as New Preset`, `Overwrite`, `Assign Preset to Listing`, and `Reload preset`.

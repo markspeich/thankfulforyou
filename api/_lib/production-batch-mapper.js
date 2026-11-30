@@ -104,6 +104,7 @@ function buildDesignRow(orderItem, { workspaceId, updatedBy }) {
     backing_border_mm: toNumber(settings.backingMm, 3.1),
     weld_exported_design: settings.weldExportedDesign !== false,
     notch_fill: settings.notchFill !== false,
+    uppercase_text: settings.uppercaseText === true,
     global_horizontal_scale: toNumber(settings.globalHorizontalScale, 1),
     global_vertical_scale: toNumber(settings.globalVerticalScale, 1),
     production_status: mapDesignStatusToProductionStatus(orderItem.status),
@@ -224,6 +225,7 @@ function buildOrderItemFromRows({ orderItem, design, designLines }) {
       backingMm: toNumber(design?.backing_border_mm, 3.1),
       weldExportedDesign: design?.weld_exported_design !== false,
       notchFill: design?.notch_fill !== false,
+      uppercaseText: design?.uppercase_text === true,
       globalHorizontalScale: toNumber(design?.global_horizontal_scale, 1),
       globalVerticalScale: toNumber(design?.global_vertical_scale, 1),
       lines: orderedLines.map((line) => {

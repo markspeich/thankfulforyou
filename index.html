@@ -458,10 +458,16 @@
                       </section>
                     </section>
                     <section class="top-card-section top-card-text" aria-label="Design text">
-                      <label class="field compact-field design-text-field">
-                        <span>Design Text</span>
-                        <textarea id="textInput" autocomplete="off" rows="3" placeholder="Enter one or more lines of text"></textarea>
-                      </label>
+                      <div class="design-text-column">
+                        <label class="field compact-field design-text-field">
+                          <span>Design Text</span>
+                          <textarea id="textInput" autocomplete="off" rows="3" placeholder="Enter one or more lines of text"></textarea>
+                        </label>
+                        <label class="check-field design-text-uppercase" for="uppercaseTextInput" title="Render the design text in all uppercase. The typed text is kept as entered.">
+                          <input id="uppercaseTextInput" type="checkbox">
+                          <span>Uppercase</span>
+                        </label>
+                      </div>
                       <label class="field compact-field design-text-field">
                         <span>Notes</span>
                         <textarea id="customNotesInput" autocomplete="off" rows="3" placeholder="Optional export notes"></textarea>

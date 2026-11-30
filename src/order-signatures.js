@@ -31,6 +31,8 @@ function buildSignaturePayload(settings = {}, options = {}) {
     // Notch fill defaults on and is only signed when turned off, so designs
     // saved before the option existed keep their signatures and cached builds.
     ...(settings.notchFill === false ? { notchFill: false } : {}),
+    // Uppercase rendering defaults off and is only signed when turned on.
+    ...(settings.uppercaseText === true ? { uppercaseText: true } : {}),
     lines: normalizeLines(settings.lines).map((line = {}) => {
       if (line.kind === "fixedSvg") {
         return {

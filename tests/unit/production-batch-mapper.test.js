@@ -21,6 +21,23 @@ describe("production batch relational snapshot mapping", () => {
     });
     expect(restored.orderItems.map((item) => item.settings.customNotes)).toEqual(["Pack separately\nCheck clasp", ""]);
   });
+  it("round trips the uppercase text option without rewriting the typed design text", () => {
+    const snapshot = {
+      batch: { id: "batch", workspaceId: "workspace" },
+      activeOrderItemId: "first",
+      orderItems: [true, undefined].map((uppercaseText, index) => ({
+        id: index ? "second" : "first", text: "Ada Lovelace", settings: { uppercaseText, lines: [] },
+      })),
+    };
+    const rows = buildProductionBatchRowsFromSnapshot(snapshot);
+    expect(rows.designs.map((design) => [design.design_text, design.uppercase_text]))
+      .toEqual([["Ada Lovelace", true], ["Ada Lovelace", false]]);
+    const restored = buildSnapshotFromProductionBatchRows({
+      ...rows, designs: rows.designs.map((design, index) => ({ ...design, id: `design-${index}` })),
+    });
+    expect(restored.orderItems.map((item) => [item.settings.text, item.settings.uppercaseText]))
+      .toEqual([["Ada Lovelace", true], ["Ada Lovelace", false]]);
+  });
   it("splits a saved batch snapshot into order item, design, and design line rows", () => {
     const snapshot = {
       batch: { id: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" },
@@ -125,6 +142,7 @@ describe("production batch relational snapshot mapping", () => {
       backing_border_mm: 3.1,
       weld_exported_design: true,
       notch_fill: false,
+      uppercase_text: false,
       global_horizontal_scale: 1.1,
       global_vertical_scale: 0.95,
       production_status: "saved",
@@ -308,6 +326,7 @@ describe("production batch relational snapshot mapping", () => {
             backingMm: 3.1,
             weldExportedDesign: true,
             notchFill: false,
+            uppercaseText: false,
             globalHorizontalScale: 1.1,
             globalVerticalScale: 0.95,
             lines: [

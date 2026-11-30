@@ -2264,6 +2264,17 @@ button:disabled {
   min-width: 0;
 }
 
+.design-text-column {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  align-content: start;
+}
+
+.design-text-uppercase {
+  font-size: 0.86rem;
+}
+
 .listing-reference-header {
   display: flex;
   align-items: center;

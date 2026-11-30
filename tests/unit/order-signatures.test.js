@@ -25,6 +25,14 @@ describe("order signatures", () => {
     expect(getSettingsSignatureCandidates({ ...settings, notchFill: false })
       .some((signature) => oldSignatures.includes(signature))).toBe(false);
   });
+  it("signs uppercase text only when turned on so existing designs keep their signatures", () => {
+    const settings = { text: "Ada", lines: [] };
+    expect(buildSettingsSignature({ ...settings, uppercaseText: false })).toBe(buildSettingsSignature(settings));
+    expect(buildSettingsSignature({ ...settings, uppercaseText: true })).not.toBe(buildSettingsSignature(settings));
+    const oldSignatures = getSettingsSignatureCandidates(settings);
+    expect(getSettingsSignatureCandidates({ ...settings, uppercaseText: true })
+      .some((signature) => oldSignatures.includes(signature))).toBe(false);
+  });
   it("includes lockTextHeight, horizontalScale, and font bridging policy in the current signature format", () => {
     const signature = buildSettingsSignature({
       text: "Mark\nRN",

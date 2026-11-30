@@ -471,6 +471,7 @@ const presetInput = document.querySelector("#presetInput");
 const presetListingIndicator = document.querySelector("#presetListingIndicator");
 const weldExportedDesignInput = document.querySelector("#weldExportedDesignInput");
 const notchFillInput = document.querySelector("#notchFillInput");
+const uppercaseTextInput = document.querySelector("#uppercaseTextInput");
 const boundingSizePresetInput = document.querySelector("#boundingSizePresetInput");
 const globalHorizontalScaleInput = document.querySelector("#globalHorizontalScaleInput");
 const globalHorizontalScaleOutput = document.querySelector("#globalHorizontalScaleOutput");
@@ -1571,6 +1572,8 @@ function normalizeSettings(settings = {}) {
       : presetBaseSettings.weldExportedDesign,
     // Temporary per-design backing option; deliberately not part of presets.
     notchFill: settings.notchFill !== false,
+    // Per-design rendering option; the typed text itself is never rewritten.
+    uppercaseText: settings.uppercaseText === true,
     lines: buildNormalizedLineSettings(rawLines, configuredLines, presetId).map(applyFontBridgePolicy),
   };
 }
@@ -9669,6 +9672,7 @@ function getCurrentSettings() {
     backingMm: Number(backingInput.value),
     weldExportedDesign: weldExportedDesignInput.checked,
     notchFill: notchFillInput.checked,
+    uppercaseText: uppercaseTextInput.checked,
     lines,
   });
 }
@@ -9683,6 +9687,7 @@ function applySettings(settings) {
   }
   weldExportedDesignInput.checked = normalized.weldExportedDesign;
   notchFillInput.checked = normalized.notchFill;
+  uppercaseTextInput.checked = normalized.uppercaseText;
   backingInput.value = String(normalized.backingMm);
   updateBackingOutput();
   renderLineControls(normalized);
@@ -10566,7 +10571,7 @@ function rebaseFontAliasDraftSettings({ draftSettings, previousPublishedSettings
     }
   }
   const rebased = { ...latest };
-  for (const key of ["presetId", "boundingSizePresetId", "backingMm", "weldExportedDesign", "notchFill", "customNotes"]) {
+  for (const key of ["presetId", "boundingSizePresetId", "backingMm", "weldExportedDesign", "notchFill", "uppercaseText", "customNotes"]) {
     if (settingsValueChanged(draft[key], previous[key])) rebased[key] = draft[key];
   }
 
@@ -14544,8 +14549,12 @@ async function copyAllOrders() {
   }
 }
 
+function getRenderedDesignText(normalized) {
+  return normalized.uppercaseText ? normalized.text.toUpperCase() : normalized.text;
+}
+
 function assembleOrderLayout(normalized, sourceLines, fitScale, fitted, guide) {
-  const text = normalized.text.trim();
+  const text = getRenderedDesignText(normalized).trim();
   const lineScaleFactors = computeLineScaleFactors(sourceLines, fitScale);
   const {
     lines: fittedLines,
@@ -14611,10 +14620,11 @@ function assembleOrderLayout(normalized, sourceLines, fitScale, fitted, guide) {
 function buildOrderLayout(settings) {
   const normalized = normalizeSettings(settings);
   const guide = resolveBoundingSizePreset(normalized.boundingSizePresetId);
-  const { lines } = measureTextLayoutForFit(normalized.text, normalized.lines);
+  const renderedText = getRenderedDesignText(normalized);
+  const { lines } = measureTextLayoutForFit(renderedText, normalized.lines);
   let fitScale = computeMixedFitScale(lines, guide);
   let scaledLineSettings = buildScaledLineSettings(lines, fitScale);
-  let fitted = measureTextLayoutForFit(normalized.text, scaledLineSettings);
+  let fitted = measureTextLayoutForFit(renderedText, scaledLineSettings);
   let layout = assembleOrderLayout(normalized, lines, fitScale, fitted, guide);
 
   for (let index = 0; index < 8; index += 1) {
@@ -14631,7 +14641,7 @@ function buildOrderLayout(settings) {
 
     const nextFitScale = fitScale * residualFitScale;
     const nextScaledLineSettings = buildScaledLineSettings(lines, nextFitScale);
-    const nextFitted = measureTextLayoutForFit(normalized.text, nextScaledLineSettings);
+    const nextFitted = measureTextLayoutForFit(renderedText, nextScaledLineSettings);
     const nextLayout = assembleOrderLayout(normalized, lines, nextFitScale, nextFitted, guide);
 
     if (residualFitScale > 1) {
@@ -14878,6 +14888,10 @@ weldExportedDesignInput.addEventListener("input", () => {
   updateActiveOrderFromControls();
 });
 notchFillInput.addEventListener("input", () => {
+  render();
+  updateActiveOrderFromControls();
+});
+uppercaseTextInput.addEventListener("input", () => {
   render();
   updateActiveOrderFromControls();
 });
