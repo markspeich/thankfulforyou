@@ -65,8 +65,35 @@ describe("Etsy transaction normalizer", () => {
       },
     });
 
-    expect(result.source.colorName).toBe("Leopard");
+    expect(result.source.colorName).toBe("Pattern: Leopard");
     expect(result.source.textColorName).toBe("Pink");
+  });
+
+  it("prefixes colors from any label containing Pattern, but not from Color labels", () => {
+    const fromPatternChoice = normalizeEtsyTransaction({
+      receipt: {},
+      transaction: { transaction_id: 990, variations: [{ formatted_name: "Pattern Choice", formatted_value: "Cow Print" }] },
+    });
+    const alreadyPrefixed = normalizeEtsyTransaction({
+      receipt: {},
+      transaction: { transaction_id: 991, variations: [{ formatted_name: "pattern", formatted_value: "Pattern: Leopard" }] },
+    });
+    const fromColor = normalizeEtsyTransaction({
+      receipt: {},
+      transaction: { transaction_id: 992, variations: [
+        { formatted_name: "Color", formatted_value: "Pink" },
+        { formatted_name: "Pattern", formatted_value: "Leopard" },
+      ] },
+    });
+    const blankPattern = normalizeEtsyTransaction({
+      receipt: {},
+      transaction: { transaction_id: 993, variations: [{ formatted_name: "Pattern", formatted_value: "" }] },
+    });
+
+    expect(fromPatternChoice.source.colorName).toBe("Pattern: Cow Print");
+    expect(alreadyPrefixed.source.colorName).toBe("Pattern: Leopard");
+    expect(fromColor.source.colorName).toBe("Pink");
+    expect(blankPattern.source.colorName).toBe("");
   });
 
   it("leaves text color blank when the listing does not specify one", () => {

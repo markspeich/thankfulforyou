@@ -7,6 +7,9 @@ const FONT_LABEL_PATTERN = /\bfont\b/i;
 const FONT_LINE_LABEL_PATTERN = /\bline\s*(\d+)\b/i;
 // Some listings name the backing color "Pattern"; it means the same thing as Color.
 const COLOR_LABEL_ALIASES = new Set(["color", "heart color", "pattern"]);
+// Colors from any label containing "Pattern" are stored as "Pattern: <value>".
+const PATTERN_LABEL_PATTERN = /pattern/i;
+const PATTERN_COLOR_PREFIX = "Pattern: ";
 const TEXT_COLOR_LABEL_ALIASES = new Set(["text color", "text colour"]);
 
 function text(value) { return normalizeImportedText(value); }
@@ -129,8 +132,13 @@ export function normalizeEtsyTransaction({ receipt = {}, transaction = {}, listi
   const listingId = id(transaction.listing_id ?? listing.listing_id);
   const transactionId = id(transaction.transaction_id);
   const variationLabel = (variation) => text(variation.formatted_name).toLowerCase();
-  const color = variations.find((variation) => COLOR_LABEL_ALIASES.has(variationLabel(variation)));
-  const colorName = text(color?.formatted_value);
+  const color = variations.find((variation) => COLOR_LABEL_ALIASES.has(variationLabel(variation)))
+    ?? variations.find((variation) => PATTERN_LABEL_PATTERN.test(variationLabel(variation)));
+  const rawColorName = text(color?.formatted_value);
+  const colorName = rawColorName && color && PATTERN_LABEL_PATTERN.test(variationLabel(color))
+    && !rawColorName.toLowerCase().startsWith(PATTERN_COLOR_PREFIX.toLowerCase())
+    ? `${PATTERN_COLOR_PREFIX}${rawColorName}`
+    : rawColorName;
   const textColor = variations.find((variation) => TEXT_COLOR_LABEL_ALIASES.has(variationLabel(variation)));
   // Raw listing value; the order store resolves the White/Black default when it is blank.
   const textColorName = text(textColor?.formatted_value);
