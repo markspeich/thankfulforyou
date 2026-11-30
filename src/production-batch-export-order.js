@@ -33,7 +33,9 @@ export function buildBatchExportSources(designs) {
 }
 
 function importedColorGroup(colorName) {
-  if (!colorName) return 3;
+  if (!colorName) return 4;
+  // Pattern backings ("Pattern: Leopard") export after every other color group.
+  if (/^pattern\b/i.test(colorName)) return 3;
   if (/glitter/i.test(colorName)) return 1;
   if (/mirror/i.test(colorName)) return 2;
   return 0;

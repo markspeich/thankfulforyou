@@ -28,6 +28,22 @@ describe("production batch export ordering", () => {
     expect(designs).toEqual(original);
   });
 
+  test("puts colors starting with Pattern after mirror and before missing colors", () => {
+    const designs = [
+      { id: "patternZ", source: { colorName: "Pattern: Zebra" } },
+      { id: "blank", source: { colorName: "" } },
+      { id: "patternGlitter", source: { colorName: " pattern: Glitter Leopard" } },
+      { id: "mirror", source: { colorName: "Mirror Gold" } },
+      { id: "glitter", source: { colorName: "Glitter Pink" } },
+      { id: "solidMentionsPattern", source: { colorName: "Blue Pattern" } },
+      { id: "solid", source: { colorName: "Amber" } },
+    ];
+
+    expect(sortDesignsByImportedColor(designs).map(({ id }) => id)).toEqual([
+      "solid", "solidMentionsPattern", "glitter", "mirror", "patternGlitter", "patternZ", "blank",
+    ]);
+  });
+
   test("sorts design instances by trimmed case-insensitive color while keeping blanks last and ties stable", () => {
     const designs = [
       { id: "first", source: { colorName: "  blue  " } },
