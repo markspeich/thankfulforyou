@@ -131,6 +131,7 @@ function buildPresetSnapshot({ presets, lineRules, assignments, sizeGuides }) {
           ...(preset.default_size_guide_id ? { boundingSizePresetId: preset.default_size_guide_id } : {}),
           backingMm: preset.backing_border_mm,
           weldExportedDesign: preset.weld_exported_design,
+          uppercaseText: preset.uppercase_text === true,
           globalHorizontalScale: preset.global_horizontal_scale,
           globalVerticalScale: preset.global_vertical_scale,
         },
@@ -201,7 +202,7 @@ export async function loadPresetSnapshot(workspaceKey) {
   ] = await Promise.all([
     supabase
       .from("presets")
-      .select("id, workspace_id, name, default_size_guide_id, backing_border_mm, weld_exported_design, global_horizontal_scale, global_vertical_scale, fixed_items_json, fixed_designs_json, is_default, updated_at")
+      .select("id, workspace_id, name, default_size_guide_id, backing_border_mm, weld_exported_design, uppercase_text, global_horizontal_scale, global_vertical_scale, fixed_items_json, fixed_designs_json, is_default, updated_at")
       .eq("workspace_id", workspaceId)
       .order("name", { ascending: true }),
     supabase
@@ -282,6 +283,7 @@ export async function savePresetSnapshot(workspaceKey, snapshot) {
     default_size_guide_id: preset.globalDefaults?.boundingSizePresetId ?? null,
     backing_border_mm: preset.globalDefaults?.backingMm ?? 3.1,
     weld_exported_design: preset.globalDefaults?.weldExportedDesign !== false,
+    uppercase_text: preset.globalDefaults?.uppercaseText === true,
     global_horizontal_scale: preset.globalDefaults?.globalHorizontalScale ?? 1,
     global_vertical_scale: preset.globalDefaults?.globalVerticalScale ?? 1,
     fixed_items_json: preset.fixedItems || [],

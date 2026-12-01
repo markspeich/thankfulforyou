@@ -4,6 +4,7 @@ const GLOBAL_SETTING_KEYS = [
   "backingMm",
   "weldExportedDesign",
   "notchFill",
+  "uppercaseText",
 ];
 
 const LINE_SETTING_KEYS = [

@@ -3,6 +3,20 @@ import { describe, expect, it, vi } from "vitest";
 import { buildReloadedPresetSettings } from "../../src/preset-selection.js";
 
 describe("preset selection", () => {
+  it("resets uppercase text to the selected preset's default", () => {
+    const result = buildReloadedPresetSettings({
+      settings: { text: "Avery", presetId: "preset-old", uppercaseText: false, lines: [] },
+      presetId: "preset-caps",
+      normalizeSettings: (settings) => ({ ...settings }),
+      getPresetBaseSettings: () => ({ backingMm: 3.1, weldExportedDesign: true, uppercaseText: true }),
+      buildPresetLines: () => [{ fontId: "candlepin" }],
+      createDefaultLineSettings: () => ({}),
+      getRawTextLines: () => ["Avery"],
+    });
+
+    expect(result.uppercaseText).toBe(true);
+    expect(result.text).toBe("Avery");
+  });
   it("rebuilds all layout settings from the selected preset while preserving the current text", () => {
     const normalizeSettings = vi.fn((settings) => ({
       text: settings.text ?? "Avery\nRN",

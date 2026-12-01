@@ -208,6 +208,7 @@ const PREVIEW_INNER_GUIDE_INSET_X_MM = (PREVIEW_BOX_WIDTH_MM - PREVIEW_INNER_GUI
 const PREVIEW_INNER_GUIDE_INSET_Y_MM = (PREVIEW_BOX_HEIGHT_MM - PREVIEW_INNER_GUIDE_HEIGHT_MM) / 2;
 const DEFAULT_ZOOM = 3;
 const DEFAULT_WELD_EXPORTED_DESIGN = true;
+const DEFAULT_UPPERCASE_TEXT = false;
 const TEXT_HEIGHT_MIN_MM = 5;
 const WORKFLOW_ALERT_AUTOHIDE_MS = Object.freeze({
   pending: 3200,
@@ -530,6 +531,7 @@ const savePresetButton = document.querySelector("#savePresetButton");
 const cancelPresetButton = document.querySelector("#cancelPresetButton");
 const deletePresetButton = document.querySelector("#deletePresetButton");
 const presetWeldExportedDesignInput = document.querySelector("#presetWeldExportedDesignInput");
+const presetUppercaseTextInput = document.querySelector("#presetUppercaseTextInput");
 const presetBoundingSizePresetInput = document.querySelector("#presetBoundingSizePresetInput");
 const presetGlobalHorizontalScaleInput = document.querySelector("#presetGlobalHorizontalScaleInput");
 const presetGlobalHorizontalScaleOutput = document.querySelector("#presetGlobalHorizontalScaleOutput");
@@ -1220,6 +1222,9 @@ function getPresetBaseSettings(presetId) {
     weldExportedDesign: typeof globalDefaults.weldExportedDesign === "boolean"
       ? globalDefaults.weldExportedDesign
       : DEFAULT_WELD_EXPORTED_DESIGN,
+    uppercaseText: typeof globalDefaults.uppercaseText === "boolean"
+      ? globalDefaults.uppercaseText
+      : DEFAULT_UPPERCASE_TEXT,
   };
 }
 
@@ -1572,8 +1577,11 @@ function normalizeSettings(settings = {}) {
       : presetBaseSettings.weldExportedDesign,
     // Temporary per-design backing option; deliberately not part of presets.
     notchFill: settings.notchFill !== false,
-    // Per-design rendering option; the typed text itself is never rewritten.
-    uppercaseText: settings.uppercaseText === true,
+    // Rendering option defaulted from the preset; the typed text itself is never
+    // rewritten. A design without its own value (e.g. a fresh import) follows its preset.
+    uppercaseText: typeof settings.uppercaseText === "boolean"
+      ? settings.uppercaseText
+      : presetBaseSettings.uppercaseText,
     lines: buildNormalizedLineSettings(rawLines, configuredLines, presetId).map(applyFontBridgePolicy),
   };
 }
@@ -1927,6 +1935,7 @@ function createPresetEditorDraft(preset, options = {}) {
           backingMm: DEFAULT_BACKING_MM,
           boundingSizePresetId: DEFAULT_BOUNDING_SIZE_PRESET_ID,
           weldExportedDesign: DEFAULT_WELD_EXPORTED_DESIGN,
+          uppercaseText: DEFAULT_UPPERCASE_TEXT,
           lines: [],
         },
       });
@@ -1988,6 +1997,9 @@ function normalizePresetGlobalDefaults(globalDefaults = {}) {
     weldExportedDesign: typeof globalDefaults.weldExportedDesign === "boolean"
       ? globalDefaults.weldExportedDesign
       : DEFAULT_WELD_EXPORTED_DESIGN,
+    uppercaseText: typeof globalDefaults.uppercaseText === "boolean"
+      ? globalDefaults.uppercaseText
+      : DEFAULT_UPPERCASE_TEXT,
   };
 }
 
@@ -2368,6 +2380,7 @@ function syncPresetEditorDraftFromControls() {
           boundingSizePresetId: presetBoundingSizePresetInput?.value,
           backingMm: presetBackingInput?.value,
           weldExportedDesign: presetWeldExportedDesignInput?.checked,
+          uppercaseText: presetUppercaseTextInput?.checked,
         }),
       },
       lineDefaults,
@@ -2651,6 +2664,9 @@ function renderPresetEditorEmptyState() {
   if (presetWeldExportedDesignInput) {
     presetWeldExportedDesignInput.checked = DEFAULT_WELD_EXPORTED_DESIGN;
   }
+  if (presetUppercaseTextInput) {
+    presetUppercaseTextInput.checked = DEFAULT_UPPERCASE_TEXT;
+  }
   if (presetBoundingSizePresetInput) {
     presetBoundingSizePresetInput.value = DEFAULT_BOUNDING_SIZE_PRESET_ID;
   }
@@ -2702,6 +2718,9 @@ function renderPresetEditorDraft() {
   presetDraftNameInput.placeholder = selectedPresetId ? DEFAULT_PRESET_NAME_PLACEHOLDER : "Enter preset name";
   if (presetWeldExportedDesignInput) {
     presetWeldExportedDesignInput.checked = globalDefaults.weldExportedDesign;
+  }
+  if (presetUppercaseTextInput) {
+    presetUppercaseTextInput.checked = globalDefaults.uppercaseText;
   }
   if (presetBoundingSizePresetInput) {
     presetBoundingSizePresetInput.value = globalDefaults.boundingSizePresetId;
@@ -15105,6 +15124,9 @@ presetGlobalVerticalScaleInput?.addEventListener("input", () => {
   });
 });
 presetWeldExportedDesignInput?.addEventListener("input", () => {
+  updatePresetSaveButtonState();
+});
+presetUppercaseTextInput?.addEventListener("input", () => {
   updatePresetSaveButtonState();
 });
 newSizePresetButton?.addEventListener("click", startNewSizePresetDraft);

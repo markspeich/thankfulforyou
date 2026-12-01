@@ -458,16 +458,10 @@
                       </section>
                     </section>
                     <section class="top-card-section top-card-text" aria-label="Design text">
-                      <div class="design-text-column">
-                        <label class="field compact-field design-text-field">
-                          <span>Design Text</span>
-                          <textarea id="textInput" autocomplete="off" rows="3" placeholder="Enter one or more lines of text"></textarea>
-                        </label>
-                        <label class="check-field design-text-uppercase" for="uppercaseTextInput" title="Render the design text in all uppercase. The typed text is kept as entered.">
-                          <input id="uppercaseTextInput" type="checkbox">
-                          <span>Uppercase</span>
-                        </label>
-                      </div>
+                      <label class="field compact-field design-text-field">
+                        <span>Design Text</span>
+                        <textarea id="textInput" autocomplete="off" rows="3" placeholder="Enter one or more lines of text"></textarea>
+                      </label>
                       <label class="field compact-field design-text-field">
                         <span>Notes</span>
                         <textarea id="customNotesInput" autocomplete="off" rows="3" placeholder="Optional export notes"></textarea>
@@ -640,6 +634,11 @@
                     <label class="check-field" for="notchFillInput" title="Fills deep, narrow notches where neighboring letters' backing borders barely meet. Applied when the design is analyzed on Save.">
                       <input id="notchFillInput" type="checkbox" checked>
                       <span>Notch fill</span>
+                    </label>
+
+                    <label class="check-field" for="uppercaseTextInput" title="Render the design text in all uppercase. The typed text is kept as entered. Defaults from the preset.">
+                      <input id="uppercaseTextInput" type="checkbox">
+                      <span>Uppercase</span>
                     </label>
                   </section>
 
@@ -843,6 +842,10 @@
                       <label class="check-field" for="presetWeldExportedDesignInput">
                         <input id="presetWeldExportedDesignInput" type="checkbox" checked>
                         <span>Weld Exported Design</span>
+                      </label>
+                      <label class="check-field" for="presetUppercaseTextInput" title="Render design text in all uppercase for designs using this preset.">
+                        <input id="presetUppercaseTextInput" type="checkbox">
+                        <span>Uppercase</span>
                       </label>
                       <label class="field compact-field" for="presetBoundingSizePresetInput">
                         <span>Size Guide</span>

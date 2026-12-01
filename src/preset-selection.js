@@ -24,6 +24,7 @@ export function buildReloadedPresetSettings({
     boundingSizePresetId: presetBaseSettings.boundingSizePresetId,
     backingMm: presetBaseSettings.backingMm,
     weldExportedDesign: presetBaseSettings.weldExportedDesign,
+    uppercaseText: presetBaseSettings.uppercaseText === true,
     lines: [
       ...buildPresetLines(presetId, rawLines.length, createDefaultLineSettings, { listingId }),
       ...getPresetFixedItems(presetId),

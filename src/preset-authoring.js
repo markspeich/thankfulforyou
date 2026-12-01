@@ -133,6 +133,7 @@ export function inferPresetDefinitionFromSettings({ name, settings }) {
       boundingSizePresetId: settings?.boundingSizePresetId,
       backingMm: settings?.backingMm,
       weldExportedDesign: settings?.weldExportedDesign,
+      uppercaseText: settings?.uppercaseText === true,
     },
     lineDefaults: shared,
     lineRules:

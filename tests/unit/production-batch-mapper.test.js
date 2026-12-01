@@ -30,13 +30,14 @@ describe("production batch relational snapshot mapping", () => {
       })),
     };
     const rows = buildProductionBatchRowsFromSnapshot(snapshot);
+    // An unset value stays null so the design keeps following its preset's default.
     expect(rows.designs.map((design) => [design.design_text, design.uppercase_text]))
-      .toEqual([["Ada Lovelace", true], ["Ada Lovelace", false]]);
+      .toEqual([["Ada Lovelace", true], ["Ada Lovelace", null]]);
     const restored = buildSnapshotFromProductionBatchRows({
       ...rows, designs: rows.designs.map((design, index) => ({ ...design, id: `design-${index}` })),
     });
     expect(restored.orderItems.map((item) => [item.settings.text, item.settings.uppercaseText]))
-      .toEqual([["Ada Lovelace", true], ["Ada Lovelace", false]]);
+      .toEqual([["Ada Lovelace", true], ["Ada Lovelace", null]]);
   });
   it("splits a saved batch snapshot into order item, design, and design line rows", () => {
     const snapshot = {
@@ -142,7 +143,7 @@ describe("production batch relational snapshot mapping", () => {
       backing_border_mm: 3.1,
       weld_exported_design: true,
       notch_fill: false,
-      uppercase_text: false,
+      uppercase_text: null,
       global_horizontal_scale: 1.1,
       global_vertical_scale: 0.95,
       production_status: "saved",
@@ -326,7 +327,7 @@ describe("production batch relational snapshot mapping", () => {
             backingMm: 3.1,
             weldExportedDesign: true,
             notchFill: false,
-            uppercaseText: false,
+            uppercaseText: null,
             globalHorizontalScale: 1.1,
             globalVerticalScale: 0.95,
             lines: [

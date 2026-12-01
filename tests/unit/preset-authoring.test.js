@@ -62,6 +62,7 @@ describe("preset authoring", () => {
     expect(preset.globalDefaults).toEqual({
       backingMm: 2.2,
       weldExportedDesign: true,
+      uppercaseText: false,
     });
     expect(preset.lineDefaults).toEqual({
       bridgeMm: 0.5,

@@ -219,7 +219,7 @@ function normalizeDesign(row, lines) {
     backingBorderMm: toNumber(row.backing_border_mm, 3.1),
     weldExportedDesign: row.weld_exported_design !== false,
     notchFill: row.notch_fill !== false,
-    uppercaseText: row.uppercase_text === true,
+    uppercaseText: typeof row.uppercase_text === "boolean" ? row.uppercase_text : null,
     globalHorizontalScale: toNumber(row.global_horizontal_scale, 1),
     globalVerticalScale: toNumber(row.global_vertical_scale, 1),
     productionStatus: row.production_status ?? "draft",

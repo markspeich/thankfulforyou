@@ -338,6 +338,9 @@ function normalizePresetDefinition(definition = {}) {
           ...(Object.hasOwn(definition.globalDefaults, "weldExportedDesign")
             ? { weldExportedDesign: definition.globalDefaults.weldExportedDesign }
             : {}),
+          ...(Object.hasOwn(definition.globalDefaults, "uppercaseText")
+            ? { uppercaseText: definition.globalDefaults.uppercaseText === true }
+            : {}),
         }
       : {},
     lineDefaults: sanitizeLineSettings(definition.lineDefaults),
