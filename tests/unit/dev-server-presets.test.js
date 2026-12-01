@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { request } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 
 import { buildApiQuery } from "../../tools/dev_server_request.mjs";
 
@@ -13,6 +16,8 @@ import {
 } from "../../tools/dev_port.mjs";
 
 const sessions = [];
+const stateDir = mkdtempSync(join(tmpdir(), "dev-server-state-"));
+afterAll(() => rmSync(stateDir, { recursive: true, force: true }));
 const reservedPorts = new Set();
 
 async function reserveAvailableDevServerTestPort() {
@@ -41,6 +46,8 @@ function startDevServer(port) {
       env: {
         ...process.env,
         PORT: String(port),
+        // Keep this throwaway server out of the worktree's real .local/dev-server.json.
+        DEV_SERVER_STATE_PATH: join(stateDir, `dev-server-${port}.json`),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

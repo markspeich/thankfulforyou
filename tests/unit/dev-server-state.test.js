@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   clearDevServerPid,
   readDevServerState,
+  resolveDevServerStatePath,
   writeDevServerState,
 } from "../../tools/dev_server_state.mjs";
 
@@ -47,5 +48,15 @@ describe("dev server state", () => {
         test: { port: 4679 },
       },
     });
+  });
+});
+
+describe("dev server state path override", () => {
+  it("uses DEV_SERVER_STATE_PATH instead of the worktree state file when set", () => {
+    const cwd = makeTempCwd();
+    expect(resolveDevServerStatePath(cwd, {})).toBe(join(cwd, ".local", "dev-server.json"));
+    expect(resolveDevServerStatePath(cwd, { DEV_SERVER_STATE_PATH: "  " })).toBe(join(cwd, ".local", "dev-server.json"));
+    const override = join(cwd, "isolated", "state.json");
+    expect(resolveDevServerStatePath(cwd, { DEV_SERVER_STATE_PATH: override })).toBe(override);
   });
 });

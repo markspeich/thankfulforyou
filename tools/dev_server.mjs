@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { buildPublicAppConfigScript } from "./app_config.mjs";
 import { allocateDevPort } from "./dev_port.mjs";
 import { buildApiQuery } from "./dev_server_request.mjs";
-import { clearDevServerPid, mergeDevServerState, readDevServerState } from "./dev_server_state.mjs";
+import { clearDevServerPid, DEV_SERVER_IDENTITY_PATH, mergeDevServerState, readDevServerState } from "./dev_server_state.mjs";
 import { attachRequestAbort } from "./dev_server_abort.mjs";
 import { buildLocalServerInfo, formatLocalServerInfo } from "./local_server_info.mjs";
 
@@ -151,6 +151,14 @@ async function loadBundledPresetSnapshot() {
 
 const server = createServer(async (request, response) => {
   const requestUrl = new URL(request.url || "/", `http://localhost:${port}`);
+
+  // Lets `npm run stop:local` confirm which worktree owns this server before
+  // stopping it, even when the recorded state is stale.
+  if (requestUrl.pathname === DEV_SERVER_IDENTITY_PATH) {
+    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(JSON.stringify({ worktreeRoot: root, pid: process.pid, parentPid: process.ppid, role: serverRole, port }));
+    return;
+  }
 
   if (requestUrl.pathname === "/app-config.js") {
     response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });

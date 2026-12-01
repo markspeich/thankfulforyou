@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-export function resolveDevServerStatePath(cwd = process.cwd()) {
-  return join(resolve(cwd), ".local", "dev-server.json");
+// DEV_SERVER_STATE_PATH lets throwaway servers (such as ones spawned by tests)
+// record their state somewhere other than the worktree's real state file.
+export const DEV_SERVER_IDENTITY_PATH = "/__dev-server";
+
+export function resolveDevServerStatePath(cwd = process.cwd(), env = process.env) {
+  const override = typeof env?.DEV_SERVER_STATE_PATH === "string" ? env.DEV_SERVER_STATE_PATH.trim() : "";
+  return override ? resolve(override) : join(resolve(cwd), ".local", "dev-server.json");
 }
 
 export function readDevServerState({ cwd = process.cwd(), statePath = resolveDevServerStatePath(cwd) } = {}) {
