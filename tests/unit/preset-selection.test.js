@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { overlayCustomerFontsOnLines } from "../../src/amazon-customer-fonts.js";
 import { buildReloadedPresetSettings } from "../../src/preset-selection.js";
 
 describe("preset selection", () => {
@@ -197,6 +198,34 @@ describe("preset selection", () => {
     expect(result.lines).toEqual([
       { fontId: "skywalk" },
       { fontId: "somekind" },
+    ]);
+  });
+
+  it("re-applies customer font selections to rebuilt text lines but not fixed items", () => {
+    const fontOptions = [{ id: "skywalk", label: "Skywalk" }, { id: "somekind", label: "Somekind" }, { id: "preset-font", label: "Preset Font" }];
+    const fontAliases = [{ aliasName: "Skywalker", normalizedAlias: "skywalker", fontId: "skywalk" }];
+
+    const result = buildReloadedPresetSettings({
+      settings: { text: "Jenn\nLPN", presetId: null, lines: [] },
+      presetId: "preset-manual",
+      normalizeSettings: (settings) => ({ ...settings }),
+      getPresetBaseSettings: () => ({ backingMm: 3, weldExportedDesign: true }),
+      buildPresetLines: () => [{ fontId: "preset-font" }, { fontId: "somekind" }],
+      getPresetFixedItems: () => [{ kind: "fixedSvg", fontId: "preset-font" }],
+      createDefaultLineSettings: () => ({}),
+      getRawTextLines: () => ["Jenn", "LPN"],
+      applyTextLineOverrides: (lines) => overlayCustomerFontsOnLines(
+        lines,
+        [{ lineIndex: 0, name: "Skywalker" }, { lineIndex: 2, name: "Skywalker" }],
+        fontOptions,
+        fontAliases,
+      ),
+    });
+
+    expect(result.lines).toEqual([
+      { fontId: "skywalk" },
+      { fontId: "somekind" },
+      { kind: "fixedSvg", fontId: "preset-font" },
     ]);
   });
 });

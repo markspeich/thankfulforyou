@@ -9,6 +9,8 @@ export function buildReloadedPresetSettings({
   getPresetFixedItems = () => [],
   createDefaultLineSettings,
   getRawTextLines,
+  // Re-applies per-order choices (such as customer font selections) to the rebuilt text lines.
+  applyTextLineOverrides = (lines) => lines,
 }) {
   const normalized = normalizeSettings(settings);
   const nextText = typeof fixedDesignText === "string" && fixedDesignText.trim()
@@ -26,7 +28,7 @@ export function buildReloadedPresetSettings({
     weldExportedDesign: presetBaseSettings.weldExportedDesign,
     uppercaseText: presetBaseSettings.uppercaseText === true,
     lines: [
-      ...buildPresetLines(presetId, rawLines.length, createDefaultLineSettings, { listingId }),
+      ...applyTextLineOverrides(buildPresetLines(presetId, rawLines.length, createDefaultLineSettings, { listingId })),
       ...getPresetFixedItems(presetId),
     ],
   });

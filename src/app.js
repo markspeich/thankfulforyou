@@ -9728,6 +9728,12 @@ function applyPresetSelection(presetId) {
     getPresetFixedItems,
     createDefaultLineSettings,
     getRawTextLines,
+    applyTextLineOverrides: (lines) => overlayCustomerFontsOnLines(
+      lines,
+      activeOrder?.source?.customerFontSelections,
+      FONT_OPTIONS,
+      workspaceFontAliases,
+    ),
   });
 
   const previousSettingsSignature = activeOrder ? buildSettingsSignature(activeOrder.settings) : null;

@@ -1863,7 +1863,9 @@ test("reapplies imported customer fonts when assigning a preset to a listing", a
   await page.goto("/production-batch");
 
   await page.locator("#presetInput").selectOption("preset-c3e8a1d7f520");
-  await expect(page.locator('.line-control-card[data-line-index="0"] select[data-setting="fontId"]')).toHaveValue("skywalk");
+  // A manual preset choice keeps the customer's font on its line; other lines take the preset's fonts.
+  await expect(page.locator('.line-control-card[data-line-index="0"] select[data-setting="fontId"]')).toHaveValue("candlepin");
+  await expect(page.locator('.line-control-card[data-line-index="1"] select[data-setting="fontId"]')).toHaveValue("somekind");
   await page.locator(".preset-tools-toggle").click();
   await page.getByRole("button", { name: "Assign Preset to Listing" }).click();
 
