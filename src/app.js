@@ -13660,6 +13660,7 @@ function fixedSvgBackingPath(fixedSvg) {
 
 function getFixedSvgBackingPreviewCacheKey(fixedSvg, backingMm) {
   return [
+    fixedSvg.layer || "top",
     fixedSvg.publicUrl || "",
     fixedSvg.widthMm,
     fixedSvg.heightMm,
@@ -13716,6 +13717,72 @@ function createFixedSvgBackingImageHref(fixedSvg, backingMm) {
   });
 }
 
+// Backing-layer artwork keeps its own holes. Fill it the same way as the export
+// (fixed_svg_filled_geometry in tools/export_svg.py): outline-only contours
+// together by even-odd parity, filled artwork by its authored fill rules.
+function createFixedSvgBackingLayerImageHref(fixedSvg) {
+  const loadSvgText = fixedSvg.svgText
+    ? Promise.resolve(fixedSvg.svgText)
+    : fetch(fixedSvg.publicUrl).then((response) => {
+      if (!response.ok) throw new Error(`Unable to load fixed SVG preview image: ${fixedSvg.publicUrl}`);
+      return response.text();
+    });
+
+  return loadSvgText.then((svgText) => {
+    const root = new DOMParser().parseFromString(svgText, "image/svg+xml").documentElement;
+    const viewBox = root.viewBox?.baseVal;
+    const source = viewBox?.width > 0 && viewBox.height > 0
+      ? viewBox
+      : { x: 0, y: 0, width: root.width?.baseVal.value || 1, height: root.height?.baseVal.value || 1 };
+    const scale = PX_PER_MM * 3;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(fixedSvg.widthMm * scale));
+    canvas.height = Math.max(1, Math.round(fixedSvg.heightMm * scale));
+    const context = canvas.getContext("2d");
+    const sourceScale = Math.min(canvas.width / source.width, canvas.height / source.height);
+    context.setTransform(sourceScale, 0, 0, sourceScale, -source.x * sourceScale, -source.y * sourceScale);
+    context.fillStyle = "rgb(255, 0, 0)";
+
+    const outlines = new Path2D();
+    for (const shape of root.querySelectorAll("path,polygon,polyline,rect,circle,ellipse")) {
+      if (shape.closest("defs,clipPath,mask,symbol,pattern,marker")) continue;
+      let fill;
+      let fillRule;
+      let matrix = new DOMMatrix();
+      for (let node = shape; node; node = node.parentElement) {
+        fill ||= node.style?.getPropertyValue("fill") || node.getAttribute("fill");
+        fillRule ||= node.style?.getPropertyValue("fill-rule") || node.getAttribute("fill-rule");
+        const transform = node === root ? null : node.transform?.baseVal.consolidate();
+        if (transform) matrix = DOMMatrix.fromMatrix(transform.matrix).multiply(matrix);
+      }
+
+      const read = (name) => shape[name]?.baseVal.value || 0;
+      let local = new Path2D();
+      if (shape.localName === "path") {
+        local = new Path2D(shape.getAttribute("d") || "");
+      } else if (shape.localName === "rect") {
+        local.rect(read("x"), read("y"), read("width"), read("height"));
+      } else if (shape.localName === "circle") {
+        local.arc(read("cx"), read("cy"), read("r"), 0, Math.PI * 2);
+      } else if (shape.localName === "ellipse") {
+        local.ellipse(read("cx"), read("cy"), read("rx"), read("ry"), 0, 0, Math.PI * 2);
+      } else {
+        local = new Path2D(`M${shape.getAttribute("points") || ""}Z`);
+      }
+
+      if (fill?.trim().toLowerCase() === "none") {
+        outlines.addPath(local, matrix);
+      } else {
+        const placed = new Path2D();
+        placed.addPath(local, matrix);
+        context.fill(placed, fillRule?.trim() === "evenodd" ? "evenodd" : "nonzero");
+      }
+    }
+    context.fill(outlines, "evenodd");
+    return canvas.toDataURL("image/png");
+  });
+}
+
 function resolveFixedSvgBackingPreviewHref(fixedSvg, backingMm, imageElement, cacheKey) {
   const cached = fixedSvgBackingPreviewCache.get(cacheKey);
   if (typeof cached === "string") {
@@ -13732,7 +13799,9 @@ function resolveFixedSvgBackingPreviewHref(fixedSvg, backingMm, imageElement, ca
     return;
   }
 
-  const pending = createFixedSvgBackingImageHref(fixedSvg, backingMm)
+  const pending = (fixedSvg.layer === "backing"
+    ? createFixedSvgBackingLayerImageHref(fixedSvg)
+    : createFixedSvgBackingImageHref(fixedSvg, backingMm))
     .then((href) => {
       fixedSvgBackingPreviewCache.set(cacheKey, href);
       if (imageElement.isConnected && imageElement.dataset.backingCacheKey === cacheKey) {
@@ -13756,7 +13825,7 @@ function createFixedSvgBackingPreviewElements(fixedSvgs = [], frame, analysis = 
   return fixedSvgs.flatMap((fixedSvg) => {
     if (fixedSvg.layer === "backing") {
       // Backing-layer artwork is cut as part of the backing silhouette, so it
-      // previews as a solid shape in the backing color beneath the face layer.
+      // previews filled in the backing color, with its own holes, beneath the face layer.
       if (!fixedSvg.publicUrl) return [];
       const cacheKey = getFixedSvgBackingPreviewCacheKey(fixedSvg, 0);
       const backingArtwork = makeSvgElement("image", {

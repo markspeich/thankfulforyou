@@ -913,6 +913,23 @@ test(`backing preview preserves saved SVG group transforms, complete artwork, an
     return [...context.getImageData(Math.round(canvas.width / 4), Math.round(canvas.height / 2), 1, 1).data];
   });
   expect(backingPixel).toEqual([255, 0, 0, 255]);
+  await card.getByLabel("Layer").selectOption("backing");
+  const backingLayer = page.locator('#preview image[data-fixed-svg-layer="backing"][data-fixed-svg-backing-id="fixed-design-2"]');
+  await expect.poll(() => backingLayer.getAttribute("href")).toMatch(/^data:image\/png;base64,/);
+  const backingLayerPixels = await backingLayer.evaluate(async element => {
+    const source = new Image();
+    source.src = element.getAttribute("href");
+    await source.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = 400; canvas.height = 200;
+    const context = canvas.getContext("2d");
+    context.drawImage(source, 0, 0, 400, 200);
+    const sample = (x, y) => [...context.getImageData(x * 10, y * 10, 1, 1).data];
+    return { solid: sample(2, 2), counter: sample(10, 10) };
+  });
+  // Artwork cut as the backing itself keeps its own holes.
+  expect(backingLayerPixels.solid).toEqual([255, 0, 0, 255]);
+  expect(backingLayerPixels.counter[3]).toBe(0);
   await card.getByLabel("Layer").selectOption("top");
   await expect(image).toHaveAttribute("href", /paw-print\.svg/);
 });

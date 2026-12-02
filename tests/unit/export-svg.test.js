@@ -105,15 +105,29 @@ describe("export_svg fixed SVG layers", () => {
     expect(backing.left).toBeCloseTo(2, 3);
     expect(backing.right).toBeCloseTo(34, 3);
     expect(backing.bottom).toBeCloseTo(28, 3);
-    // One merged outline: the artwork's counter is filled and no extra offset border is traced.
-    expect(countPathCommands(backingBorderPath(svg), "M")).toBe(1);
+    // One merged outline plus the artwork's own hole, with no extra offset border traced.
+    expect(countPathCommands(backingBorderPath(svg), "M")).toBe(2);
+    expect(svg).not.toContain("CHECK BACKING");
+  });
+
+  test.each([
+    ["separate outline paths", '<g style="fill:none" stroke="black"><path d="M0 0 H10 V10 H0 Z"/><path transform="translate(2 2)" d="M4 4 H7 V7 H4 Z"/></g>', 2],
+    ["outline circle", '<g fill="none"><path d="M0 0 H10 V10 H0 Z"/><circle cx="7.5" cy="7.5" r="1.5"/></g>', 2],
+    ["filled overlapping shapes", '<path d="M0 0 H10 V10 H0 Z"/><path d="M6 6 H9 V9 H6 Z"/>', 1],
+    ["hole covered by the text backing", '<g fill="none"><path d="M0 0 H10 V10 H0 Z"/><path d="M1 1 H3 V3 H1 Z"/></g>', 1],
+  ])("keeps only open artwork holes in the backing: %s", (_kind, contours, outlines) => {
+    const payload = backingLayerPayload(24);
+    payload.fixedSvgs[0].svgText = `<svg viewBox="0 0 10 10">${contours}</svg>`;
+    const svg = exportSvg(payload);
+
+    expect(countPathCommands(backingBorderPath(svg), "M")).toBe(outlines);
     expect(svg).not.toContain("CHECK BACKING");
   });
 
   test("flags backing-layer artwork that does not touch the rest of the backing", () => {
     const svg = exportSvg(backingLayerPayload(40));
 
-    expect(countPathCommands(backingBorderPath(svg), "M")).toBe(2);
+    expect(countPathCommands(backingBorderPath(svg), "M")).toBe(3);
     expect(svg).toContain(">CHECK BACKING</text>");
     expect(svg).toContain(">2 pieces</text>");
   });

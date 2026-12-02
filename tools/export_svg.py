@@ -1,3 +1,4 @@
+import copy
 import json
 import hashlib
 import ipaddress
@@ -22,6 +23,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import pyclipper
 from shapely import BufferJoinStyle
 from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
@@ -62,6 +64,7 @@ BLOCKED_FIXED_SVG_TAGS = {
     "unknown",
     "video",
 }
+UNRENDERED_SVG_TAGS = {"clippath", "defs", "marker", "mask", "pattern", "symbol"}
 BLOCKED_FIXED_SVG_ATTRS = {
     "class",
     "clip-path",
@@ -970,6 +973,12 @@ def parse_svg_markup(svg_text, preserve_presentation=False):
         source_width = parse_svg_dimension(root.attrib.get("width")) or 1.0
         source_height = parse_svg_dimension(root.attrib.get("height")) or source_width
 
+    # Sanitizing drops fills, which are needed to tell outline-only artwork
+    # (where nested contours are holes) from filled artwork.
+    source_fill = svg_presentation_value(root, "fill", "")
+    source_fill_rule = svg_presentation_value(root, "fill-rule", "")
+    authored_elements = [copy.deepcopy(child) for child in root]
+
     if preserve_presentation:
         if any(root.attrib.get(key) for key in ("vector-effect", "clip-path", "mask", "filter")):
             raise ValueError("Fixed design contains unsupported artwork effects. Convert it to SVG outlines first.")
@@ -995,6 +1004,9 @@ def parse_svg_markup(svg_text, preserve_presentation=False):
         "source_y": source_y,
         "source_width": source_width,
         "source_height": source_height,
+        "source_fill": source_fill,
+        "source_fill_rule": source_fill_rule,
+        "authored_elements": authored_elements,
         "source_elements": child_elements,
         "markup": "\n    ".join(children),
     }
@@ -2228,52 +2240,115 @@ def fixed_svg_backing_path(fixed_svg):
     )
 
 
-def fixed_svg_solid_polygons(fixed_svg):
-    """Solid outer silhouette of fixed artwork in design millimetres.
+def svg_presentation_value(element, name, inherited):
+    value = element.attrib.get(name) or inherited
+    for declaration in element.attrib.get("style", "").split(";"):
+        key, _, styled = declaration.partition(":")
+        if key.strip().lower() == name and styled.strip():
+            value = styled.replace("!important", "").strip()
+    return str(value).strip().lower()
 
-    Backing acrylic is cut as one solid piece, so interior counters in the
-    artwork are filled the same way the text backing fills its holes.
+
+def fixed_svg_filled_contours(
+    element,
+    fixed_svg,
+    fill,
+    fill_rule,
+    transform=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+):
+    """Return (is_outline, fill_rule, contours) for each shape in an element tree."""
+    if local_svg_name(element) in BLOCKED_FIXED_SVG_TAGS | UNRENDERED_SVG_TAGS:
+        return []
+    fill = svg_presentation_value(element, "fill", fill)
+    fill_rule = svg_presentation_value(element, "fill-rule", fill_rule)
+    shapes = []
+    own_shape = ET.Element(element.tag, element.attrib)
+    contours = transformed_svg_subpaths_mm(own_shape, fixed_svg, transform)
+    if contours:
+        shapes.append((fill == "none", fill_rule, contours))
+    child_transform = matrix_multiply(transform, parse_transform(element.attrib.get("transform")))
+    for child in element:
+        shapes.extend(fixed_svg_filled_contours(child, fixed_svg, fill, fill_rule, child_transform))
+    return shapes
+
+
+def filled_contour_geometry(contours, fill_rule):
+    subject_paths = [
+        scaled
+        for scaled in (scale_polygon_for_clipper(contour) for contour in contours)
+        if len(scaled) >= 3 and abs(pyclipper.Area(scaled)) > 0
+    ]
+    if not subject_paths:
+        return None
+    clipper = pyclipper.Pyclipper()
+    clipper.AddPaths(subject_paths, pyclipper.PT_SUBJECT, True)
+    fill_type = pyclipper.PFT_EVENODD if fill_rule == "evenodd" else pyclipper.PFT_NONZERO
+    geometry = Polygon()
+    # Clipper returns non-crossing outer and hole contours, so nesting parity
+    # rebuilds the filled area, including islands inside holes.
+    for path in clipper.Execute(pyclipper.CT_UNION, fill_type, fill_type):
+        polygon = make_valid(Polygon(unscale_polygon_from_clipper(path)))
+        geometry = geometry.symmetric_difference(unary_union(polygon_parts(polygon)))
+    return None if geometry.is_empty else geometry
+
+
+def fixed_svg_filled_geometry(fixed_svg):
+    """Filled area of fixed artwork in design millimetres, keeping its holes.
+
+    Outline-only contours carry no winding convention and may store each hole
+    as its own shape, so they are filled together by even-odd parity. Filled
+    artwork keeps its authored fill rules. The editor preview
+    (createFixedSvgBackingLayerImageHref in src/app.js) fills the same way.
     """
-    polygons = []
-    for element in fixed_svg.get("source_elements") or []:
-        for subpath in transformed_svg_subpaths_mm(element, fixed_svg):
-            cleaned = []
-            for point in subpath:
-                if not cleaned or distance_between_points(cleaned[-1], point) > 0.0001:
-                    cleaned.append(point)
-            if len(cleaned) >= 2 and distance_between_points(cleaned[0], cleaned[-1]) <= 0.0001:
-                cleaned = cleaned[:-1]
-            if len(cleaned) < 3 or abs(polygon_area(cleaned)) < 0.0001:
-                continue
-            polygon = Polygon(cleaned)
-            if not polygon.is_valid:
-                polygon = make_valid(polygon)
-            polygons.extend(Polygon(part.exterior) for part in polygon_parts(polygon))
-    return polygons
+    outline_contours = []
+    parts = []
+    for element in fixed_svg.get("authored_elements") or []:
+        for is_outline, fill_rule, contours in fixed_svg_filled_contours(
+            element, fixed_svg, fixed_svg.get("source_fill", ""), fixed_svg.get("source_fill_rule", "")
+        ):
+            if is_outline:
+                outline_contours.extend(contours)
+            else:
+                parts.append(filled_contour_geometry(contours, fill_rule))
+    parts.append(filled_contour_geometry(outline_contours, "evenodd"))
+    parts = [part for part in parts if part is not None]
+    return unary_union(parts) if parts else None
 
 
 def merge_backing_layer_fixed_svgs(order):
     """Union backing-layer fixed artwork into the order's backing silhouette.
 
-    Records backing_piece_count so the export can flag artwork that does not
-    touch the rest of the backing and would be cut as a separate piece.
+    Holes in the artwork itself (such as a keychain ring hole) are kept unless
+    other backing covers them. Gaps that only form between the artwork and the
+    rest of the backing are filled. Records backing_piece_count so the export
+    can flag artwork that would be cut as a separate piece.
     """
     artwork = [
-        polygon
+        geometry
         for fixed_svg in order.get("fixed_svgs", [])
         if fixed_svg.get("layer") == "backing"
-        for polygon in fixed_svg_solid_polygons(fixed_svg)
+        for geometry in [fixed_svg_filled_geometry(fixed_svg)]
+        if geometry is not None
     ]
     if not artwork:
         return order
 
     backing_polygons = shapely_solid_polygons_from_path(order.get("backing_path") or "", tolerance_mm=0.01)
-    merged = solid_exterior_geometry(unary_union([*backing_polygons, *artwork]))
-    parts = polygon_parts(merged)
+    material = unary_union([*backing_polygons, *artwork])
+    solid = solid_exterior_geometry(material)
+    artwork_holes = unary_union([
+        solid_exterior_geometry(geometry).difference(geometry) for geometry in artwork
+    ]).difference(material)
+    parts = polygon_parts(solid.difference(artwork_holes))
     if not parts:
         return order
 
-    order["backing_path"] = " ".join(polyline_closed_path(list(part.exterior.coords), 1) for part in parts)
+    # Opposite winding keeps holes open under the default nonzero fill rule.
+    order["backing_path"] = " ".join(
+        polyline_closed_path(list(ring.coords), 1)
+        for part in map(orient, parts)
+        for ring in (part.exterior, *part.interiors)
+    )
     order["backing_piece_count"] = len(parts)
     return order
 
