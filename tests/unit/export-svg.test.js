@@ -124,6 +124,25 @@ describe("export_svg fixed SVG layers", () => {
     expect(svg).not.toContain("CHECK BACKING");
   });
 
+  test.each([
+    ["absolute", "M6 7.5 A1.5 1.5 0 1 0 9 7.5 A1.5 1.5 0 1 0 6 7.5 Z"],
+    ["minified relative", "M6 7.5a1.5 1.5 0 103 0 1.5 1.5 0 10-3 0z"],
+    ["large arc", "M7.5 6 A1.5 1.5 0 1 1 6 7.5 A1.5 1.5 0 0 1 7.5 6 Z"],
+    ["rotated ellipse", "M6 7.5 A1.5 0.5 0 1 0 9 7.5 A0.5 1.5 90 1 0 6 7.5 Z", 0.5],
+    ["undersized radii", "M6 7.5 A0.1 0.1 0 1 0 9 7.5 A0.1 0.1 0 1 0 6 7.5 Z"],
+  ])("keeps holes drawn with arcs at their true size: %s arcs", (_kind, arcs, halfHeight = 1.5) => {
+    const payload = backingLayerPayload(24);
+    payload.fixedSvgs[0].svgText = `<svg viewBox="0 0 10 10"><g fill="none"><path d="M0 0 H10 V10 H0 Z"/><path d="${arcs}"/></g></svg>`;
+    const contours = backingBorderPath(exportSvg(payload)).split("M").filter(Boolean);
+
+    expect(contours).toHaveLength(2);
+    const hole = pathBounds(contours[1]);
+    expect(hole.left).toBeCloseTo(30, 1);
+    expect(hole.right).toBeCloseTo(33, 1);
+    expect(hole.top).toBeCloseTo(17.5 - halfHeight, 1);
+    expect(hole.bottom).toBeCloseTo(17.5 + halfHeight, 1);
+  });
+
   test("flags backing-layer artwork that does not touch the rest of the backing", () => {
     const svg = exportSvg(backingLayerPayload(40));
 

@@ -1773,8 +1773,65 @@ def sample_cubic(start, first, second, end, steps=20):
     return points
 
 
+def sample_arc(start, rx, ry, rotation, large_arc, sweep, end):
+    """Sample an SVG elliptical arc (SVG 1.1 appendix F.6), excluding its start."""
+    rx, ry = abs(rx), abs(ry)
+    if start == end:
+        return []
+    if rx == 0 or ry == 0:
+        return [end]
+
+    angle = math.radians(rotation)
+    cos_angle, sin_angle = math.cos(angle), math.sin(angle)
+    half_dx, half_dy = (start[0] - end[0]) / 2, (start[1] - end[1]) / 2
+    # Midpoint-relative start, in units of the (possibly enlarged) radii.
+    ux = (cos_angle * half_dx + sin_angle * half_dy) / rx
+    uy = (-sin_angle * half_dx + cos_angle * half_dy) / ry
+    length_squared = ux * ux + uy * uy
+    if length_squared > 1:
+        grow = math.sqrt(length_squared)
+        rx, ry, ux, uy, length_squared = rx * grow, ry * grow, ux / grow, uy / grow, 1.0
+
+    factor = math.sqrt(max(0.0, 1 / length_squared - 1))
+    if bool(large_arc) == bool(sweep):
+        factor = -factor
+    center_x, center_y = factor * uy, -factor * ux
+    start_angle = math.atan2(uy - center_y, ux - center_x)
+    delta = math.atan2(-uy - center_y, -ux - center_x) - start_angle
+    if sweep and delta < 0:
+        delta += 2 * math.pi
+    elif not sweep and delta > 0:
+        delta -= 2 * math.pi
+
+    middle = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+    steps = max(2, math.ceil(abs(delta) / (2 * math.pi) * 64))
+    points = []
+    for index in range(1, steps):
+        theta = start_angle + delta * index / steps
+        x = rx * (center_x + math.cos(theta))
+        y = ry * (center_y + math.sin(theta))
+        points.append((
+            middle[0] + cos_angle * x - sin_angle * y,
+            middle[1] + sin_angle * x + cos_angle * y,
+        ))
+    return [*points, end]
+
+
+SVG_ARC_ARGUMENTS_RE = re.compile(r"[Aa][^A-DF-Za-df-z]*")
+SVG_NUMBER_PATTERN = r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?"
+SVG_ARC_FLAGS_RE = re.compile(
+    rf"({SVG_NUMBER_PATTERN})[\s,]*({SVG_NUMBER_PATTERN})[\s,]*({SVG_NUMBER_PATTERN})"
+    rf"[\s,]*([01])[\s,]*([01])[\s,]*({SVG_NUMBER_PATTERN})[\s,]*({SVG_NUMBER_PATTERN})"
+)
+
+
 def parse_svg_path_subpaths(path_data):
-    tokens = SVG_PATH_TOKEN_RE.findall(str(path_data or ""))
+    # Minified arcs may run their single-digit flags into the next number.
+    separated = SVG_ARC_ARGUMENTS_RE.sub(
+        lambda arc: SVG_ARC_FLAGS_RE.sub(lambda match: " ".join(match.groups()) + " ", arc.group(0)),
+        str(path_data or ""),
+    )
+    tokens = SVG_PATH_TOKEN_RE.findall(separated)
     subpaths = []
     current_path = []
     command = None
@@ -1899,13 +1956,13 @@ def parse_svg_path_subpaths(path_data):
                     previous_op = "S"
             elif op == "A":
                 while has_numbers(7):
-                    _rx = read_number()
-                    _ry = read_number()
-                    _rotation = read_number()
-                    _large_arc = read_number()
-                    _sweep = read_number()
+                    rx = read_number()
+                    ry = read_number()
+                    rotation = read_number()
+                    large_arc = read_number()
+                    sweep = read_number()
                     end = read_point(relative)
-                    current_path.append(end)
+                    current_path.extend(sample_arc(current, rx, ry, rotation, large_arc, sweep, end))
                     current = end
                 reset_controls()
                 previous_op = "A"
