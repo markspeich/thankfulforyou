@@ -1048,6 +1048,24 @@ print(unary_union([Polygon(ring) for ring in rings]).area, worst)
     expect(svg).toContain(">Red</text>");
   });
 
+  test("exports patterned backing borders unmirrored", () => {
+    const svg = exportSvg({
+      text: "Leopard",
+      widthMm: 40,
+      heightMm: 20,
+      colorName: "Pattern: Leopard x2",
+      analysis: {
+        exportFacePath: "M0 0 L10 0 L10 10 Z",
+        backingPath: "M20 0 L30 0 L30 10 Z",
+        connectedComponentCount: 1,
+      },
+    });
+
+    expect(svg).toContain('id="order-1-copy-1-mirror-name-group" transform="translate(97.343 15.781) scale(-1 1)"');
+    expect(svg).toContain('id="order-1-copy-1-backing-border" d="M20 0 L30 0 L30 10 Z" transform="translate(160.467 15.781)"');
+    expect(svg).not.toContain("mirror-backing-border");
+  });
+
   test("analyzes fixed SVG backing borders into reusable vector paths", () => {
     const analysis = analyzeLayout({
       text: "",

@@ -2476,6 +2476,11 @@ def build_name_group(order, instance_id, x, y, mirrored=False):
   </g>"""
 
 
+def is_pattern_backing(order):
+    # Matches src/production-batch-export-order.js: "Pattern: Leopard" style color names.
+    return bool(re.match(r"\s*pattern\b", order.get("color_name", ""), re.IGNORECASE))
+
+
 def build_backing_layer(order, instance_id, x, y, mirrored=False):
     layer_id = f"{instance_id}-mirror-backing-border" if mirrored else f"{instance_id}-backing-border"
     transform = f"translate({x + order['width']:.3f} {y:.3f}) scale(-1 1)" if mirrored else f"translate({x:.3f} {y:.3f})"
@@ -2538,10 +2543,19 @@ def build_svg_document(title, desc, instances, fixed_columns=False):
             fixed_svg_layers = build_fixed_svg_layers(order, instance_id, face_x, item_y)
             if fixed_svg_layers:
                 parts.append(fixed_svg_layers)
-            fixed_svg_backing_layers = build_fixed_svg_backing_layers(order, instance_id, backing_x, item_y, mirrored=True, id_suffix="-mirror")
+            # Patterned acrylic has a printed face, so its backing must not be flipped.
+            mirror_backing = not is_pattern_backing(order)
+            fixed_svg_backing_layers = build_fixed_svg_backing_layers(
+                order,
+                instance_id,
+                backing_x,
+                item_y,
+                mirrored=mirror_backing,
+                id_suffix="-mirror" if mirror_backing else "",
+            )
             if fixed_svg_backing_layers:
                 parts.append(fixed_svg_backing_layers)
-            parts.append(build_backing_layer(order, instance_id, backing_x, item_y, mirrored=True))
+            parts.append(build_backing_layer(order, instance_id, backing_x, item_y, mirrored=mirror_backing))
         else:
             parts.append(build_name_group(order, instance_id, face_x, item_y))
             fixed_svg_layers = build_fixed_svg_layers(order, instance_id, face_x, item_y)
