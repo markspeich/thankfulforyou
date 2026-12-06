@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSupabaseAdminClient } from "../../api/_lib/supabase-admin.js";
 import { loadEnvFile } from "../../tools/env_file.mjs";
 import { spawnCommand } from "../../tools/supabase_env.mjs";
-import { generateSupabaseWorktreeConfig } from "../../tools/supabase_worktree_config.mjs";
+import { getLocalDatabaseContainerId } from "./local-database-container.js";
 
 const PRIMARY_WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -24,20 +24,6 @@ const disposableWorkspaceIds = new Set();
 
 function quoteSqlLiteral(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
-}
-
-async function getLocalDatabaseContainerId() {
-  const config = await generateSupabaseWorktreeConfig();
-  const databaseContainer = spawnCommand("docker", [
-    "ps",
-    "--filter", `label=com.supabase.cli.project=${config.projectId}`,
-    "--filter", "name=supabase_db_",
-    "--format", "{{.ID}}",
-  ], { encoding: "utf8" });
-  expect(databaseContainer.status, databaseContainer.stderr).toBe(0);
-  const databaseContainerId = databaseContainer.stdout.trim();
-  expect(databaseContainerId).toMatch(/^[a-f0-9]+$/i);
-  return databaseContainerId;
 }
 
 function executeDatabaseSql(databaseContainerId, sql) {
@@ -464,7 +450,7 @@ describe("workspace font alias database foundation", () => {
     expect((await admin.from("fonts").insert(font)).error).toBeNull();
     const aliasName = `Locked Target ${randomUUID()}`;
     const normalizedAlias = aliasName.toLowerCase();
-    const databaseContainerId = await getLocalDatabaseContainerId();
+    const databaseContainerId = getLocalDatabaseContainerId();
     const suffix = randomUUID().replaceAll("-", "");
     const triggerName = `zz_test_hold_font_alias_${suffix}`;
     const functionName = `test_hold_font_alias_${suffix}`;
@@ -779,7 +765,7 @@ drop function if exists public.${functionName}();
     const admin = createSupabaseAdminClient();
     const aliasName = `Alias Lock ${randomUUID()}`;
     const normalizedAlias = aliasName.toLowerCase();
-    const databaseContainerId = await getLocalDatabaseContainerId();
+    const databaseContainerId = getLocalDatabaseContainerId();
     const suffix = randomUUID().replaceAll("-", "");
     const triggerName = `zz_test_hold_alias_advisory_${suffix}`;
     const functionName = `test_hold_alias_advisory_${suffix}`;

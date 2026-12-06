@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { loadEnvFile } from "../../tools/env_file.mjs";
 import { spawnCommand } from "../../tools/supabase_env.mjs";
-import { generateSupabaseWorktreeConfig } from "../../tools/supabase_worktree_config.mjs";
+import { getLocalDatabaseContainerId } from "./local-database-container.js";
 
 const migrationSql = readFileSync(
   new URL("../../supabase/migrations/20260909184445_store_badge_reel_type.sql", import.meta.url),
@@ -16,17 +16,6 @@ function quote(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-async function localDatabaseId() {
-  const config = await generateSupabaseWorktreeConfig();
-  const result = spawnCommand("docker", [
-    "ps", "--filter", `label=com.supabase.cli.project=${config.projectId}`,
-    "--filter", "name=supabase_db_", "--format", "{{.ID}}",
-  ], { encoding: "utf8" });
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.trim()).toMatch(/^[a-f0-9]+$/i);
-  return result.stdout.trim();
-}
-
 beforeAll(() => {
   loadEnvFile();
   expect(process.env.SUPABASE_URL).toMatch(/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/);
@@ -35,7 +24,7 @@ beforeAll(() => {
 describe("badge reel type migration database behavior", () => {
   it("uses marketplace-authoritative first matches and boundary-preserving normalization", async () => {
     // Break caught: separator deletion, cross-marketplace reads, or choosing a later duplicate field changes historical IDs.
-    const databaseId = await localDatabaseId();
+    const databaseId = getLocalDatabaseContainerId();
     const rows = [
       ["amazon-punctuation", { marketplace: "amazon", personalizationResponses: [{ name: "Badge Reel", value: "Swivel—Alligator" }] }],
       ["amazon-concatenated", { marketplace: "amazon", personalizationResponses: [{ name: "Badge Reel", value: "SwivelAlligator" }] }],

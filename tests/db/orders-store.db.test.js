@@ -15,7 +15,7 @@ import {
 } from "../../api/_lib/orders-store.js";
 import { loadEnvFile } from "../../tools/env_file.mjs";
 import { spawnCommand } from "../../tools/supabase_env.mjs";
-import { generateSupabaseWorktreeConfig } from "../../tools/supabase_worktree_config.mjs";
+import { getLocalDatabaseContainerId } from "./local-database-container.js";
 
 const PRIMARY_WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const PRIMARY_BATCH_ID = "22222222-2222-4222-8222-222222222222";
@@ -67,7 +67,7 @@ async function executeExactOrdersSummaryFunction({
   cursorGroupId,
   limit = 5,
 }) {
-  const databaseContainerId = await getLocalDatabaseContainerId();
+  const databaseContainerId = getLocalDatabaseContainerId();
 
   const analyzeResult = executeDatabaseSql(databaseContainerId, String.raw`
 analyze public.order_items;
@@ -139,21 +139,6 @@ rollback;
   };
 }
 
-async function getLocalDatabaseContainerId() {
-  const config = await generateSupabaseWorktreeConfig();
-  const databaseContainer = spawnCommand("docker", [
-    "ps",
-    "--filter", `label=com.supabase.cli.project=${config.projectId}`,
-    "--filter", "name=supabase_db_",
-    "--format", "{{.ID}}",
-  ], { encoding: "utf8" });
-  expect(databaseContainer.status, databaseContainer.stderr).toBe(0);
-
-  const databaseContainerId = databaseContainer.stdout.trim();
-  expect(databaseContainerId).toMatch(/^[a-f0-9]+$/i);
-  return databaseContainerId;
-}
-
 function executeDatabaseSql(databaseContainerId, sql) {
   return spawnCommand("docker", [
     "exec",
@@ -204,17 +189,7 @@ select count(*) >= ${minimumWaiters}
 }
 
 async function assertLegacyArchivedOrderExcluded(row) {
-  const config = await generateSupabaseWorktreeConfig();
-  const databaseContainer = spawnCommand("docker", [
-    "ps",
-    "--filter", `label=com.supabase.cli.project=${config.projectId}`,
-    "--filter", "name=supabase_db_",
-    "--format", "{{.ID}}",
-  ], { encoding: "utf8" });
-  expect(databaseContainer.status, databaseContainer.stderr).toBe(0);
-
-  const databaseContainerId = databaseContainer.stdout.trim();
-  expect(databaseContainerId).toMatch(/^[a-f0-9]+$/i);
+  const databaseContainerId = getLocalDatabaseContainerId();
 
   const assertionResult = spawnCommand("docker", [
     "exec",
@@ -360,7 +335,7 @@ describe("orders store database integration", () => {
     await importWorkspaceOrderItems(args);
     const { data: design } = await admin.from("designs").select("id").eq("order_item_id", item.id).single();
     expect((await admin.from("design_lines").delete().eq("design_id", design.id)).error).toBeNull();
-    const containerId = await getLocalDatabaseContainerId();
+    const containerId = getLocalDatabaseContainerId();
     const transaction = spawn("docker", ["exec", "-i", containerId, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"], { windowsHide: true });
     let stderr = "";
     transaction.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -692,7 +667,7 @@ describe("orders store database integration", () => {
     ]);
     expect(insertError).toBeNull();
 
-    const databaseContainerId = await getLocalDatabaseContainerId();
+    const databaseContainerId = getLocalDatabaseContainerId();
     const holdTriggerName = "zz_test_hold_order_group_projection_refresh";
     const holdFunctionName = "test_hold_order_group_projection_refresh";
     const setupResult = executeDatabaseSql(databaseContainerId, `
@@ -785,7 +760,7 @@ drop function if exists public.${holdFunctionName}();
     const groupId = `order:${orderNumber}`;
     const orderItemId = `projection-creation-${suffix}`;
     const batchId = randomUUID();
-    const databaseContainerId = await getLocalDatabaseContainerId();
+    const databaseContainerId = getLocalDatabaseContainerId();
     const holdTriggerName = "zz_test_hold_order_group_projection_creation";
     const holdFunctionName = "test_hold_order_group_projection_creation";
     const setupResult = executeDatabaseSql(databaseContainerId, `
@@ -907,7 +882,7 @@ drop function if exists public.${holdFunctionName}();
     expect(initialVisibilityError).toBeNull();
     expect(initialVisibility).not.toBeNull();
 
-    const databaseContainerId = await getLocalDatabaseContainerId();
+    const databaseContainerId = getLocalDatabaseContainerId();
     const holdTriggerName = "zz_test_hold_order_group_visibility_move";
     const holdFunctionName = "test_hold_order_group_visibility_move";
     const setupResult = executeDatabaseSql(databaseContainerId, `
