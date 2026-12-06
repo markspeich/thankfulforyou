@@ -193,9 +193,11 @@ export default async function handler(req, res) {
         return;
       }
 
+      // A scoped save only needs the items it changes for the conflict check and merge.
       const currentSnapshot = await loadProductionBatch({
         batchId: snapshot.batch.id,
         workspaceId: req.auth.workspaceId,
+        ...(changedOrderItemIds ? { orderItemIds: changedOrderItemIds } : {}),
       });
 
       if (!currentSnapshot) {

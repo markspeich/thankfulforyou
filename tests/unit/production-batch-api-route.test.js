@@ -421,6 +421,30 @@ describe("production batch api route", () => {
     });
   });
 
+  it.each([
+    [["order-2"], { orderItemIds: ["order-2"] }],
+    [undefined, {}],
+  ])("loads only the saved items for the conflict check (changed ids %j)", async (changedOrderItemIds, expectedScope) => {
+    // Break caught: every save read the whole batch, stored builds included, before writing one item.
+    resolveProductionBatchAuthMock.mockResolvedValue({ userId: "user-1", workspaceId: "workspace-1" });
+    const current = { batch: { id: "batch-1", workspaceId: "workspace-1" }, activeOrderItemId: "order-2", orderItems: [{ id: "order-2", revision: 4 }] };
+    loadProductionBatchMock.mockResolvedValue(current);
+    saveProductionBatchMock.mockResolvedValue(current);
+    const { default: handler } = await import("../../api/production-batch.js");
+    const response = createResponseRecorder();
+
+    await handler({
+      method: "PUT",
+      body: {
+        ...(changedOrderItemIds ? { changedOrderItemIds } : {}),
+        snapshot: { batch: { id: "batch-1", workspaceId: "workspace-1" }, activeOrderItemId: "order-2", orderItems: [{ id: "order-2", revision: 4 }] },
+      },
+    }, response);
+
+    expect(response.statusCode).toBe(200);
+    expect(loadProductionBatchMock).toHaveBeenCalledWith({ batchId: "batch-1", workspaceId: "workspace-1", ...expectedScope });
+  });
+
   it("restores stored builds that a full save left out of the request", async () => {
     resolveProductionBatchAuthMock.mockResolvedValue({ userId: "user-1", workspaceId: "workspace-1" });
     const storedBuild = { signature: "sig-1", layout: { paths: ["M0 0"] } };

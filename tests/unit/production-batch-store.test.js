@@ -114,7 +114,8 @@ function createSelectChain(table) {
     neq() {
       return this;
     },
-    in() {
+    in(column, values) {
+      supabaseMock.calls.push({ table, operation: "in", column, values });
       return this;
     },
     order() {
@@ -354,6 +355,27 @@ describe("production batch store", () => {
     expect(batchItemsDelete).toBeUndefined();
     expect(batchItemsUpsert).toBeUndefined();
     expect(batchItemsInsert).toBeUndefined();
+    // The response reloads only the saved item, not every stored build in the batch.
+    const reloadFilter = supabaseMock.calls.findLast((call) => call.table === "batch_items" && call.operation === "in");
+    expect(reloadFilter.values).toEqual(["order-2"]);
+  });
+
+  it("loads only the requested items when a save needs part of the batch", async () => {
+    // Break caught: a one-item save reads every design's stored build in a large batch.
+    const { loadProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    await loadProductionBatch({ batchId: "batch-1", workspaceId: "workspace-1", orderItemIds: ["order-1"] });
+
+    expect(supabaseMock.calls).toContainEqual({ table: "batch_items", operation: "in", column: "order_item_id", values: ["order-1"] });
+  });
+
+  it("skips item queries when a scoped load asks for no items", async () => {
+    const { loadProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    const result = await loadProductionBatch({ batchId: "batch-1", workspaceId: "workspace-1", orderItemIds: [] });
+
+    expect(result.orderItems).toEqual([]);
+    expect(supabaseMock.calls.some((call) => ["batch_items", "order_items", "designs"].includes(call.table))).toBe(false);
   });
 
   it("does not upsert stale size guide ids that are missing from the workspace", async () => {

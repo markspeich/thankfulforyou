@@ -29,7 +29,9 @@ function normalizeBatchRow(row) {
   };
 }
 
-export async function loadProductionBatch({ batchId, workspaceId }) {
+// Pass orderItemIds to load only those items' rows. A full batch carries every design's stored
+// build (megabytes for a large batch), so a save that touches one item should not read them all.
+export async function loadProductionBatch({ batchId, workspaceId, orderItemIds: onlyOrderItemIds = null }) {
   const supabase = createSupabaseAdminClient();
   const { data: batch, error: batchError } = await supabase
     .from("production_batches")
@@ -48,12 +50,22 @@ export async function loadProductionBatch({ batchId, workspaceId }) {
 
   const fontAliasesPromise = listWorkspaceFontAliases({ workspaceId, supabase });
 
-  const { data: batchItems, error: batchItemsError } = await supabase
+  if (Array.isArray(onlyOrderItemIds) && !onlyOrderItemIds.length) {
+    return buildSnapshotFromProductionBatchRows({
+      batch, batchItems: [], orderItems: [], designs: [], designLines: [], fontAliases: await fontAliasesPromise,
+    });
+  }
+
+  let batchItemsQuery = supabase
     .from("batch_items")
     .select("order_item_id, batch_position, status")
     .eq("batch_id", batchId)
     .eq("workspace_id", workspaceId)
-    .neq("status", "archived")
+    .neq("status", "archived");
+  if (Array.isArray(onlyOrderItemIds)) {
+    batchItemsQuery = batchItemsQuery.in("order_item_id", onlyOrderItemIds);
+  }
+  const { data: batchItems, error: batchItemsError } = await batchItemsQuery
     .order("batch_position", { ascending: true });
 
   if (batchItemsError) {
@@ -372,9 +384,11 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     }
   }
 
+  // A scoped save answers with only the items it saved; the client keeps the rest.
   return loadProductionBatch({
     batchId: snapshot.batch.id,
     workspaceId: snapshot.batch.workspaceId,
+    ...(changedOrderItemIdSet ? { orderItemIds: savedOrderItemIds } : {}),
   });
 }
 

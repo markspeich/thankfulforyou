@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "playwright/test";
 import { installSeededFontRoute, SEEDED_FONT_RECORDS } from "./font-test-routes.js";
-import { applyProductionBatchSaveRequest } from "./production-batch-save-mock.js";
+import { applyProductionBatchSaveRequest, buildProductionBatchSaveResponse } from "./production-batch-save-mock.js";
 
 test.describe.configure({ mode: "serial" });
 
@@ -353,7 +353,9 @@ async function installDefaultProductionBatchRoutes(page) {
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(savedProductionBatchSnapshot),
+      body: JSON.stringify(method === "PUT"
+        ? buildProductionBatchSaveResponse(savedProductionBatchSnapshot, route.request().postDataJSON())
+        : savedProductionBatchSnapshot),
     });
   });
   await page.route("**/api/orders**", async (route) => {
@@ -1385,7 +1387,7 @@ test(PRODUCTION_BATCH_REMOTE_RESTORE_TEST_TITLE, async ({ page }) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(storedRemoteSnapshot),
+      body: JSON.stringify(buildProductionBatchSaveResponse(storedRemoteSnapshot, route.request().postDataJSON())),
     });
   });
   await page.addInitScript(({ storageKey, snapshot }) => {
@@ -1590,7 +1592,7 @@ test(PRODUCTION_BATCH_PAGEHIDE_TEST_TITLE, async ({ page }) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(storedRemoteSnapshot),
+      body: JSON.stringify(buildProductionBatchSaveResponse(storedRemoteSnapshot, route.request().postDataJSON())),
     });
   });
 
@@ -5025,6 +5027,70 @@ test("exports completed designs without re-running analysis", async ({ page }) =
   });
 
   await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("a color save waits for an in-flight batch save instead of failing with a revision conflict", async ({ page }) => {
+  // Break caught: the color save went out while a slow save was still running, carried a stale
+  // revision, and was rejected until the operator refreshed the page.
+  await page.route("**/api/layout-analyze", route => route.fulfill({
+    status: 200, contentType: "application/json",
+    body: JSON.stringify(buildMockAnalysisResponse({ facePath: "M0 0 L10 0 L10 10 L0 10 Z", exportFacePath: "M0 0 L10 0 L10 10 L0 10 Z" })),
+  }));
+  await setDesignText(page, "Alpha");
+  await completeDesign(page, "Design 1");
+
+  // From here on, enforce revisions the way the server does and hold the next ordinary save open.
+  let stored = productionBatchSnapshots.get(page);
+  const revisions = new Map(stored.orderItems.map(order => [order.id, Number(order.revision) || 0]));
+  const puts = [];
+  let releaseHeldSave;
+  const heldSaveReleased = new Promise(resolve => { releaseHeldSave = resolve; });
+  await page.route("**/api/production-batch**", async route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const body = route.request().postDataJSON();
+    const put = { body, status: null };
+    puts.push(put);
+    if (puts.length === 1) await heldSaveReleased;
+    const changed = Array.isArray(body.changedOrderItemIds) ? body.changedOrderItemIds : body.snapshot.orderItems.map(order => order.id);
+    for (const order of body.snapshot.orderItems.filter(item => changed.includes(item.id))) {
+      if (revisions.has(order.id) && (Number(order.revision) || 0) !== revisions.get(order.id)) {
+        put.status = 409;
+        return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Revision conflict", details: { orderItemId: order.id, revision: revisions.get(order.id) } }) });
+      }
+    }
+    stored = applyProductionBatchSaveRequest(stored, body);
+    stored = { ...stored, orderItems: stored.orderItems.map(order => {
+      if (!changed.includes(order.id)) return order;
+      const revision = (revisions.get(order.id) ?? 0) + 1;
+      revisions.set(order.id, revision);
+      const colorUpdate = body.colorUpdates?.find(update => update.orderItemId === order.id);
+      const source = colorUpdate ? { ...order.source, colorName: colorUpdate.colorName || "" } : order.source;
+      return { ...order, revision, source };
+    }) };
+    productionBatchSnapshots.set(page, stored);
+    put.status = 200;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(buildProductionBatchSaveResponse(stored, body)) });
+  });
+
+  // Adding a design saves the whole batch, which bumps Design 1's revision while it is held.
+  await clickBatchAction(page, "Add Design");
+  await expect.poll(() => puts.length).toBe(1);
+  expect(puts[0].body.changedOrderItemIds).toBeUndefined();
+
+  await clickOrderItemByText(page, "Design 1");
+  await page.locator("#editOrderColorButton").click();
+  await page.locator("#orderColorInput").fill("Hot Pink");
+  await page.locator("#saveOrderColorButton").click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(puts).toHaveLength(1);
+
+  releaseHeldSave();
+  await expect.poll(() => puts.find(put => put.body.colorUpdates?.length)?.status ?? null).toBe(200);
+  await expect(page.locator("#pasteSummaryDialog")).not.toBeVisible();
+  await expect(page.locator("#importedColorValue")).toHaveText("Hot Pink");
+  expect(puts.every(put => put.status === 200)).toBe(true);
+  expect(stored.orderItems.map(order => order.id)).toHaveLength(2);
 });
 
 test("preserves color through stale inputs, item switches and repeated saves; clears only explicitly", async ({ page }) => {

@@ -5554,11 +5554,23 @@ async function retryRevisionOnlyProductionBatchConflict({
   }
   mergeProductionBatchAuditFromSnapshot(latestSnapshot);
 
-  const saved = await saveBatchSnapshotToRemote({
+  // Already inside the save queue: calling the queued entry point here would wait on itself.
+  const saved = await saveBatchSnapshotToRemoteNow({
     ...options,
     recoverRevisionOnlyConflict: false,
   });
   return { handled: true, saved };
+}
+
+function mergeScopedProductionBatchSaveResponse(savedSnapshot, localSnapshot) {
+  if (!savedSnapshot || !Array.isArray(savedSnapshot.orderItems)) return savedSnapshot || localSnapshot;
+  if (!localSnapshot || !Array.isArray(localSnapshot.orderItems)) return savedSnapshot;
+  const savedById = new Map(savedSnapshot.orderItems.map((order) => [order?.id, order]));
+  if (localSnapshot.orderItems.every((order) => savedById.has(order?.id))) return savedSnapshot;
+  return {
+    ...savedSnapshot,
+    orderItems: localSnapshot.orderItems.map((order) => savedById.get(order?.id) || order),
+  };
 }
 
 function applySuccessfulProductionBatchSave({
@@ -5569,7 +5581,12 @@ function applySuccessfulProductionBatchSave({
   successAlertAutoHideMs,
   successMessage,
 }) {
-  const authoritativeSnapshot = savedSnapshot || fallbackSnapshot;
+  // A scoped save answers with only the items it saved: lay them over the local snapshot so batch-wide
+  // state (save key, counts) still covers every item and carries the revisions the server returned.
+  const authoritativeSnapshot = Array.isArray(changedOrderItemIds)
+    ? mergeScopedProductionBatchSaveResponse(savedSnapshot, fallbackSnapshot)
+    : savedSnapshot || fallbackSnapshot;
+  const savedOrdersSnapshot = savedSnapshot || fallbackSnapshot;
   const displayOrderIds = Array.isArray(publishOrderIds) && publishOrderIds.length
     ? publishOrderIds
     : changedOrderItemIds;
@@ -5577,7 +5594,7 @@ function applySuccessfulProductionBatchSave({
   if (authoritativeSnapshot?.batch) {
     enableProductionBatchSync(authoritativeSnapshot.batch);
   }
-  mergeProductionBatchPublishedStateFromSnapshot(authoritativeSnapshot);
+  mergeProductionBatchPublishedStateFromSnapshot(savedOrdersSnapshot);
   mergeProductionBatchAuditFromSnapshot(savedSnapshot);
   for (const remoteOrder of savedSnapshot?.orderItems || []) {
     const localOrder = orders.find(order => order.id === remoteOrder.id);
@@ -5619,7 +5636,21 @@ function applySuccessfulProductionBatchSave({
   return true;
 }
 
-async function saveBatchSnapshotToRemote(options = {}) {
+// Saves run one at a time. Each save sends the revisions the previous save returned, so a save that
+// started while another was still in flight would carry stale revisions and be rejected as a conflict.
+// Keepalive saves fire during page unload and cannot wait.
+let productionBatchSaveQueue = Promise.resolve();
+
+function saveBatchSnapshotToRemote(options = {}) {
+  if (options.keepalive) {
+    return saveBatchSnapshotToRemoteNow(options);
+  }
+  const run = productionBatchSaveQueue.then(() => saveBatchSnapshotToRemoteNow(options));
+  productionBatchSaveQueue = run.catch(() => {});
+  return run;
+}
+
+async function saveBatchSnapshotToRemoteNow(options = {}) {
   const {
     persistActiveDraft = true,
     publishOrderIds = undefined,
