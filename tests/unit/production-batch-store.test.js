@@ -10,6 +10,8 @@ const supabaseMock = vi.hoisted(() => ({
   fontAliases: [],
   presets: [],
   sizeGuides: [],
+  // Rows an update(...).select() reports as changed; empty means the row does not exist yet.
+  updatedRows: [{ id: "batch-1" }],
 }));
 
 vi.mock("../../api/_lib/supabase-admin.js", () => ({
@@ -82,6 +84,7 @@ function createDeleteChain() {
 }
 
 function createUpdateChain() {
+  let selected = false;
   return {
     eq() {
       return this;
@@ -93,6 +96,7 @@ function createUpdateChain() {
       return Promise.resolve({ error: null });
     },
     select() {
+      selected = true;
       return this;
     },
     maybeSingle() {
@@ -102,7 +106,7 @@ function createUpdateChain() {
       });
     },
     then(resolve) {
-      return Promise.resolve({ error: null }).then(resolve);
+      return Promise.resolve(selected ? { data: supabaseMock.updatedRows, error: null } : { error: null }).then(resolve);
     },
   };
 }
@@ -219,6 +223,7 @@ afterEach(() => {
   supabaseMock.rpcError = null;
   supabaseMock.fontAliases = [];
   supabaseMock.sizeGuides = [];
+  supabaseMock.updatedRows = [{ id: "batch-1" }];
   vi.resetModules();
 });
 
@@ -296,7 +301,7 @@ describe("production batch store", () => {
     });
 
     const orderItemsUpsertIndex = supabaseMock.calls.findIndex((call) => call.table === "order_items" && call.operation === "upsert");
-    const batchUpsertIndex = supabaseMock.calls.findIndex((call) => call.table === "production_batches" && call.operation === "upsert");
+    const batchUpsertIndex = supabaseMock.calls.findIndex((call) => call.table === "production_batches" && call.operation === "update");
 
     expect(orderItemsUpsertIndex).toBeGreaterThanOrEqual(0);
     expect(batchUpsertIndex).toBeGreaterThanOrEqual(0);
@@ -433,6 +438,38 @@ describe("production batch store", () => {
     });
 
     expect(supabaseMock.calls.some((call) => call.table === "batch_items" && ["insert", "upsert", "delete"].includes(call.operation))).toBe(false);
+  });
+
+  it("updates the batch row without writing workspace_id so the visibility trigger does not run", async () => {
+    // Break caught: upserting the batch row rewrote workspace_id, which fires a trigger that rebuilt
+    // batch visibility for every order group in the workspace and made each save take seconds.
+    const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    await saveProductionBatch({
+      userId: "user-1",
+      changedOrderItemIds: [],
+      snapshot: { batch: { id: "batch-1", workspaceId: "workspace-1", revision: 4 }, activeOrderItemId: "order-1", orderItems: [] },
+    });
+
+    const batchWrites = supabaseMock.calls.filter((call) => call.table === "production_batches" && call.operation !== "select");
+    expect(batchWrites).toEqual([expect.objectContaining({ operation: "update" })]);
+    expect(batchWrites[0].payload).not.toHaveProperty("workspace_id");
+    expect(batchWrites[0].payload).not.toHaveProperty("id");
+    expect(batchWrites[0].payload).toMatchObject({ active_order_item_id: "order-1", revision: 5, updated_by: "user-1" });
+  });
+
+  it("inserts the batch row when the batch does not exist yet", async () => {
+    supabaseMock.updatedRows = [];
+    const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    await saveProductionBatch({
+      userId: "user-1",
+      changedOrderItemIds: [],
+      snapshot: { batch: { id: "batch-1", workspaceId: "workspace-1" }, activeOrderItemId: null, orderItems: [] },
+    });
+
+    const insert = supabaseMock.calls.find((call) => call.table === "production_batches" && call.operation === "insert");
+    expect(insert.payload).toMatchObject({ id: "batch-1", workspace_id: "workspace-1", active_order_item_id: null, updated_by: "user-1" });
   });
 
   it("marks each save step in order so slow saves show where the time went", async () => {

@@ -308,16 +308,34 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
   }
   mark("save.orderItems");
 
-  const { error: batchError } = await supabase
+  // Update the existing row without writing workspace_id: the production_batches trigger fires on
+  // any write to that column (even an unchanged one) and rebuilds batch visibility for every order
+  // group in the workspace, which made each save take seconds. Insert only a batch that is new.
+  const { id: batchRowId, workspace_id: batchWorkspaceId, ...batchFields } = rows.batch;
+  const nextBatchFields = {
+    ...batchFields,
+    revision: Number.isInteger(rows.batch.revision) ? rows.batch.revision + 1 : 1,
+    updated_at: savedAt,
+  };
+  const { data: updatedBatches, error: batchError } = await supabase
     .from("production_batches")
-    .upsert({
-      ...rows.batch,
-      revision: Number.isInteger(rows.batch.revision) ? rows.batch.revision + 1 : 1,
-      updated_at: savedAt,
-    }, { onConflict: "id" });
+    .update(nextBatchFields)
+    .eq("id", batchRowId)
+    .eq("workspace_id", batchWorkspaceId)
+    .select("id");
 
   if (batchError) {
     throw batchError;
+  }
+
+  if (!updatedBatches?.length) {
+    const { error: insertBatchError } = await supabase
+      .from("production_batches")
+      .insert({ id: batchRowId, workspace_id: batchWorkspaceId, ...nextBatchFields });
+
+    if (insertBatchError) {
+      throw insertBatchError;
+    }
   }
   mark("save.batchRow");
 

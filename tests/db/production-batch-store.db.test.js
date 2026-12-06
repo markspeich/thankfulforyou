@@ -337,6 +337,38 @@ describe("production batch store database integration", () => {
     expect(reloaded.orderItems.map((order) => order.id)).toEqual([firstId, secondId]);
   });
 
+  it("saves the batch row without rebuilding order-group visibility for the workspace", async () => {
+    // Break caught: the save upserted workspace_id, which fired a trigger that refreshed visibility
+    // for every order group in the workspace and made each production save take seconds.
+    const supabase = createSupabaseAdminClient();
+    const batchId = "77777777-7777-4777-8777-777777777777";
+    const batch = { id: batchId, workspaceId: PRIMARY_WORKSPACE_ID, name: "Visibility Trigger Batch", status: "active" };
+    const readVisibilityStamps = async () => {
+      const { data, error } = await supabase.from("order_group_batch_visibility")
+        .select("group_id, updated_at").eq("batch_id", batchId).order("group_id");
+      if (error) throw error;
+      return data;
+    };
+
+    try {
+      // A brand-new batch is inserted, so the trigger builds its visibility rows once.
+      const created = await saveProductionBatch({ userId: null, changedOrderItemIds: [], snapshot: { batch, activeOrderItemId: null, orderItems: [] } });
+      expect(created.batch).toMatchObject({ id: batchId, workspaceId: PRIMARY_WORKSPACE_ID });
+      const before = await readVisibilityStamps();
+
+      const saved = await saveProductionBatch({
+        userId: null,
+        changedOrderItemIds: [],
+        snapshot: { batch: { ...batch, name: "Visibility Trigger Batch renamed", revision: created.batch.revision }, activeOrderItemId: null, orderItems: [] },
+      });
+
+      expect(saved.batch).toMatchObject({ name: "Visibility Trigger Batch renamed", revision: created.batch.revision + 1 });
+      expect(await readVisibilityStamps()).toEqual(before);
+    } finally {
+      await supabase.from("production_batches").delete().eq("id", batchId);
+    }
+  });
+
   it("removes one batch item so it stays hidden after reload while preserving saved design records", async () => {
     const suffix = Date.now().toString(36);
     const batchId = "55555555-5555-4555-8555-555555555555";
