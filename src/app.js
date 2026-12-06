@@ -64,6 +64,7 @@ import {
   isAttemptedProductionBatchOrderAcknowledged,
 } from "./production-batch-sync.js";
 import { buildBatchSyncStatus } from "./production-batch-sync-status.js";
+import { buildProductionBatchSaveRequestSnapshot } from "./production-batch-save-request.js";
 import {
   applyLayoutControlsSnapshot,
   buildLayoutControlsSnapshot,
@@ -5662,10 +5663,16 @@ async function saveBatchSnapshotToRemote(options = {}) {
     }
     productionBatchAccessToken = accessToken;
 
+    // Send only what the server needs; the full batch with stored builds can exceed the host's request size limit.
+    const requestSnapshot = buildProductionBatchSaveRequestSnapshot(snapshot, {
+      changedOrderItemIds,
+      publishedOrdersById: new Map(orders.filter((order) => order.publishedSnapshot).map((order) => [order.id, order.publishedSnapshot])),
+    });
+
     let savedSnapshot = null;
     try {
       savedSnapshot = await runProductionBatchRequestWithSessionRefresh(
-        (requestToken) => saveProductionBatchSnapshot(snapshot, { keepalive, accessToken: requestToken, changedOrderItemIds, colorUpdates, textColorUpdates }),
+        (requestToken) => saveProductionBatchSnapshot(requestSnapshot, { keepalive, accessToken: requestToken, changedOrderItemIds, colorUpdates, textColorUpdates }),
         accessToken,
       );
     } catch (error) {
@@ -5683,7 +5690,7 @@ async function saveBatchSnapshotToRemote(options = {}) {
           return false;
         }
         savedSnapshot = await runProductionBatchRequestWithSessionRefresh(
-          (requestToken) => saveProductionBatchSnapshot(snapshot, { keepalive, accessToken: requestToken, changedOrderItemIds, colorUpdates, textColorUpdates }),
+          (requestToken) => saveProductionBatchSnapshot(requestSnapshot, { keepalive, accessToken: requestToken, changedOrderItemIds, colorUpdates, textColorUpdates }),
           productionBatchAccessToken || accessToken,
         );
       } else {

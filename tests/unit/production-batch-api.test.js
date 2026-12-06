@@ -141,6 +141,21 @@ describe("production batch api client", () => {
     });
   });
 
+  it("explains a save rejected for being too large", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: false,
+      status: 413,
+      json: async () => { throw new SyntaxError("Unexpected token"); },
+    }));
+
+    const { saveProductionBatchSnapshot, PRODUCTION_BATCH_SAVE_TOO_LARGE_MESSAGE } = await import("../../src/production-batch-api.js");
+    const error = await saveProductionBatchSnapshot({ batch: { id: "batch-1", workspaceId: "workspace-1" }, orderItems: [] })
+      .catch((caughtError) => caughtError);
+
+    expect(error).toMatchObject({ status: 413, message: PRODUCTION_BATCH_SAVE_TOO_LARGE_MESSAGE });
+    expect(error.message).toMatch(/too large/);
+  });
+
   it("normalizes JSON string conflict details from Supabase", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,

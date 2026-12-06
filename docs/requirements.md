@@ -290,6 +290,7 @@ The current browser-rendered preview confirms that the modified Candlepin font c
 - The analyzed preview backing silhouette should render in `rgb(255, 0, 0)`.
 - Connectedness checks and other heavier geometry analysis should not run during routine typing or slider adjustments; they should run when the operator explicitly clicks `Complete`.
 - When a design's settings have not changed since the last save, the app should reuse its most recently saved analyzed export-ready geometry for batch revisit and SVG export instead of recomputing the same layout and paths again.
+- Production batch saves must keep working as the batch grows. The hosting platform rejects request bodies over 4.5 MB (HTTP 413), so a save sends only the changed orders when it can, and leaves out any stored analyzed geometry the server already has; the server restores that geometry from its stored copy. A save rejected as too large must show an error that says so, keeps the operator's changes, and suggests completing or removing finished orders.
 - Add a `Weld Exported Design` checkbox directly below the order text field.
 - The `Weld Exported Design` checkbox must default to checked.
 - Add a global `Horizontal Stretch` slider in the Global controls box.

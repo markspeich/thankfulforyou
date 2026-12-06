@@ -421,6 +421,44 @@ describe("production batch api route", () => {
     });
   });
 
+  it("restores stored builds that a full save left out of the request", async () => {
+    resolveProductionBatchAuthMock.mockResolvedValue({ userId: "user-1", workspaceId: "workspace-1" });
+    const storedBuild = { signature: "sig-1", layout: { paths: ["M0 0"] } };
+    loadProductionBatchMock.mockResolvedValue({
+      batch: { id: "batch-1", workspaceId: "workspace-1" },
+      activeOrderItemId: "order-1",
+      orderItems: [{ id: "order-1", revision: 3, text: "Stored", cachedBuild: storedBuild, previousCompletedBuild: null }],
+    });
+    saveProductionBatchMock.mockResolvedValue({
+      batch: { id: "batch-1", workspaceId: "workspace-1" },
+      activeOrderItemId: "order-1",
+      orderItems: [],
+    });
+
+    const { default: handler } = await import("../../api/production-batch.js");
+    const response = createResponseRecorder();
+    await handler({
+      method: "PUT",
+      headers: { authorization: "Bearer token-1" },
+      body: {
+        snapshot: {
+          batch: { id: "batch-1", workspaceId: "workspace-1" },
+          activeOrderItemId: "order-1",
+          orderItems: [
+            { id: "order-1", revision: 3, text: "Stored", previousCompletedBuild: null },
+            { id: "order-new", revision: null, text: "New" },
+          ],
+        },
+      },
+    }, response);
+
+    expect(response.statusCode).toBe(200);
+    expect(saveProductionBatchMock.mock.calls[0][0].snapshot.orderItems).toEqual([
+      { id: "order-1", revision: 3, text: "Stored", previousCompletedBuild: null, cachedBuild: storedBuild },
+      { id: "order-new", revision: null, text: "New" },
+    ]);
+  });
+
   it("keeps scoped saves scoped when their snapshot includes a new order item", async () => {
     resolveProductionBatchAuthMock.mockResolvedValue({
       userId: "user-1",

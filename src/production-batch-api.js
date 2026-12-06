@@ -89,12 +89,19 @@ export async function saveProductionBatchSnapshot(snapshot, options = {}) {
     );
   }
 
+  if (response.status === 413) {
+    throw Object.assign(new Error(PRODUCTION_BATCH_SAVE_TOO_LARGE_MESSAGE), { status: response.status });
+  }
+
   if (!response.ok) {
     throw Object.assign(new Error(payload.error || "Unable to save the production batch."), { status: response.status });
   }
 
   return payload;
 }
+
+export const PRODUCTION_BATCH_SAVE_TOO_LARGE_MESSAGE = "Error: this save is too large for the server to accept. "
+  + "Your changes are still in this browser. Complete or remove some finished orders from the batch, then save again.";
 
 export async function completeProductionBatch(batchId, options = {}) {
   const { accessToken = null } = options;

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "playwright/test";
 import { installSeededFontRoute, SEEDED_FONT_RECORDS } from "./font-test-routes.js";
+import { applyProductionBatchSaveRequest } from "./production-batch-save-mock.js";
 
 test.describe.configure({ mode: "serial" });
 
@@ -326,8 +327,7 @@ async function installDefaultProductionBatchRoutes(page) {
   await page.route("**/api/production-batch**", async (route) => {
     const method = route.request().method();
     if (method === "PUT") {
-      const requestSnapshot = route.request().postDataJSON()?.snapshot;
-      savedProductionBatchSnapshot = requestSnapshot || savedProductionBatchSnapshot;
+      savedProductionBatchSnapshot = applyProductionBatchSaveRequest(savedProductionBatchSnapshot, route.request().postDataJSON());
     } else if (method === "POST") {
       const requestBody = route.request().postDataJSON();
       if (requestBody?.action === "remove-item") {
@@ -1351,6 +1351,7 @@ test(PRODUCTION_BATCH_REMOTE_RESTORE_TEST_TITLE, async ({ page }) => {
   let batchSessionRequests = 0;
   let productionBatchRequests = 0;
   const productionBatchSavePayloads = [];
+  let storedRemoteSnapshot = structuredClone(remoteSnapshot);
 
   await page.route("**/api/batch-session", async (route) => {
     batchSessionRequests += 1;
@@ -1380,10 +1381,11 @@ test(PRODUCTION_BATCH_REMOTE_RESTORE_TEST_TITLE, async ({ page }) => {
 
     const requestSnapshot = route.request().postDataJSON()?.snapshot;
     productionBatchSavePayloads.push(requestSnapshot);
+    storedRemoteSnapshot = applyProductionBatchSaveRequest(storedRemoteSnapshot, route.request().postDataJSON());
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(requestSnapshot),
+      body: JSON.stringify(storedRemoteSnapshot),
     });
   });
   await page.addInitScript(({ storageKey, snapshot }) => {
@@ -1547,6 +1549,7 @@ test(PRODUCTION_BATCH_PAGEHIDE_TEST_TITLE, async ({ page }) => {
     ],
   };
   const productionBatchSavePayloads = [];
+  let storedRemoteSnapshot = structuredClone(remoteSnapshot);
   let releaseFirstSave = null;
   const firstSaveBlocked = new Promise((resolve) => {
     releaseFirstSave = resolve;
@@ -1583,10 +1586,11 @@ test(PRODUCTION_BATCH_PAGEHIDE_TEST_TITLE, async ({ page }) => {
       await firstSaveBlocked;
     }
 
+    storedRemoteSnapshot = applyProductionBatchSaveRequest(storedRemoteSnapshot, route.request().postDataJSON());
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(requestSnapshot),
+      body: JSON.stringify(storedRemoteSnapshot),
     });
   });
 
@@ -2808,7 +2812,7 @@ test(PENDING_SAVE_RESELECT_TEST_TITLE, async ({ page }) => {
   };
   await page.route("**/api/production-batch**", async route => {
     if (route.request().method() === "PUT") {
-      snapshot = route.request().postDataJSON().snapshot;
+      snapshot = applyProductionBatchSaveRequest(snapshot, route.request().postDataJSON());
     }
     productionBatchSnapshots.set(page, snapshot);
     await route.fulfill({ json: snapshot });
@@ -3002,7 +3006,7 @@ test("keeps completed save newer than a delayed draft autosave", async ({ page }
     if (productionBatchSavePayloads.length === 1) {
       await page.waitForTimeout(700);
     }
-    savedProductionBatchSnapshot = requestSnapshot || savedProductionBatchSnapshot;
+    savedProductionBatchSnapshot = applyProductionBatchSaveRequest(savedProductionBatchSnapshot, route.request().postDataJSON());
     productionBatchSnapshots.set(page, savedProductionBatchSnapshot);
     await route.fulfill({
       status: 200,

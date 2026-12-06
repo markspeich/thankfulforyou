@@ -9,6 +9,7 @@ import {
   removeProductionBatchItem,
   saveProductionBatch,
 } from "./_lib/production-batch-store.js";
+import { restoreOmittedBuildFields } from "../src/production-batch-save-request.js";
 
 function readJsonBody(req) {
   if (req.body == null) {
@@ -212,7 +213,10 @@ export default async function handler(req, res) {
         return;
       }
 
-      const mergedSnapshot = mergeSnapshotWithCurrentForUnchangedOrders(snapshot, normalizedCurrentSnapshot, changedOrderItemIds);
+      const mergedSnapshot = restoreOmittedBuildFields(
+        mergeSnapshotWithCurrentForUnchangedOrders(snapshot, normalizedCurrentSnapshot, changedOrderItemIds),
+        normalizedCurrentSnapshot,
+      );
       const savedSnapshot = await saveProductionBatch({
         snapshot: mergedSnapshot,
         ...(colorUpdates !== undefined ? { colorUpdates } : {}),
