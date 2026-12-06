@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const supabaseMock = vi.hoisted(() => ({
   calls: [],
   batchItems: null,
+  storedOrderItemIds: ["order-1"],
   storedColor: "Hot Pink",
   storedTextColor: "Navy Blue",
   rpcError: null,
@@ -177,8 +178,8 @@ function createSelectChain(table) {
 
       if (table === "order_items") {
         return Promise.resolve({
-          data: [{
-            id: "order-1",
+          data: supabaseMock.storedOrderItemIds.map((id) => ({
+            id,
             workspace_id: "workspace-1",
             amazon_customization_json: { private: "raw Amazon document" },
             imported_color: supabaseMock.storedColor,
@@ -186,7 +187,7 @@ function createSelectChain(table) {
             source_json: { colorName: supabaseMock.storedColor },
             quantity: 1,
             revision: 1,
-          }],
+          })),
           error: null,
         }).then(resolve);
       }
@@ -212,6 +213,7 @@ function createSelectChain(table) {
 afterEach(() => {
   supabaseMock.calls = [];
   supabaseMock.batchItems = null;
+  supabaseMock.storedOrderItemIds = ["order-1"];
   supabaseMock.storedColor = "Hot Pink";
   supabaseMock.storedTextColor = "Navy Blue";
   supabaseMock.rpcError = null;
@@ -303,6 +305,7 @@ describe("production batch store", () => {
 
   it("only saves changed design data for scoped saves without writing batch membership", async () => {
     supabaseMock.batchItems = [{ order_item_id: "order-2", batch_position: 1, status: "active" }];
+    supabaseMock.storedOrderItemIds = ["order-1", "order-2"];
     const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
 
     await saveProductionBatch({
@@ -376,6 +379,60 @@ describe("production batch store", () => {
 
     expect(result.orderItems).toEqual([]);
     expect(supabaseMock.calls.some((call) => ["batch_items", "order_items", "designs"].includes(call.table))).toBe(false);
+  });
+
+  it("appends an item created by a scoped save to the end of the batch", async () => {
+    // Break caught: adding one design rewrote every batch row and design in the batch.
+    supabaseMock.batchItems = [
+      { order_item_id: "order-1", batch_position: 0, status: "active" },
+      { order_item_id: "order-9", batch_position: 4, status: "completed" },
+    ];
+    const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    await saveProductionBatch({
+      userId: "user-1",
+      changedOrderItemIds: ["order-2"],
+      snapshot: {
+        batch: { id: "batch-1", workspaceId: "workspace-1" },
+        activeOrderItemId: "order-2",
+        orderItems: [{
+          id: "order-2", revision: 1, text: "New", status: "captured", source: {},
+          settings: { text: "New", presetId: null, boundingSizePresetId: null, lines: [{ fontId: "candlepin" }] },
+        }],
+      },
+    });
+
+    const batchItemsInsert = supabaseMock.calls.find((call) => call.table === "batch_items" && call.operation === "insert");
+    expect(batchItemsInsert.payload).toEqual([{
+      workspace_id: "workspace-1",
+      batch_id: "batch-1",
+      order_item_id: "order-2",
+      batch_position: 5,
+      status: "active",
+      added_by: "user-1",
+    }]);
+    expect(supabaseMock.calls.some((call) => call.table === "batch_items" && ["delete", "upsert"].includes(call.operation))).toBe(false);
+  });
+
+  it("never adds an existing item to the batch through a scoped save", async () => {
+    // Break caught: a stale tab's save put back an item another operator completed or removed.
+    supabaseMock.batchItems = [];
+    const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    await saveProductionBatch({
+      userId: "user-1",
+      changedOrderItemIds: ["order-1"],
+      snapshot: {
+        batch: { id: "batch-1", workspaceId: "workspace-1" },
+        activeOrderItemId: "order-1",
+        orderItems: [{
+          id: "order-1", revision: 1, text: "Existing", status: "captured", source: {},
+          settings: { text: "Existing", presetId: null, boundingSizePresetId: null, lines: [{ fontId: "candlepin" }] },
+        }],
+      },
+    });
+
+    expect(supabaseMock.calls.some((call) => call.table === "batch_items" && ["insert", "upsert", "delete"].includes(call.operation))).toBe(false);
   });
 
   it("does not upsert stale size guide ids that are missing from the workspace", async () => {

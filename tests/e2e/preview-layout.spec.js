@@ -5072,10 +5072,12 @@ test("a color save waits for an in-flight batch save instead of failing with a r
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(buildProductionBatchSaveResponse(stored, body)) });
   });
 
-  // Adding a design saves the whole batch, which bumps Design 1's revision while it is held.
+  // Adding a design saves only the new design, not the whole batch.
   await clickBatchAction(page, "Add Design");
   await expect.poll(() => puts.length).toBe(1);
-  expect(puts[0].body.changedOrderItemIds).toBeUndefined();
+  expect(puts[0].body.changedOrderItemIds).toHaveLength(1);
+  expect(puts[0].body.snapshot.orderItems.map(order => order.id)).toEqual(puts[0].body.changedOrderItemIds);
+  expect(puts[0].body.changedOrderItemIds).not.toContain(stored.orderItems[0].id);
 
   await clickOrderItemByText(page, "Design 1");
   await page.locator("#editOrderColorButton").click();

@@ -4457,15 +4457,11 @@ function hasPendingProductionBatchChanges() {
 
 function resolveProductionBatchSaveOrderIds(publishOrderIds) {
   if (Array.isArray(publishOrderIds)) {
-    const orderIds = publishOrderIds.filter((value) => typeof value === "string" && value);
-    const includesUnpublishedOrder = orderIds.some((orderId) => {
-      const order = orders.find((candidate) => candidate.id === orderId);
-      return order && !order.publishedSnapshot;
-    });
-    return includesUnpublishedOrder ? null : orderIds;
+    // New items stay in a scoped save: the server adds items it creates to the end of the batch.
+    return publishOrderIds.filter((value) => typeof value === "string" && value);
   }
 
-  const changedOrderIds = orders
+  return orders
     .filter((order) => {
       if (!order.publishedSnapshot) {
         return true;
@@ -4478,12 +4474,6 @@ function resolveProductionBatchSaveOrderIds(publishOrderIds) {
       return order.status !== order.publishedSnapshot.status;
     })
     .map((order) => order.id);
-  const includesUnpublishedOrder = changedOrderIds.some((orderId) => {
-    const order = orders.find((candidate) => candidate.id === orderId);
-    return order && !order.publishedSnapshot;
-  });
-
-  return includesUnpublishedOrder ? null : changedOrderIds;
 }
 
 function markSaveErrorForOrderIds(orderIds, message) {

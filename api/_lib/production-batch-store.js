@@ -211,11 +211,14 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     revision: Number.isInteger(orderItem.revision) ? orderItem.revision + 1 : 1,
     updated_at: savedAt,
   }));
+  // Order items this save creates. Only these may join the batch through a scoped save.
+  let createdOrderItemIds = [];
   if (nextOrderItems.length) {
     const { data: storedItems, error } = await supabase.from("order_items")
       .select("id, imported_color, text_color, source_json").eq("workspace_id", snapshot.batch.workspaceId).in("id", nextOrderItems.map(row => row.id));
     if (error) throw error;
     const storedById = new Map((storedItems || []).map(row => [row.id, row]));
+    createdOrderItemIds = nextOrderItems.map(row => row.id).filter(id => !storedById.has(id));
     const updatesById = new Map(normalizedColorUpdates.map(update => [update.orderItemId, update]));
     const textColorUpdatesById = new Map(normalizedTextColorUpdates.map(update => [update.orderItemId, update]));
     nextOrderItems = nextOrderItems.map(row => {
@@ -313,7 +316,15 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     throw batchError;
   }
 
-  if (!changedOrderItemIdSet) {
+  if (changedOrderItemIdSet) {
+    await appendCreatedBatchItems({
+      supabase,
+      batchId: snapshot.batch.id,
+      workspaceId: snapshot.batch.workspaceId,
+      orderItemIds: createdOrderItemIds,
+      addedBy: userId,
+    });
+  } else {
     const { error: deleteBatchItemsError } = await supabase
       .from("batch_items")
       .delete()
@@ -390,6 +401,35 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     workspaceId: snapshot.batch.workspaceId,
     ...(changedOrderItemIdSet ? { orderItemIds: savedOrderItemIds } : {}),
   });
+}
+
+// A scoped save never restores membership: an item that already exists may have been completed,
+// skipped or removed by another operator. An item created by this save is new work, so it joins
+// the end of the batch. Concurrent appends can pick the same position; retry with a fresh one.
+async function appendCreatedBatchItems({ supabase, batchId, workspaceId, orderItemIds, addedBy }) {
+  if (!orderItemIds.length) return;
+  for (let attempt = 1; ; attempt += 1) {
+    const { data: activeRows, error: activeError } = await supabase
+      .from("batch_items")
+      .select("batch_position")
+      .eq("batch_id", batchId)
+      .eq("workspace_id", workspaceId)
+      .neq("status", "archived");
+    if (activeError) throw activeError;
+    const nextPosition = (activeRows || []).reduce((max, row) => Math.max(max, Number(row.batch_position) || 0), -1) + 1;
+    const { error: insertError } = await supabase
+      .from("batch_items")
+      .insert(orderItemIds.map((orderItemId, index) => ({
+        workspace_id: workspaceId,
+        batch_id: batchId,
+        order_item_id: orderItemId,
+        batch_position: nextPosition + index,
+        status: "active",
+        added_by: addedBy,
+      })));
+    if (!insertError) return;
+    if (insertError.code !== "23505" || attempt >= 3) throw insertError;
+  }
 }
 
 export async function completeProductionBatch({ batchId, workspaceId, userId }) {

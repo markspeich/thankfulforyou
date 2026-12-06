@@ -186,7 +186,9 @@ describe("production batch store database integration", () => {
     expect(design).toEqual({ order_item_id: orderItemId });
   });
 
-  it("does not recreate batch membership when a scoped save includes a new row", async () => {
+  it("adds a brand-new row from a scoped save but never restores a completed row", async () => {
+    // A design created after another operator completed the batch is new work and joins the batch;
+    // a stale tab saving an already-completed item must not put it back.
     const suffix = Date.now().toString(36);
     const batchId = "44444444-4444-4444-8444-444444444444";
     const completedOrderItemId = `db-test-completed-${suffix}`;
@@ -251,7 +253,7 @@ describe("production batch store database integration", () => {
       },
     });
 
-    expect(saved?.orderItems).toHaveLength(0);
+    expect(saved?.orderItems.map((order) => order.id)).toEqual([activeOrderItemId]);
 
     const supabase = createSupabaseAdminClient();
     const [{ data: batchItems, error: batchItemsError }, { data: orderItem, error: orderItemError }, { data: design, error: designError }] = await Promise.all([
@@ -277,10 +279,32 @@ describe("production batch store database integration", () => {
     expect(designError).toBeNull();
     expect(orderItem).toEqual({ id: activeOrderItemId });
     expect(design).toEqual({ order_item_id: activeOrderItemId });
-    expect(batchItems).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ order_item_id: activeOrderItemId }),
-    ]));
-    expect(batchItems.some((item) => item.order_item_id === completedOrderItemId)).toBe(false);
+    expect(batchItems).toEqual([
+      expect.objectContaining({ order_item_id: activeOrderItemId, status: "active" }),
+    ]);
+
+    const staleCompleted = await saveProductionBatch({
+      userId: null,
+      changedOrderItemIds: [completedOrderItemId],
+      snapshot: {
+        batch: { id: batchId, workspaceId: PRIMARY_WORKSPACE_ID, name: "Complete Position Batch", status: "active" },
+        activeOrderItemId: completedOrderItemId,
+        orderItems: [{
+          id: completedOrderItemId,
+          revision: 2,
+          text: "Old edited",
+          status: "captured",
+          source: { orderNumber: `COMPLETE-${suffix}` },
+          settings: { text: "Old edited", presetId: "preset-c3e8a1d7f520", boundingSizePresetId: "size-2-2x1-5", lines: [{ fontId: "skywalk" }] },
+        }],
+      },
+    });
+    expect(staleCompleted.orderItems).toHaveLength(0);
+    const { data: finalBatchItems } = await supabase
+      .from("batch_items")
+      .select("order_item_id")
+      .eq("batch_id", batchId);
+    expect(finalBatchItems.map((item) => item.order_item_id)).toEqual([activeOrderItemId]);
   });
 
   it("answers a scoped save with only the saved item and loads a requested subset", async () => {
