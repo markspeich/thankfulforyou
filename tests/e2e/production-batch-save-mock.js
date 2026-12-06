@@ -1,6 +1,8 @@
 // Applies a PUT /api/production-batch request body to a mocked stored batch the way the real
 // route does (api/production-batch.js): a scoped save replaces only the changed orders, and
 // builds the client left out of the request are restored from the stored copy.
+// buildProductionBatchSaveResponse answers the way the route does: a scoped save returns only
+// the orders it saved.
 import { restoreOmittedBuildFields } from "../../src/production-batch-save-request.js";
 
 export function applyProductionBatchSaveRequest(currentSnapshot, body) {
@@ -26,4 +28,15 @@ export function applyProductionBatchSaveRequest(currentSnapshot, body) {
   }
 
   return restoreOmittedBuildFields({ ...incoming, orderItems }, current);
+}
+
+export function buildProductionBatchSaveResponse(storedSnapshot, body) {
+  if (!storedSnapshot || !Array.isArray(body?.changedOrderItemIds)) {
+    return storedSnapshot;
+  }
+  const changedOrderItemIds = new Set(body.changedOrderItemIds);
+  return {
+    ...storedSnapshot,
+    orderItems: (storedSnapshot.orderItems || []).filter((order) => changedOrderItemIds.has(order.id)),
+  };
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "playwright/test";
 import { buildLegacySettingsSignature } from "../../src/order-signatures.js";
 import { installSeededFontRoute } from "./font-test-routes.js";
-import { applyProductionBatchSaveRequest } from "./production-batch-save-mock.js";
+import { applyProductionBatchSaveRequest, buildProductionBatchSaveResponse } from "./production-batch-save-mock.js";
 
 const FIRST_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\"><path d=\"M10 18 2 9a5 5 0 0 1 8-6 5 5 0 0 1 8 6Z\" fill=\"#0f766e\"/></svg>";
 const SECOND_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0Z\" fill=\"none\" stroke=\"#be123c\"/></svg>";
@@ -98,14 +98,15 @@ async function installProductionBatchRoutes(page, initialSnapshot = buildDefault
   });
 
   await page.route("**/api/production-batch**", async (route) => {
-    if (route.request().method() === "PUT") {
+    const isPut = route.request().method() === "PUT";
+    if (isPut) {
       savedSnapshot = applyProductionBatchSaveRequest(savedSnapshot, route.request().postDataJSON());
     }
 
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(savedSnapshot),
+      body: JSON.stringify(isPut ? buildProductionBatchSaveResponse(savedSnapshot, route.request().postDataJSON()) : savedSnapshot),
     });
   });
 

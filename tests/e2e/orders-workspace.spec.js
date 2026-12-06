@@ -1,6 +1,6 @@
 import { expect, test } from "playwright/test";
 import { installSeededFontRoute } from "./font-test-routes.js";
-import { applyProductionBatchSaveRequest } from "./production-batch-save-mock.js";
+import { applyProductionBatchSaveRequest, buildProductionBatchSaveResponse } from "./production-batch-save-mock.js";
 
 for (const mode of ["item", "selected", "checked", "paste"]) {
   for (const warning of [false, true]) {
@@ -194,7 +194,7 @@ async function installProductionBatchRoutes(page, options = {}) {
     await route.fulfill({
       status: responseStatus,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify(responseStatus >= 400 ? { error: "Save failed." } : productionBatchSnapshot),
+      body: JSON.stringify(responseStatus >= 400 ? { error: "Save failed." } : buildProductionBatchSaveResponse(productionBatchSnapshot, route.request().postDataJSON())),
     });
   });
 }

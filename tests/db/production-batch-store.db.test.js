@@ -283,6 +283,36 @@ describe("production batch store database integration", () => {
     expect(batchItems.some((item) => item.order_item_id === completedOrderItemId)).toBe(false);
   });
 
+  it("answers a scoped save with only the saved item and loads a requested subset", async () => {
+    // Break caught: a one-item save read and returned every stored build in the batch.
+    const suffix = Date.now().toString(36);
+    const batchId = "55555555-5555-4555-8555-555555555555";
+    const firstId = `db-test-scope-a-${suffix}`;
+    const secondId = `db-test-scope-b-${suffix}`;
+    const buildOrder = (id, text, revision) => ({
+      id, revision, text, status: "captured", source: { orderNumber: `SCOPE-${id}` },
+      settings: { text, presetId: "preset-c3e8a1d7f520", boundingSizePresetId: "size-2-2x1-5", lines: [{ fontId: "skywalk" }] },
+    });
+    const batch = { id: batchId, workspaceId: PRIMARY_WORKSPACE_ID, name: "Scoped Response Batch", status: "active" };
+
+    const full = await saveProductionBatch({ userId: null, snapshot: { batch, activeOrderItemId: firstId, orderItems: [buildOrder(firstId, "One", 1), buildOrder(secondId, "Two", 1)] } });
+    expect(full.orderItems.map((order) => order.id)).toEqual([firstId, secondId]);
+    const secondRevision = full.orderItems[1].revision;
+
+    const scoped = await saveProductionBatch({
+      userId: null,
+      changedOrderItemIds: [secondId],
+      snapshot: { batch: { ...batch, revision: full.batch.revision }, activeOrderItemId: secondId, orderItems: [buildOrder(secondId, "Two edited", secondRevision)] },
+    });
+    expect(scoped.orderItems.map((order) => order.id)).toEqual([secondId]);
+    expect(scoped.orderItems[0]).toMatchObject({ text: "Two edited", revision: secondRevision + 1 });
+
+    const subset = await loadProductionBatch({ batchId, workspaceId: PRIMARY_WORKSPACE_ID, orderItemIds: [firstId] });
+    expect(subset.orderItems.map((order) => order.id)).toEqual([firstId]);
+    const reloaded = await loadProductionBatch({ batchId, workspaceId: PRIMARY_WORKSPACE_ID });
+    expect(reloaded.orderItems.map((order) => order.id)).toEqual([firstId, secondId]);
+  });
+
   it("removes one batch item so it stays hidden after reload while preserving saved design records", async () => {
     const suffix = Date.now().toString(36);
     const batchId = "55555555-5555-4555-8555-555555555555";
