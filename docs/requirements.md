@@ -837,6 +837,7 @@ For batch Etsy order sessions, the preferred workflow is:
 - Independent startup resources, including fonts, presets, the active production batch, and workspace fonts, should load concurrently where they do not depend on one another.
 - When production-batch requests fail because the Supabase access JWT expired, the app should refresh the browser session and retry the request once without alerting the operator; it should require sign-in only when the session cannot be refreshed.
 - Orders and production-batch API responses should expose server timing information, and requests taking at least one second should emit structured slow-request diagnostics.
+- Production-batch saves time each database step separately (conflict load, stored-item read, reference checks, order-item save, batch row, membership, designs, design lines, reload) and record whether the save was scoped, how many items changed, how many items the snapshot carried, and the request size, so a slow save shows which step took the time. Diagnostics never include order text or customer data.
 - If any current production batch items are not visibly Ready/Exported or lack export-ready saved geometry where that can be checked, completing the production batch should show an explicit warning confirmation before proceeding.
 - The Orders workspace should default to showing only open orders.
 - The Orders workspace should provide a status filter with `Open`, `Skipped`, `Complete`, and `All` options.

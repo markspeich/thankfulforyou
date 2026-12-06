@@ -177,6 +177,13 @@ export default async function handler(req, res) {
     if (req.method === "PUT") {
       const { snapshot, colorUpdates, textColorUpdates, changedOrderItemIds: rawChangedOrderItemIds } = readJsonBody(req);
       const changedOrderItemIds = normalizeChangedOrderItemIds(rawChangedOrderItemIds);
+      timing.annotate({
+        scoped: Boolean(changedOrderItemIds),
+        changedOrderItems: changedOrderItemIds ? changedOrderItemIds.length : null,
+        snapshotOrderItems: Array.isArray(snapshot?.orderItems) ? snapshot.orderItems.length : null,
+        requestBytes: Number(req.headers?.["content-length"]) || null,
+      });
+      timing.mark("parse");
 
       if (!snapshot?.batch?.id || !snapshot?.batch?.workspaceId) {
         res.status(400).json({ error: "snapshot.batch.id and snapshot.batch.workspaceId are required." });
@@ -200,6 +207,7 @@ export default async function handler(req, res) {
         ...(changedOrderItemIds ? { orderItemIds: changedOrderItemIds } : {}),
       });
 
+      timing.mark("conflictLoad");
       if (!currentSnapshot) {
         res.status(404).json({ error: "Production batch not found." });
         return;
@@ -219,12 +227,14 @@ export default async function handler(req, res) {
         mergeSnapshotWithCurrentForUnchangedOrders(snapshot, normalizedCurrentSnapshot, changedOrderItemIds),
         normalizedCurrentSnapshot,
       );
+      timing.mark("merge");
       const savedSnapshot = await saveProductionBatch({
         snapshot: mergedSnapshot,
         ...(colorUpdates !== undefined ? { colorUpdates } : {}),
         ...(textColorUpdates !== undefined ? { textColorUpdates } : {}),
         changedOrderItemIds,
         userId: req.auth.userId,
+        mark: timing.mark,
       });
 
       res.status(200).json(normalizeSnapshot(savedSnapshot));

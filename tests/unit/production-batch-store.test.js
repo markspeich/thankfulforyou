@@ -435,6 +435,31 @@ describe("production batch store", () => {
     expect(supabaseMock.calls.some((call) => call.table === "batch_items" && ["insert", "upsert", "delete"].includes(call.operation))).toBe(false);
   });
 
+  it("marks each save step in order so slow saves show where the time went", async () => {
+    supabaseMock.batchItems = [];
+    const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+    const mark = vi.fn();
+
+    await saveProductionBatch({
+      userId: "user-1",
+      changedOrderItemIds: ["order-1"],
+      mark,
+      snapshot: {
+        batch: { id: "batch-1", workspaceId: "workspace-1" },
+        activeOrderItemId: "order-1",
+        orderItems: [{
+          id: "order-1", revision: 1, text: "Existing", status: "captured", source: {},
+          settings: { text: "Existing", presetId: null, boundingSizePresetId: null, lines: [{ fontId: "candlepin" }] },
+        }],
+      },
+    });
+
+    expect(mark.mock.calls.map(([name]) => name)).toEqual([
+      "save.readStored", "save.checkRefs", "save.orderItems", "save.batchRow",
+      "save.membership", "save.designs", "save.designLines", "save.reload",
+    ]);
+  });
+
   it("does not upsert stale size guide ids that are missing from the workspace", async () => {
     supabaseMock.sizeGuides = [{ id: "size-existing" }];
     const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");

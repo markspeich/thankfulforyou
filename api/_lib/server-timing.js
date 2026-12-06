@@ -3,6 +3,7 @@ export function createServerTiming(res, operation) {
   let lastMarkAt = startedAt;
   let finished = false;
   const metrics = [];
+  let details = null;
   const originalJson = typeof res.json === "function" ? res.json.bind(res) : null;
 
   const timing = {
@@ -11,6 +12,11 @@ export function createServerTiming(res, operation) {
       const now = performance.now();
       metrics.push({ name, duration: now - lastMarkAt });
       lastMarkAt = now;
+    },
+    // Facts about the request (sizes, counts) that help explain a slow log line. No user data.
+    annotate(values) {
+      if (finished) return;
+      details = { ...details, ...values };
     },
     finish() {
       if (finished) return;
@@ -29,6 +35,7 @@ export function createServerTiming(res, operation) {
           operation,
           durationMs: Math.round(total),
           phases: Object.fromEntries(metrics.map(({ name, duration }) => [name, Math.round(duration)])),
+          ...(details ? { details } : {}),
         }));
       }
     },

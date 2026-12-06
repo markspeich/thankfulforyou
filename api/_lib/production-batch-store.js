@@ -191,7 +191,8 @@ export async function getSessionContext(auth) {
   };
 }
 
-export async function saveProductionBatch({ snapshot, userId, changedOrderItemIds = null, colorUpdates = [], textColorUpdates = [] }) {
+// `mark(name)` records how long each step took since the previous mark; the route logs slow saves.
+export async function saveProductionBatch({ snapshot, userId, changedOrderItemIds = null, colorUpdates = [], textColorUpdates = [], mark = () => {} }) {
   const supabase = createSupabaseAdminClient();
   const rows = buildProductionBatchRowsFromSnapshot(snapshot, {
     workspaceId: snapshot.batch.workspaceId,
@@ -238,6 +239,7 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
       };
     });
   }
+  mark("save.readStored");
   let nextDesigns = rows.designs.filter((design) => shouldSaveOrderItem(design.order_item_id)).map((design) => ({
     ...design,
     revision: Number.isInteger(design.revision) ? design.revision + 1 : 1,
@@ -289,6 +291,7 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
         : null,
     }));
   }
+  mark("save.checkRefs");
 
   if (nextOrderItems.length) {
     const { error: orderItemsError } = await supabase.rpc("save_production_order_items", {
@@ -303,6 +306,7 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
       throw orderItemsError;
     }
   }
+  mark("save.orderItems");
 
   const { error: batchError } = await supabase
     .from("production_batches")
@@ -315,6 +319,7 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
   if (batchError) {
     throw batchError;
   }
+  mark("save.batchRow");
 
   if (changedOrderItemIdSet) {
     await appendCreatedBatchItems({
@@ -346,6 +351,8 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     }
   }
 
+  mark("save.membership");
+
   let savedDesigns = [];
   if (nextDesigns.length) {
     const { data, error: designsError } = await supabase
@@ -359,6 +366,8 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
 
     savedDesigns = data || [];
   }
+
+  mark("save.designs");
 
   const designIdByOrderItemId = new Map(savedDesigns.map((design) => [design.order_item_id, design.id]));
   const savedDesignIds = savedDesigns.map((design) => design.id);
@@ -395,12 +404,16 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     }
   }
 
+  mark("save.designLines");
+
   // A scoped save answers with only the items it saved; the client keeps the rest.
-  return loadProductionBatch({
+  const savedSnapshot = await loadProductionBatch({
     batchId: snapshot.batch.id,
     workspaceId: snapshot.batch.workspaceId,
     ...(changedOrderItemIdSet ? { orderItemIds: savedOrderItemIds } : {}),
   });
+  mark("save.reload");
+  return savedSnapshot;
 }
 
 // A scoped save never restores membership: an item that already exists may have been completed,

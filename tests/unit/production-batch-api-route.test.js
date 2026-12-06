@@ -356,6 +356,7 @@ describe("production batch api route", () => {
       snapshot,
       changedOrderItemIds: null,
       userId: "user-1",
+      mark: expect.any(Function),
     });
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({
@@ -410,6 +411,7 @@ describe("production batch api route", () => {
     expect(saveProductionBatchMock).toHaveBeenCalledWith({
       changedOrderItemIds: ["order-2"],
       userId: "user-1",
+      mark: expect.any(Function),
       snapshot: {
         batch: { id: "batch-1", workspaceId: "workspace-1" },
         activeOrderItemId: "order-2",
@@ -527,6 +529,7 @@ describe("production batch api route", () => {
     expect(saveProductionBatchMock).toHaveBeenCalledWith({
       changedOrderItemIds: ["order-2"],
       userId: "user-1",
+      mark: expect.any(Function),
       snapshot: {
         batch: { id: "batch-1", workspaceId: "workspace-1" },
         activeOrderItemId: "order-2",
