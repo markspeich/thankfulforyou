@@ -377,6 +377,19 @@ describe("production batch store", () => {
     expect(supabaseMock.calls).toContainEqual({ table: "batch_items", operation: "in", column: "order_item_id", values: ["order-1"] });
   });
 
+  it("returns only requested items that are still in the batch from a scoped load", async () => {
+    // A scoped load reads rows by id alongside membership; an item removed from the batch must not come back.
+    supabaseMock.batchItems = [{ order_item_id: "order-1", batch_position: 0, status: "active" }];
+    supabaseMock.storedOrderItemIds = ["order-1", "order-2"];
+    const { loadProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+
+    const result = await loadProductionBatch({ batchId: "batch-1", workspaceId: "workspace-1", orderItemIds: ["order-1", "order-2"] });
+
+    expect(result.orderItems.map((orderItem) => orderItem.id)).toEqual(["order-1"]);
+    expect(supabaseMock.calls.filter((call) => call.operation === "in" && call.table === "order_items"))
+      .toEqual([expect.objectContaining({ column: "id", values: ["order-1", "order-2"] })]);
+  });
+
   it("skips item queries when a scoped load asks for no items", async () => {
     const { loadProductionBatch } = await import("../../api/_lib/production-batch-store.js");
 
@@ -492,8 +505,7 @@ describe("production batch store", () => {
     });
 
     expect(mark.mock.calls.map(([name]) => name)).toEqual([
-      "save.readStored", "save.checkRefs", "save.orderItems", "save.batchRow",
-      "save.membership", "save.designs", "save.designLines", "save.reload",
+      "save.reads", "save.orderItems", "save.writes", "save.reload",
     ]);
   });
 

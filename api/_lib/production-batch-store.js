@@ -31,14 +31,45 @@ function normalizeBatchRow(row) {
 
 // Pass orderItemIds to load only those items' rows. A full batch carries every design's stored
 // build (megabytes for a large batch), so a save that touches one item should not read them all.
+const ORDER_ITEM_COLUMNS = "id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, quantity, source_json, revision, updated_at, updated_by";
+const DESIGN_COLUMNS = "id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, pending_analysis_signature, revision, updated_at, updated_by";
+const DESIGN_LINE_COLUMNS = "design_id, line_index, item_kind, text, font_id, letter_bridge_mm, line_bridge_mm, offset_x_mm, offset_y_mm, text_height_mm, horizontal_scale, vertical_scale, lock_text_height, fixed_design_id, fixed_design_version, svg_size_mm, fixed_svg_backing_border, fixed_svg_layer";
+
 export async function loadProductionBatch({ batchId, workspaceId, orderItemIds: onlyOrderItemIds = null }) {
   const supabase = createSupabaseAdminClient();
-  const { data: batch, error: batchError } = await supabase
-    .from("production_batches")
-    .select("id, workspace_id, name, status, active_order_item_id, revision, updated_at, updated_by")
-    .eq("id", batchId)
-    .eq("workspace_id", workspaceId)
-    .maybeSingle();
+  const scoped = Array.isArray(onlyOrderItemIds);
+  const noRows = Promise.resolve({ data: [], error: null });
+
+  // Each database call is a network round trip, so independent reads run together. A scoped load
+  // knows its order item ids up front and fetches their rows alongside the batch and membership.
+  const loadsItems = !scoped || onlyOrderItemIds.length > 0;
+  const loadBatchItems = () => {
+    const query = supabase
+      .from("batch_items")
+      .select("order_item_id, batch_position, status")
+      .eq("batch_id", batchId)
+      .eq("workspace_id", workspaceId)
+      .neq("status", "archived");
+    return (scoped ? query.in("order_item_id", onlyOrderItemIds) : query).order("batch_position", { ascending: true });
+  };
+  const [
+    { data: batch, error: batchError },
+    { data: batchItems, error: batchItemsError },
+    scopedOrderItemsResult,
+    scopedDesignsResult,
+    fontAliases,
+  ] = await Promise.all([
+    supabase
+      .from("production_batches")
+      .select("id, workspace_id, name, status, active_order_item_id, revision, updated_at, updated_by")
+      .eq("id", batchId)
+      .eq("workspace_id", workspaceId)
+      .maybeSingle(),
+    loadsItems ? loadBatchItems() : noRows,
+    scoped && loadsItems ? supabase.from("order_items").select(ORDER_ITEM_COLUMNS).in("id", onlyOrderItemIds) : noRows,
+    scoped && loadsItems ? supabase.from("designs").select(DESIGN_COLUMNS).in("order_item_id", onlyOrderItemIds) : noRows,
+    listWorkspaceFontAliases({ workspaceId, supabase }),
+  ]);
 
   if (batchError) {
     throw batchError;
@@ -48,26 +79,6 @@ export async function loadProductionBatch({ batchId, workspaceId, orderItemIds: 
     return null;
   }
 
-  const fontAliasesPromise = listWorkspaceFontAliases({ workspaceId, supabase });
-
-  if (Array.isArray(onlyOrderItemIds) && !onlyOrderItemIds.length) {
-    return buildSnapshotFromProductionBatchRows({
-      batch, batchItems: [], orderItems: [], designs: [], designLines: [], fontAliases: await fontAliasesPromise,
-    });
-  }
-
-  let batchItemsQuery = supabase
-    .from("batch_items")
-    .select("order_item_id, batch_position, status")
-    .eq("batch_id", batchId)
-    .eq("workspace_id", workspaceId)
-    .neq("status", "archived");
-  if (Array.isArray(onlyOrderItemIds)) {
-    batchItemsQuery = batchItemsQuery.in("order_item_id", onlyOrderItemIds);
-  }
-  const { data: batchItems, error: batchItemsError } = await batchItemsQuery
-    .order("batch_position", { ascending: true });
-
   if (batchItemsError) {
     throw batchItemsError;
   }
@@ -75,23 +86,19 @@ export async function loadProductionBatch({ batchId, workspaceId, orderItemIds: 
   const orderItemIds = (batchItems || []).map((item) => item.order_item_id);
   if (!orderItemIds.length) {
     return buildSnapshotFromProductionBatchRows({
-      batch, batchItems: [], orderItems: [], designs: [], designLines: [], fontAliases: await fontAliasesPromise,
+      batch, batchItems: [], orderItems: [], designs: [], designLines: [], fontAliases,
     });
   }
 
   const [
     { data: orderItems, error: orderItemsError },
     { data: designs, error: designsError },
-  ] = await Promise.all([
-    supabase
-      .from("order_items")
-      .select("id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, quantity, source_json, revision, updated_at, updated_by")
-      .in("id", orderItemIds),
-    supabase
-      .from("designs")
-      .select("id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, pending_analysis_signature, revision, updated_at, updated_by")
-      .in("order_item_id", orderItemIds),
-  ]);
+  ] = scoped
+    ? [scopedOrderItemsResult, scopedDesignsResult]
+    : await Promise.all([
+      supabase.from("order_items").select(ORDER_ITEM_COLUMNS).in("id", orderItemIds),
+      supabase.from("designs").select(DESIGN_COLUMNS).in("order_item_id", orderItemIds),
+    ]);
 
   if (orderItemsError) {
     throw orderItemsError;
@@ -101,11 +108,16 @@ export async function loadProductionBatch({ batchId, workspaceId, orderItemIds: 
     throw designsError;
   }
 
-  const designIds = (designs || []).map((design) => design.id);
+  // A scoped load fetched rows by the requested ids; keep only those still in the batch.
+  const memberIds = new Set(orderItemIds);
+  const memberOrderItems = (orderItems || []).filter((orderItem) => memberIds.has(orderItem.id));
+  const memberDesigns = (designs || []).filter((design) => memberIds.has(design.order_item_id));
+
+  const designIds = memberDesigns.map((design) => design.id);
   const { data: designLines, error: designLinesError } = designIds.length
     ? await supabase
       .from("design_lines")
-      .select("design_id, line_index, item_kind, text, font_id, letter_bridge_mm, line_bridge_mm, offset_x_mm, offset_y_mm, text_height_mm, horizontal_scale, vertical_scale, lock_text_height, fixed_design_id, fixed_design_version, svg_size_mm, fixed_svg_backing_border, fixed_svg_layer")
+      .select(DESIGN_LINE_COLUMNS)
       .in("design_id", designIds)
       .order("line_index", { ascending: true })
     : { data: [], error: null };
@@ -117,10 +129,10 @@ export async function loadProductionBatch({ batchId, workspaceId, orderItemIds: 
   return buildSnapshotFromProductionBatchRows({
     batch,
     batchItems,
-    orderItems,
-    designs,
+    orderItems: memberOrderItems,
+    designs: memberDesigns,
     designLines,
-    fontAliases: await fontAliasesPromise,
+    fontAliases,
   });
 }
 
@@ -212,13 +224,42 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     revision: Number.isInteger(orderItem.revision) ? orderItem.revision + 1 : 1,
     updated_at: savedAt,
   }));
+  let nextDesigns = rows.designs.filter((design) => shouldSaveOrderItem(design.order_item_id)).map((design) => ({
+    ...design,
+    revision: Number.isInteger(design.revision) ? design.revision + 1 : 1,
+    updated_at: savedAt,
+  }));
+  const referencedPresetIds = [...new Set(nextDesigns
+    .map((design) => design.preset_id)
+    .filter((presetId) => typeof presetId === "string" && presetId))];
+  const referencedSizeGuideIds = [...new Set(nextDesigns
+    .map((design) => design.size_guide_id)
+    .filter((sizeGuideId) => typeof sizeGuideId === "string" && sizeGuideId))];
+
+  // These reads do not depend on each other; each database call costs a network round trip.
+  const noRows = Promise.resolve({ data: [], error: null });
+  const [storedItemsResult, presetsResult, sizeGuidesResult] = await Promise.all([
+    nextOrderItems.length
+      ? supabase.from("order_items")
+        .select("id, imported_color, text_color, source_json")
+        .eq("workspace_id", snapshot.batch.workspaceId)
+        .in("id", nextOrderItems.map(row => row.id))
+      : noRows,
+    referencedPresetIds.length
+      ? supabase.from("presets").select("id").eq("workspace_id", snapshot.batch.workspaceId).in("id", referencedPresetIds)
+      : noRows,
+    referencedSizeGuideIds.length
+      ? supabase.from("size_guides").select("id").eq("workspace_id", snapshot.batch.workspaceId).in("id", referencedSizeGuideIds)
+      : noRows,
+  ]);
+  for (const { error } of [storedItemsResult, presetsResult, sizeGuidesResult]) {
+    if (error) throw error;
+  }
+
   // Order items this save creates. Only these may join the batch through a scoped save.
   let createdOrderItemIds = [];
   if (nextOrderItems.length) {
-    const { data: storedItems, error } = await supabase.from("order_items")
-      .select("id, imported_color, text_color, source_json").eq("workspace_id", snapshot.batch.workspaceId).in("id", nextOrderItems.map(row => row.id));
-    if (error) throw error;
-    const storedById = new Map((storedItems || []).map(row => [row.id, row]));
+    const storedById = new Map((storedItemsResult.data || []).map(row => [row.id, row]));
     createdOrderItemIds = nextOrderItems.map(row => row.id).filter(id => !storedById.has(id));
     const updatesById = new Map(normalizedColorUpdates.map(update => [update.orderItemId, update]));
     const textColorUpdatesById = new Map(normalizedTextColorUpdates.map(update => [update.orderItemId, update]));
@@ -239,28 +280,9 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
       };
     });
   }
-  mark("save.readStored");
-  let nextDesigns = rows.designs.filter((design) => shouldSaveOrderItem(design.order_item_id)).map((design) => ({
-    ...design,
-    revision: Number.isInteger(design.revision) ? design.revision + 1 : 1,
-    updated_at: savedAt,
-  }));
 
-  const referencedPresetIds = [...new Set(nextDesigns
-    .map((design) => design.preset_id)
-    .filter((presetId) => typeof presetId === "string" && presetId))];
   if (referencedPresetIds.length) {
-    const { data: existingPresets, error: presetsError } = await supabase
-      .from("presets")
-      .select("id")
-      .eq("workspace_id", snapshot.batch.workspaceId)
-      .in("id", referencedPresetIds);
-
-    if (presetsError) {
-      throw presetsError;
-    }
-
-    const validPresetIds = new Set((existingPresets || []).map((preset) => preset.id));
+    const validPresetIds = new Set((presetsResult.data || []).map((preset) => preset.id));
     nextDesigns = nextDesigns.map((design) => ({
       ...design,
       preset_id: !design.preset_id || validPresetIds.has(design.preset_id)
@@ -269,21 +291,8 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     }));
   }
 
-  const referencedSizeGuideIds = [...new Set(nextDesigns
-    .map((design) => design.size_guide_id)
-    .filter((sizeGuideId) => typeof sizeGuideId === "string" && sizeGuideId))];
   if (referencedSizeGuideIds.length) {
-    const { data: existingSizeGuides, error: sizeGuidesError } = await supabase
-      .from("size_guides")
-      .select("id")
-      .eq("workspace_id", snapshot.batch.workspaceId)
-      .in("id", referencedSizeGuideIds);
-
-    if (sizeGuidesError) {
-      throw sizeGuidesError;
-    }
-
-    const validSizeGuideIds = new Set((existingSizeGuides || []).map((guide) => guide.id));
+    const validSizeGuideIds = new Set((sizeGuidesResult.data || []).map((guide) => guide.id));
     nextDesigns = nextDesigns.map((design) => ({
       ...design,
       size_guide_id: !design.size_guide_id || validSizeGuideIds.has(design.size_guide_id)
@@ -291,7 +300,7 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
         : null,
     }));
   }
-  mark("save.checkRefs");
+  mark("save.reads");
 
   if (nextOrderItems.length) {
     const { error: orderItemsError } = await supabase.rpc("save_production_order_items", {
@@ -308,46 +317,60 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
   }
   mark("save.orderItems");
 
-  // Update the existing row without writing workspace_id: the production_batches trigger fires on
-  // any write to that column (even an unchanged one) and rebuilds batch visibility for every order
-  // group in the workspace, which made each save take seconds. Insert only a batch that is new.
-  const { id: batchRowId, workspace_id: batchWorkspaceId, ...batchFields } = rows.batch;
-  const nextBatchFields = {
-    ...batchFields,
-    revision: Number.isInteger(rows.batch.revision) ? rows.batch.revision + 1 : 1,
-    updated_at: savedAt,
-  };
-  const { data: updatedBatches, error: batchError } = await supabase
-    .from("production_batches")
-    .update(nextBatchFields)
-    .eq("id", batchRowId)
-    .eq("workspace_id", batchWorkspaceId)
-    .select("id");
-
-  if (batchError) {
-    throw batchError;
+  // After the order items exist, the batch row + membership and the designs + lines are
+  // independent, so they run side by side. Both chains finish before the save reports an error.
+  const writeResults = await Promise.allSettled([
+    saveBatchRowAndMembership(),
+    saveDesignsAndLines(),
+  ]);
+  const failedWrite = writeResults.find((result) => result.status === "rejected");
+  if (failedWrite) {
+    throw failedWrite.reason;
   }
+  mark("save.writes");
 
-  if (!updatedBatches?.length) {
-    const { error: insertBatchError } = await supabase
+  async function saveBatchRowAndMembership() {
+    // Update the existing row without writing workspace_id: the production_batches trigger fires on
+    // any write to that column (even an unchanged one) and rebuilds batch visibility for every order
+    // group in the workspace, which made each save take seconds. Insert only a batch that is new.
+    const { id: batchRowId, workspace_id: batchWorkspaceId, ...batchFields } = rows.batch;
+    const nextBatchFields = {
+      ...batchFields,
+      revision: Number.isInteger(rows.batch.revision) ? rows.batch.revision + 1 : 1,
+      updated_at: savedAt,
+    };
+    const { data: updatedBatches, error: batchError } = await supabase
       .from("production_batches")
-      .insert({ id: batchRowId, workspace_id: batchWorkspaceId, ...nextBatchFields });
+      .update(nextBatchFields)
+      .eq("id", batchRowId)
+      .eq("workspace_id", batchWorkspaceId)
+      .select("id");
 
-    if (insertBatchError) {
-      throw insertBatchError;
+    if (batchError) {
+      throw batchError;
     }
-  }
-  mark("save.batchRow");
 
-  if (changedOrderItemIdSet) {
-    await appendCreatedBatchItems({
-      supabase,
-      batchId: snapshot.batch.id,
-      workspaceId: snapshot.batch.workspaceId,
-      orderItemIds: createdOrderItemIds,
-      addedBy: userId,
-    });
-  } else {
+    if (!updatedBatches?.length) {
+      const { error: insertBatchError } = await supabase
+        .from("production_batches")
+        .insert({ id: batchRowId, workspace_id: batchWorkspaceId, ...nextBatchFields });
+
+      if (insertBatchError) {
+        throw insertBatchError;
+      }
+    }
+
+    if (changedOrderItemIdSet) {
+      await appendCreatedBatchItems({
+        supabase,
+        batchId: snapshot.batch.id,
+        workspaceId: snapshot.batch.workspaceId,
+        orderItemIds: createdOrderItemIds,
+        addedBy: userId,
+      });
+      return;
+    }
+
     const { error: deleteBatchItemsError } = await supabase
       .from("batch_items")
       .delete()
@@ -369,11 +392,12 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
     }
   }
 
-  mark("save.membership");
+  async function saveDesignsAndLines() {
+    if (!nextDesigns.length) {
+      return;
+    }
 
-  let savedDesigns = [];
-  if (nextDesigns.length) {
-    const { data, error: designsError } = await supabase
+    const { data: savedDesigns, error: designsError } = await supabase
       .from("designs")
       .upsert(nextDesigns, { onConflict: "order_item_id" })
       .select("id, order_item_id");
@@ -382,47 +406,41 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
       throw designsError;
     }
 
-    savedDesigns = data || [];
-  }
+    const designIdByOrderItemId = new Map((savedDesigns || []).map((design) => [design.order_item_id, design.id]));
+    const savedDesignIds = (savedDesigns || []).map((design) => design.id);
 
-  mark("save.designs");
+    if (savedDesignIds.length) {
+      const { error: deleteLinesError } = await supabase
+        .from("design_lines")
+        .delete()
+        .in("design_id", savedDesignIds);
 
-  const designIdByOrderItemId = new Map(savedDesigns.map((design) => [design.order_item_id, design.id]));
-  const savedDesignIds = savedDesigns.map((design) => design.id);
+      if (deleteLinesError) {
+        throw deleteLinesError;
+      }
+    }
 
-  if (savedDesignIds.length) {
-    const { error: deleteLinesError } = await supabase
-      .from("design_lines")
-      .delete()
-      .in("design_id", savedDesignIds);
+    const designLines = rows.designLines
+      .filter((line) => shouldSaveOrderItem(line.order_item_id))
+      .map((line) => {
+        const { order_item_id: orderItemId, ...lineRow } = line;
+        return {
+          ...lineRow,
+          design_id: designIdByOrderItemId.get(orderItemId),
+        };
+      })
+      .filter((line) => line.design_id);
 
-    if (deleteLinesError) {
-      throw deleteLinesError;
+    if (designLines.length) {
+      const { error: linesError } = await supabase
+        .from("design_lines")
+        .insert(designLines);
+
+      if (linesError) {
+        throw linesError;
+      }
     }
   }
-
-  const designLines = rows.designLines
-    .filter((line) => shouldSaveOrderItem(line.order_item_id))
-    .map((line) => {
-      const { order_item_id: orderItemId, ...lineRow } = line;
-      return {
-        ...lineRow,
-        design_id: designIdByOrderItemId.get(orderItemId),
-      };
-    })
-    .filter((line) => line.design_id);
-
-  if (designLines.length) {
-    const { error: linesError } = await supabase
-      .from("design_lines")
-      .insert(designLines);
-
-    if (linesError) {
-      throw linesError;
-    }
-  }
-
-  mark("save.designLines");
 
   // A scoped save answers with only the items it saved; the client keeps the rest.
   const savedSnapshot = await loadProductionBatch({
