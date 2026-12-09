@@ -1,6 +1,7 @@
 import { randomUUID as uuid } from "node:crypto";
 import {
   buildAmazonNoteBlock,
+  buildAmazonNoteBlocks,
   summarizeAmazonCustomization,
 } from "./amazon-customization-normalizer.js";
 import { readShipStationConfig } from "./shipstation-client.js";
@@ -554,25 +555,27 @@ export function createAmazonImportService({
               customizationNeeded += shipmentCustomizationNeeded;
 
               try {
-                const noteBlocks = [];
+                const noteItems = [];
                 for (const record of itemRecords) {
                   if (!record.customizationUrl) continue;
                   currentStage = "notes_build";
                   currentFailureContext = record.context;
-                  noteBlocks.push({
-                    itemId: record.sourceItem.external_order_item_id,
-                    block: buildAmazonNoteBlock({
-                      productTitle: record.sourceItem.name,
-                      orderItemId: record.sourceItem.external_order_item_id,
-                      fields: noteFieldsWithFonts(record.normalized),
-                    }),
-                  });
+                  const noteItem = {
+                    productTitle: record.sourceItem.name,
+                    orderItemId: record.sourceItem.external_order_item_id,
+                    fields: noteFieldsWithFonts(record.normalized),
+                  };
+                  buildAmazonNoteBlock(noteItem);
+                  noteItems.push(noteItem);
                 }
                 currentFailureContext = {};
+                currentStage = "notes_build";
+                const { header: noteHeader, blocks: noteBlocks } = buildAmazonNoteBlocks(noteItems);
                 const existingNotes = shipment.notes_to_buyer ?? "";
                 currentStage = "notes_update";
                 const noteResult = appendNoteBlocks({
                   existingNotes,
+                  ...(noteHeader ? { header: noteHeader } : {}),
                   blocks: noteBlocks,
                 });
                 if (noteResult.notes !== existingNotes) {

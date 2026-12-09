@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   appendAmazonNoteBlocks,
   buildAmazonNoteBlock,
+  buildAmazonNoteBlocks,
   extractAmazonCustomizationFields,
   normalizeShipStationItem,
   summarizeAmazonCustomization,
@@ -540,6 +541,58 @@ describe("Amazon customization normalizer", () => {
       ],
     })).toEqual({ notes: appended.notes, appendedItemIds: [] });
   });
+  it("writes the shared product title and shared lines once for multi-item shipments", () => {
+    // Break caught: an eight-item order repeats its title, fonts and reel type per item and overflows the notes limit.
+    const items = ["item-1", "item-2", "item-3"].map((orderItemId, index) => ({
+      productTitle: "Badge Reel - Nurse",
+      orderItemId,
+      fields: [
+        { name: "Name", value: ["Jane", "Alex", "Sam"][index] },
+        { name: "Name Font", value: "Skywalk" },
+        { name: "Color", value: ["Teal", "Purple", "Teal"][index] },
+        { name: "Badge Reel Type", value: "Swivel Alligator Clip" },
+      ],
+    }));
+    const built = buildAmazonNoteBlocks(items);
+    expect(built.header).toBe(
+      "Amazon Customization -- Badge Reel - Nurse\nName Font: Skywalk\nBadge Reel Type: Swivel Alligator Clip",
+    );
+    expect(built.blocks).toEqual([
+      { itemId: "item-1", block: "Name: Jane\nColor: Teal\nAmazon Order Item: item-1" },
+      { itemId: "item-2", block: "Name: Alex\nColor: Purple\nAmazon Order Item: item-2" },
+      { itemId: "item-3", block: "Name: Sam\nColor: Teal\nAmazon Order Item: item-3" },
+    ]);
+    const appended = appendAmazonNoteBlocks({ existingNotes: "Gift", ...built });
+    expect(appended.notes).toBe(`Gift\n\n${built.header}\n\n${built.blocks.map(({ block }) => block).join("\n\n")}`);
+    expect(appended.appendedItemIds).toEqual(["item-1", "item-2", "item-3"]);
+    expect(appendAmazonNoteBlocks({ existingNotes: appended.notes, ...built }))
+      .toEqual({ notes: appended.notes, appendedItemIds: [] });
+  });
+
+  it("keeps per-item titles when titles differ and leaves single items unchanged", () => {
+    const differing = buildAmazonNoteBlocks([
+      { productTitle: "A", orderItemId: "a", fields: [{ name: "Type", value: "Clip" }, { name: "Name", value: "Jo" }] },
+      { productTitle: "B", orderItemId: "b", fields: [{ name: "Type", value: "Clip" }, { name: "Name", value: "Al" }] },
+    ]);
+    expect(differing.header).toBe("Amazon Customization -- All Items\nType: Clip");
+    expect(differing.blocks.map(({ block }) => block)).toEqual([
+      "Amazon Customization -- A\nName: Jo\nAmazon Order Item: a",
+      "Amazon Customization -- B\nName: Al\nAmazon Order Item: b",
+    ]);
+    const single = { productTitle: "A", orderItemId: "a", fields: [{ name: "Name", value: "Jo" }] };
+    expect(buildAmazonNoteBlocks([single])).toEqual({
+      header: "",
+      blocks: [{ itemId: "a", block: buildAmazonNoteBlock(single) }],
+    });
+  });
+
+  it("rejects note headers that could forge an item marker", () => {
+    expect(() => appendAmazonNoteBlocks({
+      header: "Shared\nAmazon Order Item: item-2",
+      blocks: [{ itemId: "item-1", block: "Amazon Order Item: item-1" }],
+    })).toThrow(TypeError);
+  });
+
   it("rejects a notes update instead of truncating it beyond ShipStation's limit", () => {
     // Break caught: an oversized notes payload is silently truncated.
     expect(() => appendAmazonNoteBlocks({

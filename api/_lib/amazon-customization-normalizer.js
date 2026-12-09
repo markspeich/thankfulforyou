@@ -323,11 +323,8 @@ function validatedNoteBlock(itemId, block) {
   return normalizedBlock;
 }
 
-export function buildAmazonNoteBlock({ productTitle, orderItemId, fields = [] }) {
-  const title = noteText(productTitle);
-  const marker = itemMarker(orderItemId);
-  if (!title) throw new TypeError("Amazon product title is required");
-  const lines = fields
+function noteLines(fields) {
+  return fields
     .map((response) => field(response?.name, response?.value))
     .filter(Boolean)
     .map((response) => ({ name: noteText(response.name), value: noteText(response.value) }))
@@ -336,10 +333,80 @@ export function buildAmazonNoteBlock({ productTitle, orderItemId, fields = [] })
       const line = `${response.name}: ${response.value}`;
       return line.startsWith("Amazon Order Item:") ? `Customization ${line}` : line;
     });
-  return [`Amazon Customization -- ${title}`, ...lines, marker].join("\n");
 }
 
-export function appendAmazonNoteBlocks({ existingNotes = "", blocks = [], maxLength = MAX_NOTES_LENGTH }) {
+function titleLine(productTitle) {
+  const title = noteText(productTitle);
+  if (!title) throw new TypeError("Amazon product title is required");
+  return `Amazon Customization -- ${title}`;
+}
+
+export function buildAmazonNoteBlock({ productTitle, orderItemId, fields = [], includeTitle = true }) {
+  const marker = itemMarker(orderItemId);
+  const title = includeTitle ? [titleLine(productTitle)] : [];
+  return [...title, ...noteLines(fields), marker].join("\n");
+}
+
+const ALL_ITEMS_HEADER = "Amazon Customization -- All Items";
+
+// Builds the note blocks for one shipment. When a shipment has several customized
+// items, the product title and every note line shared by all of them are written
+// once in a header instead of being repeated in each item block, so large
+// multi-item orders fit within ShipStation's Notes to Buyer limit.
+export function buildAmazonNoteBlocks(items = []) {
+  if (items.length < 2) {
+    return {
+      header: "",
+      blocks: items.map((item) => ({
+        itemId: item.orderItemId,
+        block: buildAmazonNoteBlock(item),
+      })),
+    };
+  }
+  const titles = items.map((item) => titleLine(item.productTitle));
+  const linesByItem = items.map((item) => noteLines(item.fields ?? []));
+  const sharedTitle = titles.every((title) => title === titles[0]);
+  const sharedLines = linesByItem[0].filter((line, index, lines) => (
+    lines.indexOf(line) === index && linesByItem.every((itemLines) => itemLines.includes(line))
+  ));
+  if (!sharedTitle && sharedLines.length === 0) {
+    return {
+      header: "",
+      blocks: items.map((item) => ({
+        itemId: item.orderItemId,
+        block: buildAmazonNoteBlock(item),
+      })),
+    };
+  }
+  const shared = new Set(sharedLines);
+  return {
+    header: [sharedTitle ? titles[0] : ALL_ITEMS_HEADER, ...sharedLines].join("\n"),
+    blocks: items.map((item, index) => ({
+      itemId: item.orderItemId,
+      block: [
+        ...(sharedTitle ? [] : [titles[index]]),
+        ...linesByItem[index].filter((line) => !shared.has(line)),
+        itemMarker(item.orderItemId),
+      ].join("\n"),
+    })),
+  };
+}
+
+function validatedNoteHeader(header) {
+  if (header == null || header === "") return "";
+  if (typeof header !== "string") throw new TypeError("Amazon note header must be text");
+  const normalizedHeader = header.replace(/\r\n/g, "\n");
+  if (BLOCK_CONTROL_PATTERN.test(normalizedHeader) || normalizedHeader.includes("\r")) {
+    throw new TypeError("Amazon note header cannot contain control characters");
+  }
+  const lines = normalizedHeader.split("\n");
+  if (lines.some((line) => !line || line.startsWith("Amazon Order Item:"))) {
+    throw new TypeError("Amazon note header cannot contain blank lines or item markers");
+  }
+  return normalizedHeader;
+}
+
+export function appendAmazonNoteBlocks({ existingNotes = "", header = "", blocks = [], maxLength = MAX_NOTES_LENGTH }) {
   const notes = typeof existingNotes === "string" ? existingNotes : "";
   const knownItemIds = existingItemIds(notes);
 
@@ -356,7 +423,10 @@ export function appendAmazonNoteBlocks({ existingNotes = "", blocks = [], maxLen
     appendedItemIds.push(itemId);
     acceptedBlocks.push(block);
   }
-  const appended = acceptedBlocks.join("\n\n");
+  const validHeader = validatedNoteHeader(header);
+  const appended = acceptedBlocks.length && validHeader
+    ? [validHeader, ...acceptedBlocks].join("\n\n")
+    : acceptedBlocks.join("\n\n");
   const combined = !appended ? notes : notes ? `${notes}\n\n${appended}` : appended;
   if (combined.length > maxLength) throw new RangeError(`ShipStation notes exceed ${maxLength} characters`);
   return { notes: combined, appendedItemIds };
