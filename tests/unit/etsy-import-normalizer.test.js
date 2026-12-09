@@ -210,6 +210,30 @@ describe("Etsy transaction normalizer", () => {
     expect(result.source).not.toHaveProperty("customerFontSelections");
   });
 
+  it("reads a font offered as a regular listing option rather than a personalization question", () => {
+    const result = normalizeEtsyTransaction({ receipt: {}, transaction: { transaction_id: "1", variations: [
+      { property_id: 513, formatted_name: "Color", formatted_value: "Glitter Teal", value_id: 91294869186 },
+      { property_id: 514, formatted_name: "Font", formatted_value: "Lemon Cake", value_id: 155512812097 },
+      { property_id: 54, formatted_name: "Personalization", formatted_value: "Jeanne", value_id: null, question_id: 1463215352328 },
+    ] } });
+
+    expect(result.text).toBe("Jeanne");
+    expect(result.source.colorName).toBe("Glitter Teal");
+    expect(result.source.customerFontSelections).toEqual([{ lineIndex: 0, name: "Lemon Cake" }]);
+    expect(result.etsyImportDiagnostics.variations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "Font", classification: "font_selection", reason: "font_listing_option" }),
+    ]));
+  });
+
+  it("does not treat a Font Color listing option as a font choice", () => {
+    const result = normalizeEtsyTransaction({ receipt: {}, transaction: { transaction_id: "1", variations: [
+      { property_id: 514, formatted_name: "Font Color", formatted_value: "White", value_id: 7 },
+      { property_id: 54, formatted_name: "Personalization", formatted_value: "Avery", value_id: null },
+    ] } });
+
+    expect(result.source).not.toHaveProperty("customerFontSelections");
+  });
+
   it("maps line-labeled customer font dropdowns to their explicit zero-based design lines", () => {
     const result = normalizeEtsyTransaction({ receipt: {}, transaction: { transaction_id: "1", variations: [
       { property_id: 54, formatted_name: "Name", formatted_value: "Maria", value_id: null },

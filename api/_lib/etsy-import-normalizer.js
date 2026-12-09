@@ -5,6 +5,8 @@ const PERSONALIZATION_PROPERTY_ID = "54";
 const URL_PATTERN = /^https?:\/\/\S+$/i;
 const FONT_LABEL_PATTERN = /\bfont\b/i;
 const FONT_LINE_LABEL_PATTERN = /\bline\s*(\d+)\b/i;
+// "Font Color" is a color option, not a font choice.
+const COLOR_WORD_PATTERN = /\bcolou?r\b/i;
 // Some listings name the backing color "Pattern"; it means the same thing as Color.
 const COLOR_LABEL_ALIASES = new Set(["color", "heart color", "pattern"]);
 // Colors from any label containing "Pattern" are stored as "Pattern: <value>".
@@ -52,10 +54,17 @@ function classifyPersonalizationVariation(variation) {
   const isPersonalization = propertyId === PERSONALIZATION_PROPERTY_ID;
   const isFile = URL_PATTERN.test(value);
   const fontLabel = FONT_LABEL_PATTERN.test(name);
-  const isFontSelection = isPersonalization && Boolean(value) && !isFile && Boolean(valueId) && fontLabel;
+  const isPersonalizationFont = isPersonalization && Boolean(value) && !isFile && Boolean(valueId) && fontLabel;
+  // Some listings offer the font as a regular listing option (e.g. property 514 "Font") instead of a personalization question.
+  const isListingOptionFont = !isPersonalization && Boolean(value) && !isFile && fontLabel
+    && !COLOR_WORD_PATTERN.test(name);
+  const isFontSelection = isPersonalizationFont || isListingOptionFont;
   let classification = "ignored";
   let reason = "not_personalization_property";
-  if (isPersonalization && !value) {
+  if (isListingOptionFont) {
+    classification = "font_selection";
+    reason = "font_listing_option";
+  } else if (isPersonalization && !value) {
     reason = "empty_value";
   } else if (isPersonalization && isFile) {
     classification = "file";
@@ -98,8 +107,8 @@ export function normalizeEtsyTransaction({ receipt = {}, transaction = {}, listi
   const designLines = designResponses
     .filter((response) => response.kind === "text")
     .flatMap((response) => response.value.split(/\r?\n/).map(text).filter(Boolean));
-  const fontSelections = personalizationResponses
-    .filter((response) => response.isFontSelection)
+  const fontSelections = variationDiagnostics
+    .filter((variation) => variation.isFontSelection)
     .flatMap((response, selectionIndex) => {
       const labelLineNumber = fontLineNumber(response.name);
       const lineIndexes = labelLineNumber === null
