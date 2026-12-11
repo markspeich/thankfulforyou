@@ -646,7 +646,21 @@ export function getPresetTargetedLineFontId(presetId, lineIndex, listingId = nul
     }
   }
 
-  return fontId;
+  if (fontId || lineIndex < 1) {
+    return fontId;
+  }
+
+  // The preset editor saves the "Remaining lines" font into lineDefaults rather
+  // than a `remaining` rule, so a line-default font that differs from the
+  // preset's own line 1 font is a deliberate choice for this line, not a
+  // baseline default that line 1 may override.
+  const presetFontId = cleanFontId(getPresetLineOverrides(presetId, lineIndex, listingId).fontId);
+  const presetFirstLineFontId = cleanFontId(getPresetLineOverrides(presetId, 0, listingId).fontId);
+  return presetFontId && presetFontId !== presetFirstLineFontId ? presetFontId : null;
+}
+
+function cleanFontId(fontId) {
+  return typeof fontId === "string" && fontId.trim() ? fontId.trim() : null;
 }
 
 export function buildPresetLines(presetId, lineCount, createLineSettings, options = {}) {

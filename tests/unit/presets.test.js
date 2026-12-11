@@ -142,9 +142,44 @@ describe("presets", () => {
     );
 
     expect(getPresetTargetedLineFontId("preset-font-targets", 0)).toBe("skywalk");
-    expect(getPresetTargetedLineFontId("preset-font-targets", 1)).toBeNull();
+    expect(getPresetTargetedLineFontId("preset-font-targets", 1)).toBe("candlepin");
     expect(getPresetTargetedLineFontId("preset-font-targets", 1, "listing-1")).toBe("somekind");
     expect(getPresetTargetedLineFontId("preset-font-targets", 2)).toBe("somekind");
+  });
+
+  it("does not treat line defaults that match the preset line 1 font as a line target", () => {
+    setPresetRegistryForTests(
+      { defaultPresetId: "preset-defaults-only" },
+      [{
+        schemaVersion: 1,
+        id: "preset-defaults-only",
+        name: "Defaults only",
+        lineDefaults: { fontId: "candlepin" },
+        lineRules: [],
+      }],
+    );
+
+    expect(getPresetTargetedLineFontId("preset-defaults-only", 1)).toBeNull();
+    expect(getPresetTargetedLineFontId("preset-defaults-only", 2)).toBeNull();
+  });
+
+  it("treats a preset-editor remaining-lines font stored in line defaults as a line target", () => {
+    // Shape written by the preset editor on save: the remaining-lines font lives
+    // in lineDefaults and only the differing first-line font remains as a rule.
+    setPresetRegistryForTests(
+      { defaultPresetId: "preset-editor-saved" },
+      [{
+        schemaVersion: 1,
+        id: "preset-editor-saved",
+        name: "Editor saved",
+        lineDefaults: { fontId: "somekind", lineBridgeMm: 1.2 },
+        lineRules: [{ match: { kind: "first" }, settings: { fontId: "skywalk" } }],
+      }],
+    );
+
+    expect(getPresetTargetedLineFontId("preset-editor-saved", 0)).toBe("skywalk");
+    expect(getPresetTargetedLineFontId("preset-editor-saved", 1)).toBe("somekind");
+    expect(getPresetTargetedLineFontId("preset-editor-saved", 3)).toBe("somekind");
   });
 
   it("resets every generated line to the preset defaults before assigning rule overrides", () => {
