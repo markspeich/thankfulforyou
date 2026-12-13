@@ -5,7 +5,9 @@ import { tagProductionBatchInShipStation, removeProductionBatchShipStationTags }
 import {
   completeProductionBatch,
   mutateSelectedProductionBatchItems,
+  loadOtherBatchTagItems,
   loadProductionBatch,
+  loadTaggingSnapshot,
   removeProductionBatchItem,
   saveProductionBatch,
 } from "./_lib/production-batch-store.js";
@@ -265,7 +267,7 @@ export default async function handler(req, res) {
       }
 
       if (action === "tag-shipstation") {
-        const snapshot = await loadProductionBatch({ batchId, workspaceId: req.auth.workspaceId });
+        const snapshot = await loadTaggingSnapshot({ batchId, workspaceId: req.auth.workspaceId });
         if (!snapshot) {
           res.status(404).json({ error: "Production batch not found." });
           return;
@@ -280,7 +282,9 @@ export default async function handler(req, res) {
           res.status(404).json({ error: "Production batch not found." });
           return;
         }
-        const shipStationCleanup = await removeProductionBatchShipStationTags();
+        // Keep the shared tag on orders that are still in the other batch.
+        const keepItems = await loadOtherBatchTagItems({ workspaceId: req.auth.workspaceId, excludeBatchId: batchId });
+        const shipStationCleanup = await removeProductionBatchShipStationTags({ keepItems });
         let completedSnapshot;
         try {
           completedSnapshot = await completeProductionBatch({ batchId, workspaceId: req.auth.workspaceId, userId: req.auth.userId });

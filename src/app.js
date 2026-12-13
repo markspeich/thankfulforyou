@@ -92,8 +92,10 @@ import {
   fetchWorkspaceOrderDetail,
   fetchWorkspaceOrderSummaries,
   importWorkspaceOrders,
+  refreshOrderProductionTags,
   updateOrderItemLifecycleStatus,
 } from "./orders-api.js";
+import { PRODUCTION_METHOD_LABELS, resolveProductionMethod } from "./production-method.js";
 import {
   beginEtsyAuthorization,
   fetchEtsyConnection,
@@ -184,6 +186,8 @@ import {
   readAppRouteFromPathname,
 } from "./app-routes.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
+import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
+import { buildKeychainStep } from "./keychains/keychain-client.js";
 
 let orderColorEditIntentOrderId = null;
 let orderTextColorEditIntentOrderId = null;
@@ -259,6 +263,7 @@ const fontsWorkspace = document.querySelector("#fontsWorkspace");
 const fixedDesignsWorkspace = document.querySelector("#fixedDesignsWorkspace");
 const sizeGuideWorkspace = document.querySelector("#sizeGuideWorkspace");
 const listingsWorkspace = document.querySelector("#listingsWorkspace");
+const printedBatchWorkspace = document.querySelector("#printedBatchWorkspace");
 const orderWorkspaceButton = document.querySelector("#orderWorkspaceButton");
 const databaseOrdersWorkspaceButton = document.querySelector("#databaseOrdersWorkspaceButton");
 const presetWorkspaceButton = document.querySelector("#presetWorkspaceButton");
@@ -266,6 +271,7 @@ const fontWorkspaceButton = document.querySelector("#fontWorkspaceButton");
 const fixedDesignsWorkspaceButton = document.querySelector("#fixedDesignsWorkspaceButton");
 const sizeGuideWorkspaceButton = document.querySelector("#sizeGuideWorkspaceButton");
 const listingsWorkspaceButton = document.querySelector("#listingsWorkspaceButton");
+const printedBatchWorkspaceButton = document.querySelector("#printedBatchWorkspaceButton");
 const productionBatchLogoutButton = document.querySelector("#productionBatchLogoutButton");
 const navCollapseButton = document.querySelector("#navCollapseButton");
 const fontLibraryList = document.querySelector("#fontLibraryList");
@@ -372,12 +378,13 @@ const addSelectedOrderToBatchButton = document.querySelector("#addSelectedOrderT
 const skipSelectedOrderButton = document.querySelector("#skipSelectedOrderButton");
 const reopenSelectedOrderButton = document.querySelector("#reopenSelectedOrderButton");
 const addCheckedOrdersToBatchButton = document.querySelector("#addCheckedOrdersToBatchButton");
+const addCheckedOrdersToPrintedBatchButton = document.querySelector("#addCheckedOrdersToPrintedBatchButton");
 const skipCheckedOrdersButton = document.querySelector("#skipCheckedOrdersButton");
 const reopenCheckedOrdersButton = document.querySelector("#reopenCheckedOrdersButton");
 const editorToolsMenu = document.querySelector(".editor-tools-menu");
 const presetToolsMenu = document.querySelector(".preset-tools-menu");
 const batchActionLabelByButton = new Map(
-  [addOrderButton, importClipboardButton, clearBatchButton, showColorCountsButton, exportCompletedButton, copyCompletedButton, pasteOrdersButton, addCheckedOrdersToBatchButton, addSelectedOrderToBatchButton, skipCheckedOrdersButton, reopenCheckedOrdersButton, skipSelectedOrderButton, reopenSelectedOrderButton]
+  [addOrderButton, importClipboardButton, clearBatchButton, showColorCountsButton, exportCompletedButton, copyCompletedButton, pasteOrdersButton, addCheckedOrdersToBatchButton, addCheckedOrdersToPrintedBatchButton, addSelectedOrderToBatchButton, skipCheckedOrdersButton, reopenCheckedOrdersButton, skipSelectedOrderButton, reopenSelectedOrderButton]
     .filter(Boolean)
     .map((button) => [button, button.querySelector(".batch-tool-label")]),
 );
@@ -608,6 +615,8 @@ let selectedDatabaseOrderId = initialAppRoute.workspace === "databaseOrders" ? i
 let selectedDatabaseOrderDetail = null;
 let databaseOrderDetailGeneration = 0;
 let checkedDatabaseOrderIds = new Set();
+// Saved production method per listing key, for the Orders page Production column.
+let databaseOrderListingMethods = new Map();
 let databaseOrdersLoading = false;
 let databaseOrdersLoadingMode = "idle";
 let databaseOrdersLoadError = null;
@@ -688,6 +697,28 @@ const listingsWorkspaceController = listingsWorkspace ? createListingsWorkspace(
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
   onSelect(id) { writeAppRoute({ workspace: "listings", itemId: id }); },
 }) : null;
+const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBatchWorkspace({
+  root: printedBatchWorkspace,
+  getAccessToken: () => productionBatchAccessToken,
+  onAccessToken(token) { productionBatchAccessToken = token; },
+  onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
+  getBatchId: () => getPrintedProductionBatchId(),
+  onSelect(id) { writeAppRoute({ workspace: "printedBatch", itemId: id }); },
+  onBatchChanged() { invalidateDatabaseOrders(); },
+  buildKeychainStep,
+  dialogs: {
+    start: (options) => startOperationDialog(options),
+    progress: (label) => updateOperationProgress(label),
+    complete: (options) => completeOperationDialog(options),
+    error: (error, fallback) => showActionOperationError(error, fallback),
+    confirm: (options) => showConfirmationDialog(options),
+  },
+}) : null;
+
+function getPrintedProductionBatchId() {
+  const id = batchSessionContext?.printedBatch?.id;
+  return typeof id === "string" ? id.trim() : "";
+}
 
 function readProductionBatchAccessTokenOverride() {
   return globalThis.__TFU_TEST_PRODUCTION_BATCH_ACCESS_TOKEN__ ?? null;
@@ -722,6 +753,9 @@ function getWorkspaceRouteItemId(workspace = activeWorkspace) {
   }
   if (workspace === "listings") {
     return listingsWorkspaceController?.selectedId || null;
+  }
+  if (workspace === "printedBatch") {
+    return printedBatchWorkspaceController?.selectedId || null;
   }
 
   return null;
@@ -844,6 +878,11 @@ function applyRouteSelection(route, options = {}) {
     void listingsWorkspaceController?.open(itemId);
     writeAppRoute({ replace: replaceRoute, workspace, itemId });
   }
+
+  if (workspace === "printedBatch") {
+    printedBatchWorkspaceController?.open(itemId);
+    writeAppRoute({ replace: replaceRoute, workspace, itemId });
+  }
 }
 
 async function applyCurrentAppRoute(options = {}) {
@@ -956,6 +995,7 @@ function handleProductionBatchAuthenticationRequired(detail = "Production batch 
   resetEtsySessionRequest(null);
   resetAmazonSessionRequest(null);
   listingsWorkspaceController?.reset();
+  printedBatchWorkspaceController?.reset();
   disableProductionBatchSync(detail);
   showProductionBatchSignIn(detail);
   renderProductionBatchToast();
@@ -1038,6 +1078,7 @@ async function handleProductionBatchSignOut() {
   resetEtsySessionRequest(null);
   resetAmazonSessionRequest(null);
   listingsWorkspaceController?.reset();
+  printedBatchWorkspaceController?.reset();
 
   try {
     await signOutBrowserSession();
@@ -6697,7 +6738,7 @@ function completeBatchAdditionOperation({ title, description, metrics, shipStati
   const failures = Array.isArray(shipStationTagging?.failures) ? shipStationTagging.failures : [];
   const warning = Boolean(shipStationTagging && (shipStationTagging.status !== "success" || unmatched.length || failures.length));
   const taggingDescription = !shipStationTagging ? "" : warning
-    ? ` ${removal ? "Removals" : "Additions"} were saved, but ShipStation tagging is incomplete.${shipStationTagging.message ? ` ${shipStationTagging.message}` : ""}${unmatched.length ? ` Unmatched orders: ${unmatched.join(", ")}.` : ""}${failures.length ? ` Failed updates: ${failures.map(failure => `${failure.orderNumber}: ${failure.message}`).join("; ")}.` : ""} Use Tag Batch in ShipStation in the Production Batch tools menu to retry before printing packing slips.`
+    ? ` ${removal ? "Removals" : "Additions"} were saved, but ShipStation tagging is incomplete.${shipStationTagging.message ? ` ${shipStationTagging.message}` : ""}${unmatched.length ? ` Unmatched orders: ${unmatched.join(", ")}.` : ""}${failures.length ? ` Failed updates: ${failures.map(failure => `${failure.orderNumber}: ${failure.message}`).join("; ")}.` : ""} Use Tag Batch in ShipStation in the Acrylic Batch tools menu to retry before printing packing slips.`
     : removal ? " ShipStation tags now match the saved production batch. Orders retain Current Production Batch while another item remains."
     : " ShipStation orders are tagged with Current Production Batch. If a newly created tag is not visible in ShipStation, refresh the entire browser tab.";
   completeOperationDialog({ title: warning ? `${title}: Tagging Needs Attention` : title, description: description + taggingDescription, metrics: [
@@ -7264,6 +7305,62 @@ async function startAmazonImport({ showDialog = true, refreshOrders = true } = {
   }
 }
 
+function describeProductionTagRefresh(result, error) {
+  if (error) {
+    return `Error: production tags were not checked. ${error instanceof Error && error.message ? error.message : "Import again to retry."}`;
+  }
+  if (!result?.checkedOrders) return "";
+  const still = Number(result.untaggedOrders) || 0;
+  return `ShipStation production tags: checked ${result.checkedOrders} order${result.checkedOrders === 1 ? "" : "s"} without a tag; ${Number(result.taggedOrders) || 0} now tagged${still ? `, ${still} still untagged (add "Laser Cut Acrylic" or "3d Printed" in ShipStation, then import again)` : ""}.`;
+}
+
+/** Production method for an Orders page item: tag first, then the listing mapping. */
+function getDatabaseOrderItemProduction(item) {
+  return resolveProductionMethod({
+    productionTags: Array.isArray(item?.productionTags) ? item.productionTags : null,
+    listingMethod: databaseOrderListingMethods.get(item?.listingKey)?.productionMethod || null,
+  });
+}
+
+function createDatabaseOrderProductionCell(order) {
+  const items = getDatabaseOrderItems(order);
+  const resolved = items.map(getDatabaseOrderItemProduction);
+  const methods = [...new Set(resolved.map((entry) => entry.method).filter(Boolean))];
+  const missingTag = resolved.some((entry) => entry.tagState !== "tagged");
+  const conflict = resolved.some((entry) => entry.tagState === "conflict");
+  const wrap = document.createElement("span");
+  wrap.className = "database-order-production";
+  const label = document.createElement("span");
+  label.textContent = methods.length === 1
+    ? PRODUCTION_METHOD_LABELS[methods[0]]
+    : methods.length > 1 ? "Mixed" : "Unknown";
+  wrap.append(label);
+  if (missingTag) {
+    const warning = document.createElement("span");
+    warning.className = "database-order-tag-warning";
+    const reason = conflict
+      ? "Tagged both Laser Cut Acrylic and 3d Printed in ShipStation"
+      : resolved.some((entry) => entry.tagState === "unchecked")
+        ? "ShipStation production tag not checked yet; press Import"
+        : "No production tag in ShipStation";
+    warning.textContent = conflict ? "⚠ Both tags" : "⚠ No tag";
+    warning.title = `${reason}.${methods.length ? " Using the listing's saved method." : ""}`;
+    warning.setAttribute("aria-label", warning.title);
+    wrap.append(warning);
+  }
+  return wrap;
+}
+
+function getDatabaseOrderBatchLabel(order) {
+  const items = getDatabaseOrderItems(order);
+  const acrylic = Boolean(order.isInActiveBatch);
+  const printed = items.some((item) => item?.isInPrintedBatch);
+  if (acrylic && printed) return "Acrylic + 3D batches";
+  if (acrylic) return "Acrylic batch";
+  if (printed) return "3D printed batch";
+  return "Not in batch";
+}
+
 async function startMarketplaceImport() {
   if (marketplaceImporting || etsyConnectionLoading) return;
   if (etsyConnection?.status !== "connected") {
@@ -7283,6 +7380,20 @@ async function startMarketplaceImport() {
     updateOperationProgress("Fetching Amazon orders...");
     await startAmazonImport({ showDialog: false, refreshOrders: false });
     if (activeWorkspace !== "databaseOrders" || !productionBatchAccessToken) return;
+    // Re-check ShipStation for production tags on orders that have none, so a
+    // tag added in ShipStation shows up after pressing Import again.
+    updateOperationProgress("Checking ShipStation production tags...");
+    let productionTagResult = null;
+    let productionTagError = null;
+    try {
+      productionTagResult = await runProductionBatchRequestWithSessionRefresh(
+        (requestToken) => refreshOrderProductionTags({ accessToken: requestToken }),
+        productionBatchAccessToken,
+      );
+    } catch (error) {
+      productionTagError = error;
+    }
+    if (activeWorkspace !== "databaseOrders" || !productionBatchAccessToken) return;
     invalidateDatabaseOrders();
     await loadDatabaseOrders({ force: true });
 
@@ -7298,7 +7409,7 @@ async function startMarketplaceImport() {
     completeOperationDialog({
       ...presentation,
       title: requestErrors ? "Import Completed with Issues" : presentation.title,
-      description: [presentation.description, requestErrors, amazonDetails].filter(Boolean).join(" "),
+      description: [presentation.description, requestErrors, amazonDetails, describeProductionTagRefresh(productionTagResult, productionTagError)].filter(Boolean).join(" "),
       marketplaceRows: presentation.rows,
     });
   } finally {
@@ -7411,6 +7522,9 @@ async function performDatabaseOrdersLoad({ reset, append }) {
     }));
     if (requestGeneration !== databaseOrdersRequestGeneration || loadMutationVersion !== databaseOrdersMutationVersion) {
       return;
+    }
+    if (Array.isArray(payload?.listingMethods)) {
+      databaseOrderListingMethods = new Map(payload.listingMethods.map((row) => [row.listingKey, row]));
     }
     const nextState = mergeOrdersPageState({
       currentOrders: databaseOrders,
@@ -7653,6 +7767,10 @@ function renderDatabaseOrdersWorkspace() {
   const visibleCheckedOrderCount = [...checkedDatabaseOrderIds]
     .filter((orderId) => visibleOrderIds.has(orderId) && batchEligibleOrderIds.has(orderId)).length;
   addCheckedOrdersToBatchButton.disabled = databaseOrdersLoading || visibleCheckedOrderCount === 0;
+  if (addCheckedOrdersToPrintedBatchButton) {
+    addCheckedOrdersToPrintedBatchButton.disabled = databaseOrdersLoading || !getPrintedProductionBatchId()
+      || !visibleOrders.some((order) => checkedDatabaseOrderIds.has(order.id) && isDatabaseOrderPrintedBatchEligible(order));
+  }
   const checkedVisibleOrders = visibleOrders.filter((order) => checkedDatabaseOrderIds.has(order.id));
   if (skipCheckedOrdersButton) {
     skipCheckedOrdersButton.disabled = databaseOrdersLoading || !checkedVisibleOrders.some(canSkipDatabaseOrder);
@@ -7686,13 +7804,14 @@ function renderDatabaseOrdersWorkspace() {
   const tableHeader = document.createElement("div");
   tableHeader.className = "database-orders-table-header";
   tableHeader.setAttribute("role", "row");
-  [["", "select"], ["Images", "images"]].forEach(([label, field]) => {
+  const appendPlainHeader = ([label, field]) => {
     const header = document.createElement("span");
     header.className = `database-orders-column-header is-${field}`;
     header.setAttribute("role", "columnheader");
     header.textContent = label;
     tableHeader.append(header);
-  });
+  };
+  [["", "select"], ["Images", "images"]].forEach(appendPlainHeader);
   [["orderNumber", "Order"], ["orderDate", "Order Date"], ["shipByDate", "Ship By"], ["buyerName", "Buyer"], ["itemCount", "Items"], ["inBatch", "Production Batch"]]
     .forEach(([field, label]) => {
       const header = document.createElement("span");
@@ -7719,6 +7838,13 @@ function renderDatabaseOrdersWorkspace() {
       header.append(sortButton);
       tableHeader.append(header);
     });
+  // The Production column is not sortable (the server has no such sort), so it
+  // goes in before the last, sortable Production Batch header.
+  const productionHeader = document.createElement("span");
+  productionHeader.className = "database-orders-column-header is-production";
+  productionHeader.setAttribute("role", "columnheader");
+  productionHeader.textContent = "Production";
+  tableHeader.insertBefore(productionHeader, tableHeader.lastElementChild);
   databaseOrdersListShell.setAttribute("role", "table");
   databaseOrdersListShell.setAttribute("aria-label", "Orders list");
   databaseOrdersListShell.append(tableHeader);
@@ -7791,7 +7917,8 @@ function renderDatabaseOrdersWorkspace() {
       makeCell("shipByDate", "Ship By", formatShipByDate(order.shipByDate)),
       makeCell("buyerName", "Buyer", order.buyerName?.trim()),
       makeCell("itemCount", "Items", String(itemCount)),
-      makeCell("inBatch", "Production Batch", order.isInActiveBatch ? "In batch" : "Not in batch"),
+      makeCell("production", "Production", "", createDatabaseOrderProductionCell(order)),
+      makeCell("inBatch", "Production Batch", getDatabaseOrderBatchLabel(order)),
     ];
     dataCells.forEach((cell) => cell.addEventListener("click", () => selectDatabaseOrder(order.id)));
     row.append(checkboxCell, imageCell, orderCell, ...dataCells);
@@ -7991,7 +8118,7 @@ function renderSelectedDatabaseOrderItems() {
 
     const addToBatchButton = document.createElement("button");
     addToBatchButton.type = "button";
-    addToBatchButton.textContent = "Add to Production Batch";
+    addToBatchButton.textContent = "Add to Acrylic Batch";
     addToBatchButton.disabled = !isDatabaseOrderItemBatchEligible(item);
     addToBatchButton.addEventListener("click", () => {
       void addDatabaseOrderItemToBatch(item, addToBatchButton);
@@ -8196,7 +8323,7 @@ async function addDatabaseOrderItemToBatch(item, button = null) {
     ordersDatabaseMutationInFlight = false;
     if (button) {
       button.disabled = !isDatabaseOrderItemBatchEligible(item);
-      button.textContent = "Add to Production Batch";
+      button.textContent = "Add to Acrylic Batch";
     }
     renderDatabaseOrdersWorkspace();
     render();
@@ -8574,6 +8701,8 @@ async function addCheckedDatabaseOrdersToBatch() {
     updateWorkflowAlert("Select one or more orders before adding them to the production batch.", "error");
     return;
   }
+  const checkedOrders = getVisibleDatabaseOrders().filter((order) => orderIds.includes(order.id));
+  if (!(await confirmProductionMethodForBatch(checkedOrders, "acrylic"))) return;
 
   startOperationDialog({ title: "Adding Orders", description: `Adding ${orderIds.length} selected order${orderIds.length === 1 ? "" : "s"} to the production batch and tagging orders in ShipStation.`, progressLabel: "Saving production batch items and updating ShipStation tags..." });
   addCheckedOrdersToBatchButton.disabled = true;
@@ -8609,9 +8738,73 @@ async function addCheckedDatabaseOrdersToBatch() {
     showActionOperationError(error, "Unable to add checked orders to the production batch.");
   } finally {
     ordersDatabaseMutationInFlight = false;
-    setBatchActionLabel(addCheckedOrdersToBatchButton, "Add Checked to Production Batch");
+    setBatchActionLabel(addCheckedOrdersToBatchButton, "Add Checked to Acrylic Batch");
     renderDatabaseOrdersWorkspace();
     render();
+  }
+}
+
+function isDatabaseOrderPrintedBatchEligible(order) {
+  return getDatabaseOrderItems(order).some((item) => Boolean(item?.id) && !item?.isInPrintedBatch && (item?.status ?? "open") === "open");
+}
+
+/** Asks before adding orders whose tag or listing says the other method. */
+async function confirmProductionMethodForBatch(orders, method) {
+  const other = method === "printed" ? "acrylic" : "printed";
+  const mismatched = orders.filter((order) => getDatabaseOrderItems(order)
+    .some((item) => getDatabaseOrderItemProduction(item).method === other));
+  if (!mismatched.length) return true;
+  const numbers = mismatched.map(getDatabaseOrderNumber).slice(0, 6).join(", ");
+  return showConfirmationDialog({
+    title: "Production Method Differs",
+    description: `${mismatched.length} selected order${mismatched.length === 1 ? " is" : "s are"} marked ${PRODUCTION_METHOD_LABELS[other].toLowerCase()} (${numbers}${mismatched.length > 6 ? ", ..." : ""}). Add ${mismatched.length === 1 ? "it" : "them"} to the ${method === "printed" ? "3D printed" : "acrylic"} batch anyway?`,
+    confirmLabel: "Add Anyway",
+  });
+}
+
+async function addCheckedDatabaseOrdersToPrintedBatch() {
+  const batchId = getPrintedProductionBatchId();
+  if (!batchId) {
+    updateWorkflowAlert("Error: the 3D printed batch is not available. Reload the page and try again.", "error");
+    return;
+  }
+  const orders = getVisibleDatabaseOrders()
+    .filter((order) => checkedDatabaseOrderIds.has(order.id) && isDatabaseOrderPrintedBatchEligible(order));
+  if (!orders.length) {
+    updateWorkflowAlert("Select one or more open orders that are not already in the 3D printed batch.", "error");
+    return;
+  }
+  if (!(await confirmProductionMethodForBatch(orders, "printed"))) return;
+
+  const orderIds = orders.map((order) => order.id);
+  startOperationDialog({ title: "Adding Orders", description: `Adding ${orderIds.length} selected order${orderIds.length === 1 ? "" : "s"} to the 3D printed batch and tagging orders in ShipStation.`, progressLabel: "Saving 3D printed batch items and updating ShipStation tags..." });
+  addCheckedOrdersToPrintedBatchButton.disabled = true;
+  setBatchActionLabel(addCheckedOrdersToPrintedBatchButton, "Adding...");
+  ordersDatabaseMutationInFlight = true;
+  try {
+    const payload = await runProductionBatchRequestWithSessionRefresh((requestToken) => addOrdersToProductionBatch({
+      batchId,
+      orderIds,
+      statusFilter: databaseOrdersStatusFilterValue,
+      accessToken: requestToken,
+    }), productionBatchAccessToken);
+    checkedDatabaseOrderIds = new Set([...checkedDatabaseOrderIds].filter((orderId) => !orderIds.includes(orderId)));
+    const added = countFromPayload(payload, "addedOrderItemCount");
+    const description = `Added ${added} item${added === 1 ? "" : "s"} to the 3D printed batch. Open 3D Printed Batch to choose designs and download STEP files.`;
+    completeBatchAdditionOperation({ title: "Orders Added", description, metrics: [{ label: "Selected", value: orderIds.length }, { label: "Added", value: added }], shipStationTagging: payload.shipStationTagging });
+    invalidateDatabaseOrders();
+    await loadDatabaseOrders({ force: true });
+  } catch (error) {
+    handleOrdersMutationError(
+      error,
+      "Unable to add checked orders to the 3D printed batch.",
+      "Production batch session expired. Sign in again to continue adding orders.",
+    );
+    showActionOperationError(error, "Unable to add checked orders to the 3D printed batch.");
+  } finally {
+    ordersDatabaseMutationInFlight = false;
+    setBatchActionLabel(addCheckedOrdersToPrintedBatchButton, "Add Checked to 3D Printed Batch");
+    renderDatabaseOrdersWorkspace();
   }
 }
 
@@ -8657,7 +8850,7 @@ async function addSelectedDatabaseOrderToBatch() {
   } finally {
     ordersDatabaseMutationInFlight = false;
     if (addSelectedOrderToBatchButton) {
-      setBatchActionLabel(addSelectedOrderToBatchButton, "Add to Production Batch");
+      setBatchActionLabel(addSelectedOrderToBatchButton, "Add to Acrylic Batch");
     }
     renderDatabaseOrdersWorkspace();
     render();
@@ -12048,7 +12241,7 @@ async function deleteSelectedFixedDesign() {
 function setActiveWorkspace(workspace, options = {}) {
   const { updateRoute = true, replaceRoute = false } = options;
   const hasRouteItemId = Object.prototype.hasOwnProperty.call(options, "routeItemId");
-  activeWorkspace = ["orders", "databaseOrders", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
+  activeWorkspace = ["orders", "databaseOrders", "printedBatch", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
   appShell.dataset.workspace = activeWorkspace;
   ordersWorkspace.hidden = activeWorkspace !== "orders";
   databaseOrdersWorkspace.hidden = activeWorkspace !== "databaseOrders";
@@ -12057,6 +12250,7 @@ function setActiveWorkspace(workspace, options = {}) {
   fixedDesignsWorkspace.hidden = activeWorkspace !== "fixedDesigns";
   sizeGuideWorkspace.hidden = activeWorkspace !== "sizeGuides";
   if (listingsWorkspace) listingsWorkspace.hidden = activeWorkspace !== "listings";
+  if (printedBatchWorkspace) printedBatchWorkspace.hidden = activeWorkspace !== "printedBatch";
   if (notFoundWorkspace) {
     notFoundWorkspace.hidden = activeWorkspace !== NOT_FOUND_WORKSPACE;
   }
@@ -12067,6 +12261,8 @@ function setActiveWorkspace(workspace, options = {}) {
   fixedDesignsWorkspaceButton.classList.toggle("is-active", activeWorkspace === "fixedDesigns");
   sizeGuideWorkspaceButton.classList.toggle("is-active", activeWorkspace === "sizeGuides");
   listingsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "listings");
+  printedBatchWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "printedBatch");
+  printedBatchWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "printedBatch"));
   orderWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "orders"));
   databaseOrdersWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "databaseOrders"));
   presetWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "presets"));
@@ -12102,6 +12298,9 @@ function setActiveWorkspace(workspace, options = {}) {
   }
   if (activeWorkspace === "listings" && productionBatchAccessToken) {
     void listingsWorkspaceController?.open(options.routeItemId || null);
+  }
+  if (activeWorkspace === "printedBatch" && productionBatchAccessToken) {
+    printedBatchWorkspaceController?.open(options.routeItemId || null);
   }
   if (updateRoute) {
     writeAppRoute({
@@ -12576,7 +12775,7 @@ async function completeCurrentProductionBatch() {
     ? " This also removes the Current Production Batch tag in ShipStation, leaving other tags unchanged. If tag cleanup fails, the batch will stay open so you can retry."
     : "";
   const confirmed = await showConfirmationDialog({
-    title: incompleteOrders.length ? "Complete Production Batch With Incomplete Items?" : "Complete Production Batch?",
+    title: incompleteOrders.length ? "Complete Acrylic Batch With Incomplete Items?" : "Complete Acrylic Batch?",
     description: (incompleteOrders.length
       ? `${incompleteOrders.length} of ${orders.length} batch item${orders.length === 1 ? "" : "s"} ${incompleteOrders.length === 1 ? "is" : "are"} not Ready/Exported or export-ready. Complete this production batch anyway?`
       : "Mark every order in this production batch complete and remove the batch from the active view?") + tagCleanupDescription,
@@ -15033,6 +15232,9 @@ etsyImportButton.addEventListener("click", () => {
 addCheckedOrdersToBatchButton?.addEventListener("click", () => {
   void addCheckedDatabaseOrdersToBatch();
 });
+addCheckedOrdersToPrintedBatchButton?.addEventListener("click", () => {
+  void addCheckedDatabaseOrdersToPrintedBatch();
+});
 etsyImportDismissButton.addEventListener("click", () => {
   etsyImportResult = null;
   renderEtsyImportUi();
@@ -15180,6 +15382,9 @@ sizeGuideWorkspaceButton.addEventListener("click", () => {
 });
 listingsWorkspaceButton?.addEventListener("click", () => {
   setActiveWorkspace("listings", { routeItemId: null });
+});
+printedBatchWorkspaceButton?.addEventListener("click", () => {
+  setActiveWorkspace("printedBatch", { routeItemId: null });
 });
 productionBatchLogoutButton?.addEventListener("click", () => {
   void handleProductionBatchSignOut();

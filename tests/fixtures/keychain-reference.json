@@ -1,0 +1,293 @@
+{
+  "name": {
+    "Nicole": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 5270.46,
+      "bbox": [
+        73.275,
+        23.301,
+        5.0
+      ]
+    },
+    "Christopher": {
+      "fontScale": 1.0,
+      "squeeze": 0.806494,
+      "solids": 1,
+      "volume": 8215.22,
+      "bbox": [
+        111.838,
+        26.736,
+        5.0
+      ]
+    },
+    "Mary Ann": {
+      "fontScale": 1.0,
+      "squeeze": 0.998095,
+      "solids": 1,
+      "volume": 8372.99,
+      "bbox": [
+        111.844,
+        26.68,
+        5.0
+      ]
+    },
+    "J.R.": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 3271.72,
+      "bbox": [
+        51.384,
+        23.322,
+        5.0
+      ]
+    },
+    "Tyler": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 4704.84,
+      "bbox": [
+        66.453,
+        26.673,
+        5.0
+      ]
+    }
+  },
+  "tree": {
+    "Cody": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9181.95,
+      "bbox": [
+        82.786,
+        61.827,
+        5.0
+      ]
+    },
+    "Christopher": {
+      "fontScale": 0.747172,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9268.9,
+      "bbox": [
+        82.786,
+        61.827,
+        5.0
+      ]
+    },
+    "Mary Ann": {
+      "fontScale": 0.842943,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9292.11,
+      "bbox": [
+        82.786,
+        61.827,
+        5.0
+      ]
+    }
+  },
+  "ghost_bow": {
+    "Sophie": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 13797.14,
+      "bbox": [
+        75.288,
+        85.165,
+        5.0
+      ]
+    },
+    "Alexandria": {
+      "fontScale": 0.717731,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 13665.94,
+      "bbox": [
+        75.288,
+        85.165,
+        5.0
+      ]
+    }
+  },
+  "ghost_no_bow": {
+    "Max": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 12852.4,
+      "bbox": [
+        75.288,
+        81.348,
+        5.0
+      ]
+    },
+    "Alexandria": {
+      "fontScale": 0.717731,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 13022.21,
+      "bbox": [
+        75.288,
+        81.348,
+        5.0
+      ]
+    }
+  },
+  "bat": {
+    "Christopher": {
+      "fontScale": 0.592966,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8876.14,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    },
+    "Raelynn": {
+      "fontScale": 0.754719,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8959.75,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    },
+    "Jo": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8697.47,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    },
+    "Wyatt": {
+      "fontScale": 0.960596,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9079.86,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    },
+    "Mary Ann": {
+      "fontScale": 0.642612,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8861.37,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    },
+    "Alexandria": {
+      "fontScale": 0.575355,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8833.01,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    },
+    "Sophie": {
+      "fontScale": 0.922745,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9062.92,
+      "bbox": [
+        97.283,
+        63.151,
+        5.0
+      ]
+    }
+  },
+  "nurse_rn": {
+    "Raeanne": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9347.68,
+      "bbox": [
+        87.35,
+        48.307,
+        5.0
+      ]
+    },
+    "Christopher": {
+      "fontScale": 0.717731,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 9258.26,
+      "bbox": [
+        87.35,
+        48.307,
+        5.0
+      ]
+    }
+  },
+  "nurse_ma": {
+    "Mari": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8327.69,
+      "bbox": [
+        84.655,
+        50.207,
+        5.0
+      ]
+    },
+    "Christopher": {
+      "fontScale": 0.525596,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 8243.87,
+      "bbox": [
+        84.655,
+        50.207,
+        5.0
+      ]
+    }
+  },
+  "pt": {
+    "Morgan": {
+      "fontScale": 1.0,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 7331.44,
+      "bbox": [
+        80.173,
+        48.952,
+        5.0
+      ]
+    },
+    "Christopher": {
+      "fontScale": 0.717731,
+      "squeeze": 1.0,
+      "solids": 1,
+      "volume": 7245.58,
+      "bbox": [
+        80.173,
+        48.952,
+        5.0
+      ]
+    }
+  }
+}

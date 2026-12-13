@@ -438,7 +438,7 @@ test("switches between order items, presets, and size guides from the left nav",
   const editorPanel = page.getByLabel("Selected design editor");
 
   await expect(page.getByRole("button", { name: "Orders", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "Production Batch", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Acrylic Batch", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Presets", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Fonts", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Size Guides", exact: true })).toBeVisible();
@@ -448,7 +448,7 @@ test("switches between order items, presets, and size guides from the left nav",
   await expect(databaseOrdersWorkspace).toBeVisible();
   await expect(ordersWorkspace).toBeHidden();
 
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(ordersWorkspace).toBeVisible();
   await expect(databaseOrdersWorkspace).toBeHidden();
   await expect(presetsWorkspace).toBeHidden();
@@ -515,7 +515,7 @@ test("switches between order items, presets, and size guides from the left nav",
   });
   expect(sizeGuideRowTitleTypography).toEqual(presetRowTitleTypography);
 
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(page.getByRole("region", { name: "Order items workspace" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Preset editor workspace" })).toBeHidden();
   await expect(fontsWorkspace).toBeHidden();
@@ -988,7 +988,7 @@ test("shows a visible warning when a selected font asset cannot load", async ({ 
   await expect(page.locator("#fontEditorStatus")).toContainText("Broken Candlepin");
   await expect(page.locator("#fontEditorStatus")).toContainText("failed to load");
 
-  await page.getByRole("button", { name: "Production Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await clickBatchAction(page, "Add Design");
   await page.getByRole("textbox", { name: "Design Text" }).fill("Nurse Joy");
   await expect(page.locator('[data-line-index="0"] [data-setting="fontId"]'))
@@ -1985,7 +1985,7 @@ test("can create a new preset from order settings and update an existing preset"
   await expect(page.locator('[data-preset-rule-key="lineDefaults"]')).toHaveCount(0);
   await expect(page.locator('[data-preset-rule-key="first"] [data-setting="fontSizeMm"]')).toBeVisible();
 
-  await page.getByRole("button", { name: "Production Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await completeDesign(page, "Design 1");
   await expect(page.locator("#downloadButton")).toBeEnabled();
 
@@ -2019,7 +2019,7 @@ test("can create a new preset from order settings and update an existing preset"
   await expect(page.locator(".preset-library-row.is-selected")).toHaveAttribute("data-preset-id", createdPresetId);
   await expect(page.locator(".preset-library-row.is-selected")).toContainText(renamedPresetName);
 
-  await page.getByRole("button", { name: "Production Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await page.locator("#orderList .order-row").filter({ hasText: "Design 1" }).click();
   await expect(page.locator("#presetInput")).toHaveValue(createdPresetId);
   await expect(page.locator("#downloadButton")).toBeEnabled();
@@ -2152,7 +2152,7 @@ test("renaming a preset while analysis is running still restores export readines
   const pendingAnalysis = pendingAnalyses.shift();
   await pendingAnalysis.fulfill();
 
-  await page.getByRole("button", { name: "Production Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(page.locator("#presetInput")).toHaveValue(createdPresetId);
   await expect.poll(async () => page.locator("#downloadButton").isEnabled(), { timeout: 20000 }).toBe(true);
   await expect(page.locator("#orderList .order-row").filter({ hasText: "Design 1" })).toContainText("Ready");
@@ -2214,7 +2214,7 @@ test("shows assigned listings for a preset and lets operators unassign them", as
   await expect(page.locator(".preset-assignment-row")).toHaveCount(0);
   await expect(page.locator("#presetAssignmentsEmptyState")).toContainText("No Etsy listings are currently assigned to this preset.");
 
-  await page.getByRole("button", { name: "Production Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(page.locator("#presetInput")).not.toHaveValue("preset-c3e8a1d7f520");
   await expect(page.locator("#downloadButton")).toBeDisabled();
 
@@ -2391,7 +2391,7 @@ test("deletes a saved preset only after confirmation and migrates active uses aw
   await expect(page.locator("#presetEditorStatus")).toContainText("Deleted");
   await expect(page.locator(`.preset-library-row[data-preset-id="${createdPresetId}"]`)).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Production Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(page.locator("#presetInput")).not.toHaveValue(createdPresetId);
   await expect(page.locator(`#presetInput option[value="${createdPresetId}"]`)).toHaveCount(0);
 });

@@ -22,7 +22,7 @@
       "destination": "/api/layout_analyze"
     },
     {
-      "source": "/(orders|production-batch|presets|fonts|fixed-designs|size-guides|listings)(/.*)?",
+      "source": "/(orders|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings)(/.*)?",
       "destination": "/index.html"
     }
   ],

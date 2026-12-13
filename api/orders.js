@@ -1,4 +1,10 @@
 import { createServerTiming } from "./_lib/server-timing.js";
+import { refreshOrderProductionTags } from "./_lib/production-tags.js";
+import {
+  listListingProductionMethods,
+  setListingProductionMethod,
+  setOrderItemKeychainName,
+} from "./_lib/listing-production-methods.js";
 import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
 import { autoTagProductionBatchAdditions, autoTagProductionBatchRemovals } from "./_lib/production-batch-auto-tag.js";
 import {
@@ -462,22 +468,32 @@ export default async function handler(req, res) {
       const batchId = normalizeString(req.query?.batchId);
       const statusFilter = normalizeStatusFilter(req.query?.status);
       const view = normalizeString(req.query?.view);
+      if (view === "listingMethods") {
+        res.status(200).json({ methods: await listListingProductionMethods({ workspaceId: auth.workspaceId }) });
+        return;
+      }
       if (view === "compact") {
         const compactQuery = parseCompactQuery(req.query);
         if (compactQuery.error) {
           sendBadRequest(res, compactQuery.error);
           return;
         }
-        const ordersPayload = await listWorkspaceOrderSummaries({
-          workspaceId: auth.workspaceId,
-          activeBatchId: batchId || null,
-          ...compactQuery.value,
-        });
+        // The first page also carries the saved listing production methods
+        // the Production column resolves against.
+        const [ordersPayload, listingMethods] = await Promise.all([
+          listWorkspaceOrderSummaries({
+            workspaceId: auth.workspaceId,
+            activeBatchId: batchId || null,
+            ...compactQuery.value,
+          }),
+          compactQuery.value.cursor ? null : listListingProductionMethods({ workspaceId: auth.workspaceId }),
+        ]);
         const hasMore = Boolean(ordersPayload?.hasMore);
         res.status(200).json({
           orders: Array.isArray(ordersPayload?.orders) ? ordersPayload.orders : [],
           nextCursor: hasMore ? encodeCompactCursor(ordersPayload.nextCursorValues) : null,
           hasMore,
+          ...(listingMethods ? { listingMethods } : {}),
         });
         return;
       }
@@ -596,6 +612,34 @@ export default async function handler(req, res) {
           status: "open",
           responseStatusFilter: "open",
         });
+        return;
+      }
+
+      if (action === "refreshProductionTags") {
+        res.status(200).json(await refreshOrderProductionTags({ workspaceId: auth.workspaceId }));
+        return;
+      }
+
+      if (action === "setListingProductionMethod") {
+        const method = await setListingProductionMethod({
+          workspaceId: auth.workspaceId,
+          userId: auth.userId,
+          listingKey: body.listingKey,
+          productionMethod: body.productionMethod,
+          keychainDesign: body.keychainDesign,
+        });
+        res.status(200).json({ method });
+        return;
+      }
+
+      if (action === "setKeychainName") {
+        const orderItem = await setOrderItemKeychainName({
+          workspaceId: auth.workspaceId,
+          userId: auth.userId,
+          orderItemId: body.orderItemId,
+          keychainName: body.keychainName,
+        });
+        res.status(200).json({ orderItem });
         return;
       }
 

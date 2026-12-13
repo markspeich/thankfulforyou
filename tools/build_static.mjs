@@ -16,6 +16,13 @@ for (const entry of ["index.html", "404.html", "src", "public"]) {
 
 for (const browserDependency of [
   "node_modules/@supabase/supabase-js/dist/umd/supabase.js",
+  // 3D keychain engine, loaded by src/keychains/keychain-worker.js
+  "node_modules/replicad/dist",
+  "node_modules/replicad-opencascadejs/dist/replicad_single.js",
+  "node_modules/replicad-opencascadejs/dist/replicad_single.wasm",
+  "node_modules/geos-wasm/build/package/geos.esm.js",
+  "node_modules/geos-wasm/build/package/helpers/geos.helpers.esm.js",
+  "node_modules/opentype.js/dist/opentype.module.js",
 ]) {
   cpSync(join(root, browserDependency), join(dist, browserDependency), { recursive: true });
 }

@@ -284,6 +284,9 @@ function normalizeCompactRpcOrderItem(row) {
     designId: row.design_id ?? null,
     designText: row.design_text ?? "",
     designProductionStatus: row.design_production_status ?? null,
+    productionTags: Array.isArray(row.production_tags) ? row.production_tags : null,
+    isInPrintedBatch: Boolean(row.is_in_printed_batch),
+    listingKey: row.listing_key ?? null,
   };
 }
 

@@ -120,7 +120,7 @@ select {
 
 .workspace-nav {
   display: grid;
-  grid-template-rows: repeat(8, auto) 1fr auto;
+  grid-template-rows: repeat(9, auto) 1fr auto;
   gap: 10px;
   padding: 14px 10px;
   background: linear-gradient(180deg, #163341 0%, #21495d 100%);
@@ -2926,7 +2926,7 @@ button:disabled {
 
 .database-orders-table-header,
 .database-order-row {
-  grid-template-columns: 30px 96px minmax(150px, 1.2fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) minmax(145px, 1.1fr) 70px minmax(130px, 0.95fr);
+  grid-template-columns: 30px 96px minmax(150px, 1.2fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) minmax(145px, 1.1fr) 70px minmax(120px, 0.9fr) minmax(130px, 0.95fr);
   min-width: 965px;
 }
 
@@ -4546,3 +4546,44 @@ button:disabled {
 #reopenSelectedOrderButton[hidden] {
   display: none;
 }
+
+/* Orders page: production method column */
+.database-order-production { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.database-order-tag-warning { padding: 1px 6px; border: 1px solid #e3b341; border-radius: 999px; background: #fff7df; color: #7a5200; font-size: .76rem; font-weight: 700; white-space: nowrap; }
+
+/* 3D Printed Batch page */
+.printed-batch-workspace { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); min-height: 100%; background: #fff; }
+.printed-batch-queue { display: grid; align-content: start; gap: 12px; padding: 20px; border-right: 1px solid var(--line); background: #f8fafb; }
+.printed-batch-queue .batch-header h1 { margin: 0; }
+.printed-batch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.printed-batch-count { margin: 0; color: var(--muted); font-size: .86rem; }
+.printed-order-list { display: grid; gap: 8px; }
+.printed-order-row { display: grid; gap: 3px; width: 100%; padding: 11px; text-align: left; color: var(--ink); border: 1px solid var(--line); border-radius: 9px; background: #fff; cursor: pointer; }
+.printed-order-row span { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.printed-order-row.is-selected { border-color: #00807c; background: #eaf7f6; }
+.printed-order-row .printed-warning { color: #7a5200; font-weight: 700; }
+.printed-batch-editor { min-width: 0; overflow: auto; }
+.printed-editor-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
+.printed-editor-header h2 { margin: 0; }
+.printed-editor-header p { margin: 5px 0 0; color: var(--muted); }
+.printed-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.printed-items { display: grid; gap: 14px; padding: 20px 24px; }
+.printed-item { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.printed-item.has-issue { border-color: #d9a3a3; }
+.printed-item header { display: flex; justify-content: space-between; gap: 12px; }
+.printed-item h3 { margin: 0; font-size: 1rem; }
+.printed-copies { color: var(--muted); font-size: .86rem; white-space: nowrap; }
+.printed-item-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: start; }
+.printed-item-fields label { display: grid; gap: 5px; font-size: .86rem; font-weight: 700; color: var(--ink); }
+.printed-item-fields select, .printed-item-fields input { min-height: 36px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font: inherit; font-weight: 400; }
+.printed-name-row { display: flex; gap: 8px; }
+.printed-name-row input { flex: 1; min-width: 0; }
+.printed-colors { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; }
+.printed-colors div { padding: 8px; background: #f8fafb; border-radius: 7px; }
+.printed-colors dt { color: var(--muted); font-size: .72rem; font-weight: 800; text-transform: uppercase; }
+.printed-colors dd { margin: 4px 0 0; }
+.printed-file-name { margin: 0; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8rem; overflow-wrap: anywhere; }
+.printed-issue { margin: 0; color: #b42318; font-weight: 600; }
+.printed-empty { margin: 8vh auto; max-width: 460px; padding: 20px; text-align: center; color: var(--muted); }
+.printed-empty h2 { color: var(--ink); }
+.workspace-nav-icon-printed::before { content: "3D"; inset: 0; display: grid; place-items: center; border: 2px solid currentColor; border-radius: 4px; font-size: .55rem; font-weight: 800; line-height: 1; }

@@ -218,6 +218,10 @@ function buildOrderItemFromRows({ orderItem, design, designLines }) {
     analysisBadge: normalizeJsonValue(design?.analysis_badge_json, null),
     pendingAnalysisSignature: normalizeStringValue(design?.pending_analysis_signature),
     source: buildSource(orderItem),
+    // ShipStation production tags (null: not checked yet) and the operator's
+    // corrected 3D keychain name. Read-only here: batch saves never write them.
+    productionTags: Array.isArray(orderItem.production_tags) ? orderItem.production_tags : null,
+    keychainName: normalizeStringValue(orderItem.keychain_name) || null,
     settings: {
       text: design?.design_text ?? "",
       customNotes: typeof design?.custom_notes === "string" ? design.custom_notes : "",

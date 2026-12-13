@@ -8,6 +8,8 @@ async function routes(page, connection = "connected", customizationNeeded = fals
   await page.route("**/api/orders**", r => {
     const url = new URL(r.request().url());
     if (url.searchParams.get("view") === "detail") return r.fulfill({ json: { order: order(customizationNeeded) } });
+    // Import's ShipStation production-tag check is not an orders load.
+    if (r.request().method() === "POST" && r.request().postDataJSON()?.action === "refreshProductionTags") return r.fulfill({ json: { checkedOrders: 0, taggedOrders: 0, untaggedOrders: 0 } });
     gets++;
     return r.fulfill({ json: { orders: [order(customizationNeeded)] } });
   });
@@ -61,6 +63,7 @@ test("import queues a forced refresh behind an in-flight Orders request", async 
   await page.route("**/api/orders**", async route => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("view") === "detail") return route.fulfill({ json: { order: order(false) } });
+    if (route.request().method() === "POST" && route.request().postDataJSON()?.action === "refreshProductionTags") return route.fulfill({ json: { checkedOrders: 0, taggedOrders: 0, untaggedOrders: 0 } });
     gets += 1;
     if (gets === 2) await initialReady;
     const fresh = order(false); fresh.buyerName = gets < 3 ? "Stale Buyer" : "Fresh Buyer";

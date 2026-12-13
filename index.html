@@ -60,10 +60,19 @@
           id="orderWorkspaceButton"
           class="workspace-nav-item"
           type="button"
-          aria-label="Production Batch"
+          aria-label="Acrylic Batch"
         >
           <span class="workspace-nav-icon workspace-nav-icon-orders" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Production Batch</span>
+          <span class="workspace-nav-label">Acrylic Batch</span>
+        </button>
+        <button
+          id="printedBatchWorkspaceButton"
+          class="workspace-nav-item"
+          type="button"
+          aria-label="3D Printed Batch"
+        >
+          <span class="workspace-nav-icon workspace-nav-icon-printed" aria-hidden="true"></span>
+          <span class="workspace-nav-label">3D Printed Batch</span>
         </button>
         <button
           id="presetWorkspaceButton"
@@ -175,7 +184,7 @@
             </section>
         <aside class="orders-panel" aria-label="Design navigation">
           <div class="batch-header">
-            <h1>Production Batch</h1>
+            <h1>Acrylic Batch</h1>
             <div class="batch-header-actions">
               <button
                 id="importClipboardButton"
@@ -267,7 +276,7 @@
                           <path d="M10 11v5M14 11v5" />
                         </svg>
                       </span>
-                      <span class="batch-tool-label">Complete Production Batch</span>
+                      <span class="batch-tool-label">Complete Acrylic Batch</span>
                     </button>
                   </div>
                 </div>
@@ -676,7 +685,10 @@
                         <div class="workspace-tools-group batch-tools-group" aria-label="Orders batch actions">
                           <p class="workspace-tools-heading batch-tools-heading">Orders</p>
                           <button id="addCheckedOrdersToBatchButton" class="batch-tool-button" type="button" disabled>
-                            <span class="batch-tool-label">Add Checked to Production Batch</span>
+                            <span class="batch-tool-label">Add Checked to Acrylic Batch</span>
+                          </button>
+                          <button id="addCheckedOrdersToPrintedBatchButton" class="batch-tool-button" type="button" disabled>
+                            <span class="batch-tool-label">Add Checked to 3D Printed Batch</span>
                           </button>
                           <button id="skipCheckedOrdersButton" class="batch-tool-button" type="button" disabled>
                             <span class="batch-tool-label">Skip Orders</span>
@@ -769,7 +781,7 @@
                         <div class="workspace-tools-group batch-tools-group" aria-label="Selected order command group">
                           <p class="workspace-tools-heading batch-tools-heading">Order</p>
                           <button id="addSelectedOrderToBatchButton" class="batch-tool-button" type="button" disabled>
-                            <span class="batch-tool-label">Add to Production Batch</span>
+                            <span class="batch-tool-label">Add to Acrylic Batch</span>
                           </button>
                           <button id="skipSelectedOrderButton" class="batch-tool-button" type="button" disabled>
                             <span class="batch-tool-label">Skip Order</span>
@@ -1062,6 +1074,7 @@
           </section>
         </section>
         <section id="listingsWorkspace" class="workspace-view" aria-label="Listing preparation workspace" hidden></section>
+        <section id="printedBatchWorkspace" class="workspace-view" aria-label="3D printed batch workspace" hidden></section>
         <section id="sizeGuideWorkspace" class="workspace-view" aria-label="Size guides workspace" hidden>
           <section class="production-workspace size-guide-workspace">
             <aside class="orders-panel size-guide-panel" aria-label="Size guide navigation">

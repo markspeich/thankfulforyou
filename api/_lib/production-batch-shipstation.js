@@ -7,7 +7,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const text = value => typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
 const publicError = (statusCode, message) => Object.assign(new Error(message), { statusCode, expose: true });
 
-function orderNumbers(shipment) {
+export function orderNumbers(shipment) {
   return [...new Set([shipment.amazon_order_id, shipment.shipment_number, shipment.external_order_id,
     shipment.order_number, shipment.external_shipment_id].map(text).filter(Boolean))];
 }
@@ -17,7 +17,11 @@ function hasBatchTag(shipment) {
 }
 
 /** Clear the app-owned tag before completion; collect every page before writes. */
-export async function removeProductionBatchShipStationTags({ client, env = process.env } = {}) {
+export async function removeProductionBatchShipStationTags({ client, env = process.env, keepItems = [] } = {}) {
+  // Orders still in the other batch keep the shared tag.
+  const keepNumbers = new Set(keepItems.map(item => text(item.source?.orderNumber)).filter(Boolean));
+  const keepShipmentIds = new Set(keepItems.map(item => text(item.source?.shipStationShipmentId)).filter(Boolean));
+  const kept = shipment => keepShipmentIds.has(shipment.shipment_id) || orderNumbers(shipment).some(number => keepNumbers.has(number));
   if (!client) {
     const apiKey = text(env.SHIPSTATION_API_KEY);
     if (!apiKey) throw publicError(503, "ShipStation is not configured. The batch is still open. Configure the ShipStation API key and retry completion.");
@@ -26,7 +30,7 @@ export async function removeProductionBatchShipStationTags({ client, env = proce
   const shipments = new Set();
   try {
     for await (const shipment of client.iterateShipments({ tag: TAG_NAME })) {
-      if (hasBatchTag(shipment)) shipments.add(shipment.shipment_id);
+      if (hasBatchTag(shipment) && !kept(shipment)) shipments.add(shipment.shipment_id);
     }
   } catch {
     throw publicError(502, "Unable to read ShipStation batch tags. The batch is still open and no tags were changed. Check the connection and retry completion.");

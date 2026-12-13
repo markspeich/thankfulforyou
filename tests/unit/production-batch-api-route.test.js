@@ -18,6 +18,8 @@ vi.mock("../../api/_lib/production-batch-store.js", () => ({
   completeProductionBatch: completeProductionBatchMock,
   mutateSelectedProductionBatchItems: mutateSelectedProductionBatchItemsMock,
   loadProductionBatch: loadProductionBatchMock,
+  loadTaggingSnapshot: (...args) => loadProductionBatchMock(...args),
+  loadOtherBatchTagItems: async () => [],
   removeProductionBatchItem: removeProductionBatchItemMock,
   saveProductionBatch: saveProductionBatchMock,
 }));

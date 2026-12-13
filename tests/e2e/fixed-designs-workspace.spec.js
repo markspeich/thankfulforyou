@@ -306,7 +306,8 @@ test("manages fixed SVG designs from the Fixed Designs workspace", async ({ page
     )),
   ).resolves.toEqual([
     "Orders",
-    "Production Batch",
+    "Acrylic Batch",
+    "3D Printed Batch",
     "Presets",
     "Fonts",
     "Size Guides",
@@ -317,7 +318,7 @@ test("manages fixed SVG designs from the Fixed Designs workspace", async ({ page
     page.locator(".workspace-nav .workspace-nav-item:not(.workspace-nav-item-logout)").evaluateAll((buttons) => (
       buttons.map((button) => Math.round(button.getBoundingClientRect().height))
     )),
-  ).resolves.toEqual([46, 46, 46, 46, 46, 46, 46]);
+  ).resolves.toEqual([46, 46, 46, 46, 46, 46, 46, 46]);
 
   await page.getByRole("button", { name: "Fixed Designs", exact: true }).click();
   await expect(page).toHaveURL(/\/fixed-designs$/);

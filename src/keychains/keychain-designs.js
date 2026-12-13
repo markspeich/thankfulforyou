@@ -1,0 +1,604 @@
+// 3D printed keychain designs, ported from the reference keychain generator
+// (C:\Users\Mark\code\keychain-generator\make_keychain.py). Each design builds a
+// single solid: a 3 mm body (z = -3 .. 0) with the name raised 2 mm on top.
+//
+// Geometry runs on OpenCascade's WebAssembly build (replicad) for solids and
+// on GEOS for 2D fit checks, so the same code runs in the browser and in Node.
+// Units are millimetres throughout.
+
+import {
+  KeychainFont,
+  MissingCharacterError,
+  bezierPoint,
+  contourBounds,
+  mapContours,
+  rotateContours,
+  sampleByLength,
+} from "./font-layout.js";
+import { createGeosScope } from "./geos-shapes.js";
+
+export { MissingCharacterError };
+
+const PX_TO_MM = 25.4 / 96; // SVG px imported at 96 dpi, as in text-to-svg
+const SHRINK_STEP = 0.99; // font size is multiplied by this until the name fits
+
+// ------------------------------------------------------------- name keychain
+// Measured from the Nicole.step example.
+const NAME = {
+  fontPoints: 57,
+  ptToMm: (25.4 / 72) * 1.0494,
+  maxNameWidth: 100, // mm, ink width of the name; wider names are squeezed
+  textHeight: 2.0,
+  backingThick: 3.0,
+  backingOffset: 2.8, // border around the letters
+  gapFillR: 10.0, // radius of the curves that fill deep dips
+  gapMinArea: 4.0, // smaller dips (normal letter notches) stay as-is
+  holeR: 2.6, // keyring hole radius
+  ringR: 4.4, // outer radius of the loop around the hole
+  ringGapX: 4.65, // hole centre is this far left of the name's left edge
+  ringY: 8.85, // hole centre height above the text baseline
+};
+
+// ------------------------------------------------------------- template designs
+const NURSE_RN_PX_TO_MM = PX_TO_MM * 0.806; // Raeanne's SVG was scaled to 80.6%
+const NURSE_MA_PX_TO_MM = PX_TO_MM * 1.3055; // Mari's SVG was scaled to 130.55%
+
+/**
+ * Every design. `font` and `template` are asset names the caller's loader
+ * resolves (see KEYCHAIN_ASSETS).
+ */
+export const KEYCHAIN_DESIGNS = {
+  name: {
+    key: "name",
+    label: "Name",
+    filePrefix: "",
+    font: "RetroGroovy.ttf",
+  },
+  tree: {
+    key: "tree",
+    label: "Christmas tree",
+    filePrefix: "christmas_tree",
+    font: "BarnHouseRegular.ttf",
+    template: "christmas_tree_blank.step",
+    fontPx: 90,
+    textHeight: 2.0,
+    centerX: 0.12,
+    baseline: (font, size) => 3.35 - font.inkHeight("Ac", size) / 2,
+    region: (top, g) => {
+      const outline = g.polygon(top.outer).buffer(0).buffer(-1.5);
+      const right = outline.intersection(g.box(-32.0, -1e3, 1e3, 1e3)); // clear of the trunk
+      const hole = g.point(34.23, 1.16).buffer(2.5 + 2.0, 32);
+      return right.difference(hole);
+    },
+  },
+  ghost_bow: {
+    key: "ghost_bow",
+    label: "Ghost with bow",
+    filePrefix: "ghost_bow",
+    font: "BarnHouseRegular.ttf",
+    template: "ghost_bow_blank.step",
+    fontPx: 100,
+    textHeight: 2.0,
+    centerX: 42.2,
+    baseline: () => 19.8, // a shrunk name keeps its baseline
+    region: openingsRegion(1.5, 2.0),
+  },
+  ghost_no_bow: {
+    key: "ghost_no_bow",
+    label: "Ghost without bow",
+    filePrefix: "ghost_no_bow",
+    font: "BarnHouseRegular.ttf",
+    template: "ghost_no_bow_blank.step",
+    fontPx: 100,
+    textHeight: 2.0,
+    centerX: 42.2,
+    baseline: () => 19.8,
+    region: openingsRegion(1.5, 2.0),
+  },
+  bat: {
+    key: "bat",
+    label: "Bat",
+    filePrefix: "bat",
+    font: "BarnHouseRegular.ttf",
+    template: "bat_blank.step",
+    fontPx: 100,
+    textHeight: 2.0,
+    centerX: 51.06,
+    baseline: (font, size) => 33.43 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.5, 2.0),
+  },
+  nurse_rn: {
+    key: "nurse_rn",
+    label: "Nurse (RN)",
+    filePrefix: "nurse_rn",
+    font: "Somekind.ttf",
+    template: "nurse_rn_blank.step",
+    fontPx: 47,
+    pxToMm: NURSE_RN_PX_TO_MM,
+    rotation: 90, // reads bottom to top up the stem of the R
+    textHeight: 2.0,
+    centerX: 1.81,
+    baseline: (font, size) => 11.3 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
+  nurse_ma: {
+    key: "nurse_ma",
+    label: "Nurse (MA)",
+    filePrefix: "nurse_ma",
+    font: "Somekind.ttf",
+    template: "nurse_ma_blank.step",
+    fontPx: 36,
+    pxToMm: NURSE_MA_PX_TO_MM,
+    rotation: 85,
+    textHeight: 2.0,
+    centerX: 20.85,
+    baseline: (font, size) => -7.155 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
+  pt: {
+    key: "pt",
+    label: "PT",
+    filePrefix: "pt",
+    font: "Somekind.ttf",
+    template: "pt_blank.step",
+    fontPx: 39,
+    rotation: 90,
+    textHeight: 2.0,
+    centerX: 2.13,
+    baseline: (font, size) => 9.73 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
+};
+
+export const KEYCHAIN_DESIGN_KEYS = Object.keys(KEYCHAIN_DESIGNS);
+
+/** Every asset file the designs use, by kind. */
+export const KEYCHAIN_ASSETS = {
+  fonts: [...new Set(Object.values(KEYCHAIN_DESIGNS).map((d) => d.font))],
+  templates: Object.values(KEYCHAIN_DESIGNS).map((d) => d.template).filter(Boolean),
+};
+
+/** Area where letters may go: inset from the edge, clear of every opening. */
+function openingsRegion(edgeMargin, holeMargin) {
+  return (top, g) => {
+    let region = g.polygon(top.outer).buffer(0).buffer(-edgeMargin);
+    for (const inner of top.inners) {
+      region = region.difference(g.polygon(inner).buffer(0).buffer(holeMargin, 32));
+    }
+    return region;
+  };
+}
+
+export class KeychainFitError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "KeychainFitError";
+  }
+}
+
+/**
+ * Creates a keychain builder.
+ *
+ * libs: { replicad, oc, geos, geosHelpers, opentype }
+ *   replicad    - the replicad module, with setOC(oc) already called
+ *   oc          - the initialised replicad-opencascadejs instance
+ *   geos        - the initialised geos-wasm instance
+ *   geosHelpers - geos-wasm/helpers ({ geojsonToGeosGeom, geosGeomToGeojson })
+ *   opentype    - the opentype.js module
+ * loadAsset(kind, name): Promise<ArrayBuffer>, kind "font" or "template"
+ */
+export function createKeychainBuilder(libs, loadAsset) {
+  const { replicad, oc, opentype } = libs;
+  const fonts = new Map();
+  const templates = new Map();
+
+  async function font(name) {
+    if (!fonts.has(name)) {
+      fonts.set(name, loadAsset("font", name).then((buf) => new KeychainFont(opentype.parse(buf))));
+    }
+    return fonts.get(name);
+  }
+
+  async function template(name) {
+    if (!templates.has(name)) {
+      templates.set(name, loadAsset("template", name).then(async (buf) => {
+        const blank = await replicad.importSTEP(new Blob([buf]));
+        return { blank, top: topFaceOutlines(blank) };
+      }));
+    }
+    return templates.get(name);
+  }
+
+  // ----------------------------------------------------------- OCC helpers
+  const segmentsWire = (segs) => replicad.assembleWire(segs.map((cps) => {
+    const vs = cps.map(([x, y]) => [x, y, 0]);
+    return vs.length === 2 ? replicad.makeLine(vs[0], vs[1]) : replicad.makeBezierCurve(vs);
+  }));
+
+  const extrude = (face, height) => replicad.basicFaceExtrusion(face, new replicad.Vector([0, 0, height]));
+
+  /** base fused with every tool at once, as CadQuery's base.fuse(*tools). */
+  function fuseAll(base, tools) {
+    const args = new oc.NCollection_List_TopoDS_Shape([base.wrapped]);
+    const toolList = new oc.NCollection_List_TopoDS_Shape(tools.map((t) => t.wrapped));
+    const op = new oc.BRepAlgoAPI_Fuse();
+    try {
+      op.SetArguments(args);
+      op.SetTools(toolList);
+      op.Build(new oc.Message_ProgressRange());
+      if (!op.IsDone()) throw new Error("Fusing the name onto the keychain failed.");
+      return replicad.cast(op.Shape());
+    } finally {
+      op.delete();
+      args.delete();
+      toolList.delete();
+    }
+  }
+
+  function isValid(shape) {
+    const analyzer = new oc.BRepCheck_Analyzer(shape.wrapped, true, false, false);
+    try {
+      return analyzer.IsValid();
+    } finally {
+      analyzer.delete();
+    }
+  }
+
+  /** Points `step` mm apart along an OCC edge, measured by length (CadQuery positionAt). */
+  function edgePoints(edge, step) {
+    const adaptor = new oc.BRepAdaptor_Curve(edge.wrapped);
+    try {
+      const u0 = adaptor.FirstParameter();
+      const u1 = adaptor.LastParameter();
+      return sampleByLength((t) => {
+        const p = adaptor.Value(u0 + t * (u1 - u0));
+        const xy = [p.X(), p.Y()];
+        p.delete();
+        return xy;
+      }, step);
+    } finally {
+      adaptor.delete();
+    }
+  }
+
+  const wirePoints = (wire, step = 0.2) => wire.edges.flatMap((e) => edgePoints(e, step));
+
+  /** Outer and inner outlines of the largest flat face at z = 0 facing up. */
+  function topFaceOutlines(shape) {
+    let best = null;
+    let bestArea = -1;
+    for (const f of shape.faces) {
+      if (f.geomType !== "PLANE") continue;
+      const normal = f.normalAt();
+      if (Math.abs(normal.z - 1) > 1e-6 || Math.abs(f.center.z) > 1e-5) continue;
+      const area = replicad.measureArea(f);
+      if (area > bestArea) {
+        best = f;
+        bestArea = area;
+      }
+    }
+    if (!best) throw new Error("The keychain template has no flat top face.");
+    const inners = best.clone().innerWires().map((w) => wirePoints(w));
+    return { outer: wirePoints(best.clone().outerWire()), inners };
+  }
+
+  // ----------------------------------------------------------- contour faces
+  /** Nesting depth of each contour within its letter, and the name's ink. */
+  function contourShapes(contours, g) {
+    const polys = contours.map((c) => g.polygon(c.pts).buffer(0));
+    const areas = polys.map((p) => p.area);
+    const repr = polys.map((p) => g.pointOnSurface(p));
+    const depth = contours.map((c, i) => contours.filter((q, j) =>
+      j !== i && q.gi === c.gi && areas[j] > areas[i] && polys[j].contains(repr[i])).length);
+    const letters = [];
+    for (const gi of new Set(contours.map((c) => c.gi))) {
+      const mine = contours.map((_, i) => i).filter((i) => contours[i].gi === gi);
+      const solid = g.unaryUnion(mine.filter((i) => depth[i] % 2 === 0).map((i) => polys[i]));
+      const holes = g.unaryUnion(mine.filter((i) => depth[i] % 2 === 1).map((i) => polys[i]));
+      letters.push(solid.difference(holes));
+    }
+    return { polys, repr, depth, ink: g.unaryUnion(letters) };
+  }
+
+  /** Planar faces: each outer contour with the holes directly inside it. */
+  function contourFaces(contours, shapes) {
+    const { polys, repr, depth } = shapes;
+    const faces = [];
+    contours.forEach((c, i) => {
+      if (depth[i] % 2) return;
+      const holes = contours
+        .map((q, j) => j)
+        .filter((j) => contours[j].gi === c.gi && depth[j] === depth[i] + 1 && polys[i].contains(repr[j]))
+        .map((j) => segmentsWire(contours[j].segs));
+      faces.push(replicad.makeFace(segmentsWire(c.segs), holes));
+    });
+    return faces;
+  }
+
+  // ----------------------------------------------------------- template designs
+  async function buildTemplateDesign(design, name) {
+    const [kfont, { blank, top }] = await Promise.all([font(design.font), template(design.template)]);
+    const g = scope();
+    try {
+      const region = design.region(top, g);
+      const full = design.fontPx * (design.pxToMm ?? PX_TO_MM);
+      let size = full;
+      let contours;
+      let shapes;
+      for (;;) {
+        contours = layout(kfont, name, size, design.centerX, design.baseline(kfont, size));
+        if (design.rotation) contours = rotateContours(contours, design.rotation);
+        shapes = contourShapes(contours, g);
+        if (region.contains(shapes.ink)) break;
+        size *= SHRINK_STEP;
+        if (size < full * 0.2) {
+          throw new KeychainFitError(`"${name}" does not fit on the ${design.label.toLowerCase()} keychain even at 20% size.`);
+        }
+      }
+      const letters = contourFaces(contours, shapes).map((f) => extrude(f, design.textHeight));
+      let body = fuseAll(blank, letters);
+      try {
+        // Merges faces split by the fuse. OCC occasionally fails here; the
+        // unmerged model is still a valid solid with a few extra seams.
+        body = body.simplify();
+      } catch {
+        // keep the unmerged body
+      }
+      return { body: singleSolid(body, name), fontScale: size / full };
+    } finally {
+      g.free();
+    }
+  }
+
+  function layout(kfont, name, size, centerX, baseline) {
+    const raw = kfont.contours(name, size);
+    const xs = raw.flatMap((c) => c.pts.map((p) => p[0]));
+    const dx = centerX - (Math.min(...xs) + Math.max(...xs)) / 2;
+    return kfont.contours(name, size, dx, baseline);
+  }
+
+  function singleSolid(body, name) {
+    const solids = body.solids ?? [];
+    if (solids.length !== 1 || !isValid(solids[0])) {
+      throw new Error(`The "${name}" keychain did not come out as one valid solid.`);
+    }
+    return solids[0];
+  }
+
+  // ----------------------------------------------------------- name keychain
+  async function buildNameKeychain(name) {
+    const kfont = await font(KEYCHAIN_DESIGNS.name.font);
+    const g = scope();
+    try {
+      const size = NAME.fontPoints * NAME.ptToMm;
+      let contours = kfont.contours(name, size);
+      if (!contours.length) throw new KeychainFitError("The name has no letters to raise.");
+      const [xmin, , xmax] = contourBounds(contours);
+      const width = xmax - xmin;
+      const sx = width > NAME.maxNameWidth ? NAME.maxNameWidth / width : 1;
+      contours = mapContours(contours, ([x, y]) => [(x - xmin) * sx, y]);
+
+      const shapes = contourShapes(contours, g);
+      const faces = contourFaces(contours, shapes);
+      const outerContours = contours.filter((_, i) => shapes.depth[i] % 2 === 0);
+      const { poly, hole } = backingOutline(outerContours, g);
+      const backing = backingSolid(poly, hole, g);
+      const letters = faces.map((f) => extrude(f, NAME.textHeight));
+      const body = fuseAll(backing, letters).simplify();
+      return { body: singleSolid(body, name), fontScale: 1, squeeze: sx, inkWidth: width };
+    } finally {
+      g.free();
+    }
+  }
+
+  /** Backing outline (GEOS polygon, no holes) and keyring hole centre. */
+  function backingOutline(outerContours, g) {
+    const letterPolys = outerContours.map((c) => g.polygon(
+      c.segs.flatMap((cps) => sampleByLength((t) => bezierPoint(cps, t), 0.05)),
+    ).buffer(0));
+    const letters = g.unaryUnion(letterPolys);
+    let back = letters.buffer(NAME.backingOffset, 32);
+    back = fillGaps(back, g);
+
+    const [xmin, , xmax] = letters.bounds;
+    const cx = xmin - NAME.ringGapX;
+    const cy = NAME.ringY;
+
+    // A space too wide for fillGaps can still split the backing: bridge it.
+    if (back.isMulti) back = back.union(g.box(xmin, cy - NAME.ringR, xmax, cy + NAME.ringR));
+
+    // Tab from the loop to the backing, long enough to reach the outline
+    // across the whole tab height so no corner pokes out.
+    let reach = xmin;
+    for (let i = 0; i < 15; i++) {
+      const y = cy - NAME.ringR + (2 * NAME.ringR * i) / 14;
+      const hit = back.intersection(g.line([[cx, y], [xmax + 10, y]]));
+      if (!hit.isEmpty) reach = Math.max(reach, hit.bounds[0]);
+    }
+    const loop = g.point(cx, cy).buffer(NAME.ringR, 64);
+    const tab = g.box(cx, cy - NAME.ringR, reach + 0.5, cy + NAME.ringR);
+    back = g.unaryUnion([back, loop, tab]);
+    if (back.isMulti) back = back.polygons().reduce((a, b) => (b.area > a.area ? b : a));
+    back = back.exteriorPolygon().simplify(0.01);
+    return { poly: back, hole: [cx, cy] };
+  }
+
+  /** Fill deep dips in the outline (above a period, at a space) with smooth curves. */
+  function fillGaps(back, g) {
+    const closed = back.buffer(NAME.gapFillR, 32).buffer(-NAME.gapFillR, 32);
+    const extra = closed.difference(back);
+    if (extra.isEmpty) return back;
+    const big = extra.polygons().filter((p) => p.area > NAME.gapMinArea && (2 * p.area) / p.length > 1.0);
+    return big.length ? g.unaryUnion([back, ...big]) : back;
+  }
+
+  function backingSolid(poly, [cx, cy], g) {
+    const t = NAME.backingThick;
+    const base = outlineFace(poly).translate([0, 0, -t]);
+    let body = extrude(base, t);
+    const hole = replicad.makeCylinder(NAME.holeR, t + 2, [cx, cy, -t - 1], [0, 0, 1]);
+    body = body.cut(hole).simplify();
+    const expected = (poly.area - Math.PI * NAME.holeR ** 2) * t;
+    if (!isValid(body) || Math.abs(meshVolume(body) - expected) > 0.02 * expected) {
+      throw new Error("The keychain backing came out malformed.");
+    }
+    return body;
+  }
+
+  /** Smooth spline outline face; retries finer, then falls back to a polyline. */
+  function outlineFace(poly) {
+    const pts = ccw(poly.exteriorPoints());
+    for (const step of [0.8, 0.3]) {
+      const face = replicad.makeFace(splineWire(pts, step));
+      if (isValid(face)) return face;
+    }
+    return replicad.makeFace(replicad.assembleWire(
+      pts.map((p, i) => replicad.makeLine([...p, 0], [...pts[(i + 1) % pts.length], 0])),
+    ));
+  }
+
+  /**
+   * Smooth spline edges through the outline, keeping the sharp notches
+   * between letters (turns over 20 degrees) as real corners.
+   */
+  function splineWire(pts, step, cornerDeg = 20.0) {
+    const n = pts.length;
+    let corners = [];
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n];
+      const cur = pts[i];
+      const next = pts[(i + 1) % n];
+      const v1 = [cur[0] - prev[0], cur[1] - prev[1]];
+      const v2 = [next[0] - cur[0], next[1] - cur[1]];
+      const turn = Math.abs(Math.atan2(v1[0] * v2[1] - v1[1] * v2[0], v1[0] * v2[0] + v1[1] * v2[1])) * 180 / Math.PI;
+      if (turn > cornerDeg) corners.push(i);
+    }
+    if (corners.length < 2) corners = [0, Math.floor(n / 2)];
+    const edges = [];
+    const ends = [...corners.slice(1), corners[0] + n];
+    corners.forEach((a, k) => {
+      const seg = [];
+      for (let i = a; i <= ends[k]; i++) seg.push(pts[i % n]);
+      const p = resample(seg, step);
+      if (p.length < 4) {
+        for (let i = 0; i + 1 < p.length; i++) edges.push(replicad.makeLine([...p[i], 0], [...p[i + 1], 0]));
+      } else {
+        edges.push(interpolatedEdge(p));
+      }
+    });
+    return replicad.assembleWire(edges);
+  }
+
+  /** CadQuery's Edge.makeSpline: GeomAPI_Interpolate through the points. */
+  function interpolatedEdge(points) {
+    const plain = new oc.NCollection_Array1_gp_Pnt(1, points.length);
+    const made = [];
+    points.forEach(([x, y], i) => {
+      const p = new oc.gp_Pnt(x, y, 0);
+      made.push(p);
+      plain.SetValue(i + 1, p);
+    });
+    const arr = new oc.NCollection_HArray1_gp_Pnt(plain);
+    plain.delete();
+    const builder = new oc.GeomAPI_Interpolate(arr, false, 1e-6);
+    try {
+      builder.Perform();
+      if (!builder.IsDone()) throw new Error("Spline interpolation failed.");
+      const maker = new oc.BRepBuilderAPI_MakeEdge(builder.Curve());
+      const edge = replicad.cast(maker.Edge());
+      maker.delete();
+      return edge;
+    } finally {
+      builder.delete();
+      made.forEach((p) => p.delete());
+    }
+  }
+
+  /** Volume from a triangle mesh (OCC's integration is unreliable on long splines). */
+  function meshVolume(shape) {
+    const { vertices, triangles } = shape.mesh({ tolerance: 0.02, angularTolerance: 0.2 });
+    let v = 0;
+    for (let i = 0; i < triangles.length; i += 3) {
+      const a = triangles[i] * 3, b = triangles[i + 1] * 3, c = triangles[i + 2] * 3;
+      const [ax, ay, az] = [vertices[a], vertices[a + 1], vertices[a + 2]];
+      const [bx, by, bz] = [vertices[b], vertices[b + 1], vertices[b + 2]];
+      const [cx, cy, cz] = [vertices[c], vertices[c + 1], vertices[c + 2]];
+      v += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    }
+    return v / 6;
+  }
+
+  function scope() {
+    const g = createGeosScope(libs.geos, libs.geosHelpers);
+    // representative_point, as shapely: a point guaranteed inside the polygon
+    g.pointOnSurface = (shape) => {
+      const ptr = libs.geos.GEOSPointOnSurface(shape.ptr);
+      const gj = libs.geosHelpers.geosGeomToGeojson(ptr, libs.geos);
+      libs.geos.GEOSGeom_destroy(ptr);
+      return g.point(...gj.coordinates);
+    };
+    return g;
+  }
+
+  return {
+    /**
+     * Builds one keychain. Returns { solid, fontScale, step: Blob, volume, bbox }.
+     * Throws MissingCharacterError or KeychainFitError for problems the
+     * operator can fix by editing the name.
+     */
+    async build(designKey, name) {
+      const design = KEYCHAIN_DESIGNS[designKey];
+      if (!design) throw new Error(`Unknown keychain design "${designKey}".`);
+      const text = String(name ?? "").trim();
+      if (!text) throw new KeychainFitError("The name is blank.");
+      const result = designKey === "name"
+        ? await buildNameKeychain(text)
+        : await buildTemplateDesign(design, text);
+      const bb = result.body.boundingBox;
+      return {
+        ...result,
+        volume: replicad.measureVolume(result.body),
+        bbox: [bb.width, bb.height, bb.depth],
+        step: () => result.body.blobSTEP(),
+      };
+    },
+  };
+}
+
+/** Counter-clockwise ring, as shapely's orient(poly, 1.0). */
+function ccw(pts) {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % pts.length];
+    s += x1 * y2 - x2 * y1;
+  }
+  // shapely reverses the closed ring, so the first point stays first
+  return s >= 0 ? pts : [pts[0], ...pts.slice(1).reverse()];
+}
+
+/** Evenly spaced points along a polyline, keeping both ends (shapely interpolate). */
+function resample(seg, step) {
+  const cum = [0];
+  for (let i = 1; i < seg.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(seg[i][0] - seg[i - 1][0], seg[i][1] - seg[i - 1][1]));
+  }
+  const total = cum[cum.length - 1];
+  const n = Math.max(1, roundHalfEven(total / step));
+  const out = [];
+  let j = 0;
+  for (let i = 0; i <= n; i++) {
+    const target = (total * i) / n;
+    while (j < seg.length - 2 && cum[j + 1] < target) j++;
+    const span = cum[j + 1] - cum[j];
+    const f = span > 0 ? Math.min(1, (target - cum[j]) / span) : 0;
+    out.push([seg[j][0] + f * (seg[j + 1][0] - seg[j][0]), seg[j][1] + f * (seg[j + 1][1] - seg[j][1])]);
+  }
+  return out;
+}
+
+/** Python's round(): halves go to the even neighbour. */
+function roundHalfEven(x) {
+  const r = Math.round(x);
+  return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r;
+}

@@ -70,6 +70,10 @@ async function routes(page, orderHandler = null) {
     if (url.searchParams.get("view") === "detail") {
       return route.fulfill({ json: { order: order() } });
     }
+    // Import's ShipStation production-tag check is not an orders load.
+    if (route.request().method() === "POST" && route.request().postDataJSON()?.action === "refreshProductionTags") {
+      return route.fulfill({ json: { checkedOrders: 0, taggedOrders: 0, untaggedOrders: 0 } });
+    }
     gets += 1;
     if (orderHandler) return orderHandler(route, gets);
     return route.fulfill({ json: { orders: [order()] } });

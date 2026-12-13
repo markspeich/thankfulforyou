@@ -227,3 +227,44 @@ export async function updateOrderItemLifecycleStatus({
   return readOrdersResponse(response, "Unable to update the order status.");
 }
 
+
+async function postOrdersAction(action, body, { accessToken = null, fallbackError }) {
+  const response = await fetch("/api/orders", {
+    method: "POST",
+    headers: buildAuthHeaders(accessToken, { "Content-Type": "application/json", Accept: "application/json" }),
+    body: JSON.stringify({ action, ...body }),
+  });
+  return readOrdersResponse(response, fallbackError);
+}
+
+/** Reads production tags from ShipStation onto open orders that lack one. */
+export function refreshOrderProductionTags({ accessToken = null } = {}) {
+  return postOrdersAction("refreshProductionTags", {}, {
+    accessToken,
+    fallbackError: "Unable to read production tags from ShipStation. Import again to retry.",
+  });
+}
+
+export async function fetchListingProductionMethods({ accessToken = null } = {}) {
+  const response = await fetch("/api/orders?view=listingMethods", {
+    headers: buildAuthHeaders(accessToken, { Accept: "application/json" }),
+  });
+  const payload = await readOrdersResponse(response, "Unable to load saved listing production methods.");
+  return Array.isArray(payload.methods) ? payload.methods : [];
+}
+
+export async function saveListingProductionMethod({ listingKey, productionMethod, keychainDesign = null, accessToken = null }) {
+  const payload = await postOrdersAction("setListingProductionMethod", { listingKey, productionMethod, keychainDesign }, {
+    accessToken,
+    fallbackError: "Unable to save the listing's production method.",
+  });
+  return payload.method;
+}
+
+export async function saveOrderItemKeychainName({ orderItemId, keychainName, accessToken = null }) {
+  const payload = await postOrdersAction("setKeychainName", { orderItemId, keychainName }, {
+    accessToken,
+    fallbackError: "Unable to save the keychain name.",
+  });
+  return payload.orderItem;
+}

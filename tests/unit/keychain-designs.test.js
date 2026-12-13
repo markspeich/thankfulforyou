@@ -1,0 +1,52 @@
+// Compares the browser keychain builder with the Python reference generator.
+// Reference values come from tools/keychain_reference.py.
+import { describe, expect, it } from "vitest";
+import reference from "../fixtures/keychain-reference.json" with { type: "json" };
+import { nodeKeychainBuilder } from "./helpers/keychain-node-libs.js";
+import { KEYCHAIN_DESIGN_KEYS, KeychainFitError, MissingCharacterError } from "../../src/keychains/keychain-designs.js";
+
+const cases = Object.entries(reference).flatMap(([design, names]) =>
+  Object.entries(names).map(([name, expected]) => [design, name, expected]));
+
+describe("keychain designs match the Python generator", () => {
+  it("has reference results for every design", () => {
+    expect(Object.keys(reference).sort()).toEqual([...KEYCHAIN_DESIGN_KEYS].sort());
+  });
+
+  it.each(cases)("%s: %s", async (design, name, expected) => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build(design, name);
+
+    // The fit loop must land on the same font size step as Python.
+    expect(result.fontScale).toBeCloseTo(expected.fontScale, 5);
+    if (design === "name") expect(result.squeeze).toBeCloseTo(expected.squeeze, 5);
+
+    // Same shape: one solid with the same size and (nearly) the same volume.
+    // The name keychain's backing is sampled from letter edges, which can
+    // start at the other end of an edge than OpenCascade's text engine does,
+    // so its volume is compared to within 0.05%.
+    const volumeTolerance = design === "name" ? 0.0005 : 0.00002;
+    expect(Math.abs(result.volume - expected.volume) / expected.volume).toBeLessThan(volumeTolerance);
+    result.bbox.forEach((v, i) => expect(Math.abs(v - expected.bbox[i])).toBeLessThan(0.02));
+  }, 60_000);
+});
+
+describe("keychain problems the operator can fix", () => {
+  it("reports a character the font lacks", async () => {
+    const builder = await nodeKeychainBuilder();
+    await expect(builder.build("bat", "Zoë☃")).rejects.toBeInstanceOf(MissingCharacterError);
+  });
+
+  it("reports a blank name", async () => {
+    const builder = await nodeKeychainBuilder();
+    await expect(builder.build("bat", "   ")).rejects.toBeInstanceOf(KeychainFitError);
+  });
+
+  it("exports a STEP file", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("pt", "Morgan");
+    const text = await result.step().text();
+    expect(text.startsWith("ISO-10303-21;")).toBe(true);
+    expect(text.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  }, 60_000);
+});

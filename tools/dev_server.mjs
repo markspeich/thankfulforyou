@@ -31,11 +31,13 @@ const contentTypes = {
   ".json": "application/json; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
   ".otf": "font/otf",
+  ".step": "application/step",
   ".svg": "image/svg+xml; charset=utf-8",
   ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
 };
 const presetSnapshots = new Map();
-const appRouteRoots = new Set(["orders", "production-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings"]);
+const appRouteRoots = new Set(["orders", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings"]);
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });

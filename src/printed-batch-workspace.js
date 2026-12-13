@@ -1,0 +1,426 @@
+// 3D Printed Batch page: the orders in the 3D printed batch, the keychain
+// design saved for each listing, and STEP downloads built in the browser.
+import {
+  completeProductionBatch,
+  fetchProductionBatchSnapshot,
+  mutateSelectedProductionBatchItems,
+  tagProductionBatchInShipStation,
+} from "./production-batch-api.js";
+import {
+  fetchListingProductionMethods,
+  saveListingProductionMethod,
+  saveOrderItemKeychainName,
+} from "./orders-api.js";
+import { runAuthenticatedRequest } from "./authenticated-request.js";
+import { KEYCHAIN_DESIGNS, KEYCHAIN_DESIGN_KEYS } from "./keychains/keychain-designs.js";
+import { keychainJobFor } from "./keychains/keychain-orders.js";
+import { createZip } from "./zip-writer.js";
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function groupByOrder(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const number = String(item.source?.orderNumber || "").trim();
+    const key = number ? `order:${number}` : `item:${item.id}`;
+    if (!groups.has(key)) groups.set(key, { id: key, orderNumber: number, buyerName: item.source?.buyerName || "", items: [] });
+    groups.get(key).items.push(item);
+  }
+  return [...groups.values()];
+}
+
+function downloadBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+const zipStamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+
+/**
+ * deps:
+ *   root, getAccessToken, onAccessToken, onAuthenticationRequired
+ *   getBatchId(): the workspace's 3D printed batch id
+ *   onSelect(orderId): route update
+ *   dialogs: { start, progress, complete, error, confirm } (the app's shared dialogs)
+ *   buildKeychainStep(design, name): Promise<{ step: ArrayBuffer }>
+ *   onBatchChanged(): lets the Orders page refresh its batch column
+ */
+export function createPrintedBatchWorkspace(deps) {
+  const { root, dialogs } = deps;
+  const state = {
+    loading: false,
+    loadError: "",
+    snapshot: null,
+    methods: new Map(),
+    selectedId: null,
+    busy: false,
+    // Per item: last build error shown inline ({ message, isNameProblem }).
+    buildIssues: new Map(),
+  };
+
+  const request = (fn) => runAuthenticatedRequest(fn, {
+    accessToken: deps.getAccessToken(),
+    onAccessToken: deps.onAccessToken,
+  });
+
+  function handleAuth(error) {
+    if (error?.status === 401) {
+      deps.onAuthenticationRequired?.("Session expired. Sign in again to continue with the 3D printed batch.");
+      return true;
+    }
+    return false;
+  }
+
+  const items = () => state.snapshot?.orderItems || [];
+  const groups = () => groupByOrder(items());
+  const jobFor = (item) => keychainJobFor(item, state.methods);
+
+  async function load() {
+    const batchId = deps.getBatchId();
+    if (!batchId) {
+      state.loadError = "The 3D printed batch is not available yet. Reload the page.";
+      render();
+      return;
+    }
+    state.loading = true;
+    state.loadError = "";
+    render();
+    try {
+      const [snapshot, methods] = await Promise.all([
+        request((token) => fetchProductionBatchSnapshot(batchId, token)),
+        request((token) => fetchListingProductionMethods({ accessToken: token })),
+      ]);
+      state.snapshot = snapshot;
+      state.methods = new Map(methods.map((row) => [row.listingKey, row]));
+      const ids = new Set(groups().map((group) => group.id));
+      if (!ids.has(state.selectedId)) state.selectedId = groups()[0]?.id || null;
+    } catch (error) {
+      if (!handleAuth(error)) state.loadError = error?.message || "Unable to load the 3D printed batch.";
+    } finally {
+      state.loading = false;
+      render();
+    }
+  }
+
+  // ------------------------------------------------------------- builds
+  /** Builds STEP files for the given items. Returns { files, failures }. */
+  async function buildFiles(targetItems, label) {
+    const jobs = targetItems.map(jobFor);
+    const ready = jobs.filter((job) => !job.issue);
+    const files = [];
+    const failures = jobs.filter((job) => job.issue).map((job) => ({ job, message: job.issue }));
+    let done = 0;
+    for (const job of ready) {
+      done += 1;
+      dialogs.progress(`Building ${label}: ${job.name} (${KEYCHAIN_DESIGNS[job.designKey].label}), ${done} of ${ready.length}...`);
+      try {
+        const { step } = await deps.buildKeychainStep(job.designKey, job.name);
+        state.buildIssues.delete(job.itemId);
+        job.fileNames.forEach((name) => files.push({ name, data: step }));
+      } catch (error) {
+        const message = error?.message || "The 3D model could not be built.";
+        state.buildIssues.set(job.itemId, { message, isNameProblem: Boolean(error?.isNameProblem) });
+        failures.push({ job, message });
+      }
+    }
+    return { files, failures };
+  }
+
+  async function download(targetItems, { title, label, zipName }) {
+    if (state.busy || !targetItems.length) return;
+    state.busy = true;
+    render();
+    dialogs.start({
+      title,
+      description: `Building STEP files for ${targetItems.length} item${targetItems.length === 1 ? "" : "s"} in this browser. The first build also loads the 3D engine (about 7 MB).`,
+      progressLabel: "Loading the 3D engine...",
+    });
+    try {
+      const { files, failures } = await buildFiles(targetItems, label);
+      if (files.length) {
+        dialogs.progress("Zipping STEP files...");
+        downloadBlob(await createZip(files), zipName);
+      }
+      if (failures.length) {
+        const list = failures.map(({ job, message }) => `${job.orderNumber || "Order"} – ${job.name || "no name"}: ${message}`).join(" ");
+        dialogs.error(new Error(`${files.length ? "Downloaded the files that built. " : ""}Error: ${failures.length} item${failures.length === 1 ? "" : "s"} could not be built. ${list} Fix the name or design on the item, then download again.`), "Some keychains could not be built.");
+      } else {
+        dialogs.complete({
+          title: "STEP Files Ready",
+          description: `Downloaded ${zipName}. Open the files in Bambu Studio.`,
+          metrics: [{ label: "Items", value: targetItems.length }, { label: "Files", value: files.length }],
+        });
+      }
+    } catch (error) {
+      dialogs.error(error, "Unable to build the STEP files. Reload the page and try again.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  // ------------------------------------------------------------- edits
+  async function saveDesign(item, designKey) {
+    const job = jobFor(item);
+    if (!job.listingKey || state.busy) return;
+    state.busy = true;
+    render();
+    dialogs.start({ title: "Saving Design", description: "Saving the 3D design for this listing. Other orders for the same listing use it too.", progressLabel: "Saving..." });
+    try {
+      const saved = await request((token) => saveListingProductionMethod({
+        listingKey: job.listingKey, productionMethod: "printed", keychainDesign: designKey || null, accessToken: token,
+      }));
+      state.methods.set(saved.listingKey, saved);
+      items().filter((other) => jobFor(other).listingKey === saved.listingKey).forEach((other) => state.buildIssues.delete(other.id));
+      dialogs.complete({ title: "Design Saved", description: `${designKey ? KEYCHAIN_DESIGNS[designKey].label : "No design"} saved for this listing.` });
+    } catch (error) {
+      if (!handleAuth(error)) dialogs.error(error, "Unable to save the design. Try again.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function saveName(item, value) {
+    if (state.busy) return;
+    state.busy = true;
+    render();
+    dialogs.start({ title: "Saving Name", description: "Saving the corrected keychain name.", progressLabel: "Saving..." });
+    try {
+      const saved = await request((token) => saveOrderItemKeychainName({ orderItemId: item.id, keychainName: value, accessToken: token }));
+      item.keychainName = saved.keychainName;
+      state.buildIssues.delete(item.id);
+      dialogs.complete({ title: "Name Saved", description: saved.keychainName ? `The keychain will read "${saved.keychainName}".` : "The keychain will use the order's personalization name." });
+    } catch (error) {
+      if (!handleAuth(error)) dialogs.error(error, "Unable to save the name. Try again.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function mutateOrder(group, operation) {
+    const words = { remove: ["Remove", "Removing", "removed from the batch"], complete: ["Complete", "Completing", "marked complete"] }[operation];
+    const ok = await dialogs.confirm({
+      title: `${words[0]} Order`,
+      description: `${words[0]} order ${group.orderNumber || ""} (${group.items.length} item${group.items.length === 1 ? "" : "s"})?`,
+      confirmLabel: words[0],
+      isDanger: operation === "remove",
+    });
+    if (!ok) return;
+    await runBatchMutation({
+      title: `${words[1]} Order`,
+      work: (token) => mutateSelectedProductionBatchItems(deps.getBatchId(), operation, group.items.map((item) => item.id), { accessToken: token }),
+      done: `Order ${group.orderNumber || ""} ${words[2]}.`,
+    });
+  }
+
+  async function completeBatch() {
+    const ok = await dialogs.confirm({
+      title: "Complete 3D Printed Batch",
+      description: `Mark all ${items().length} items complete and empty the 3D printed batch? Orders still in the acrylic batch keep their ShipStation batch tag.`,
+      confirmLabel: "Complete Batch",
+    });
+    if (!ok) return;
+    await runBatchMutation({
+      title: "Completing Batch",
+      work: (token) => completeProductionBatch(deps.getBatchId(), { accessToken: token }),
+      done: "The 3D printed batch is complete.",
+    });
+  }
+
+  async function tagInShipStation() {
+    if (state.busy) return;
+    state.busy = true;
+    render();
+    dialogs.start({ title: "Tagging in ShipStation", description: "Adding the Current Production Batch tag to the orders in this batch.", progressLabel: "Updating ShipStation tags..." });
+    try {
+      const result = await request((token) => tagProductionBatchInShipStation(deps.getBatchId(), { accessToken: token }));
+      const problems = (result.unmatchedOrders?.length || 0) + (result.failures?.length || 0);
+      if (problems) {
+        dialogs.error(new Error(`Error: ${problems} order${problems === 1 ? "" : "s"} could not be tagged.${result.unmatchedOrders?.length ? ` Not found in ShipStation: ${result.unmatchedOrders.join(", ")}.` : ""} Check those orders in ShipStation, then try again.`), "Some orders could not be tagged.");
+      } else {
+        dialogs.complete({ title: "ShipStation Tagged", description: "Orders in the 3D printed batch are tagged Current Production Batch.", metrics: [{ label: "Orders tagged", value: result.taggedOrders }, { label: "Old tags removed", value: result.removedTags }] });
+      }
+    } catch (error) {
+      if (!handleAuth(error)) dialogs.error(error, "Unable to tag the batch in ShipStation. Try again before printing packing slips.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function runBatchMutation({ title, work, done }) {
+    if (state.busy) return;
+    state.busy = true;
+    render();
+    dialogs.start({ title, description: "Saving the batch and updating ShipStation tags.", progressLabel: "Saving..." });
+    try {
+      const snapshot = await request(work);
+      state.snapshot = { ...state.snapshot, ...snapshot, orderItems: snapshot.orderItems || [] };
+      if (!groups().some((group) => group.id === state.selectedId)) state.selectedId = groups()[0]?.id || null;
+      const warning = snapshot.shipStationTagging?.status === "warning" ? ` ${snapshot.shipStationTagging.message || "Some ShipStation tags could not be updated. Retry before printing packing slips."}` : "";
+      dialogs.complete({ title: "Batch Updated", description: `${done}${warning}` });
+      deps.onBatchChanged?.();
+    } catch (error) {
+      if (!handleAuth(error)) dialogs.error(error, "Unable to update the batch. Refresh and try again.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  // ------------------------------------------------------------- render
+  function designOptions(selected) {
+    return [`<option value="">Choose a design...</option>`, ...KEYCHAIN_DESIGN_KEYS.map((key) =>
+      `<option value="${key}"${key === selected ? " selected" : ""}>${escapeHtml(KEYCHAIN_DESIGNS[key].label)}</option>`)].join("");
+  }
+
+  function renderItem(item) {
+    const job = jobFor(item);
+    const buildIssue = state.buildIssues.get(item.id);
+    const issue = buildIssue?.message || job.issue;
+    return `
+      <article class="printed-item${issue ? " has-issue" : ""}" data-item-id="${escapeHtml(item.id)}">
+        <header>
+          <h3>${escapeHtml(item.source?.listingTitle || "Order item")}</h3>
+          <span class="printed-copies">${job.copies} cop${job.copies === 1 ? "y" : "ies"}</span>
+        </header>
+        <div class="printed-item-fields">
+          <label>3D design (saved for this listing)
+            <select data-action="design" ${job.listingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
+          </label>
+          <label>Name to print
+            <span class="printed-name-row">
+              <input data-action="name" type="text" maxlength="40" value="${escapeHtml(job.name)}" ${state.busy ? "disabled" : ""}>
+              <button type="button" class="batch-tool-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
+            </span>
+          </label>
+          <dl class="printed-colors">
+            <div><dt>Name color</dt><dd>${escapeHtml(job.nameColor)}${job.nameColorSpecified ? "" : " (default)"}</dd></div>
+            <div><dt>Backing color</dt><dd>${escapeHtml(job.backingColor || "—")}</dd></div>
+          </dl>
+        </div>
+        <p class="printed-file-name">${escapeHtml(job.fileNames[0])}${job.copies > 1 ? ` + ${job.copies - 1} more` : ""}</p>
+        ${issue ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(issue)}</p>` : ""}
+      </article>`;
+  }
+
+  function render() {
+    const list = groups();
+    const selected = list.find((group) => group.id === state.selectedId) || null;
+    const disabled = state.busy || state.loading;
+    root.innerHTML = `
+      <section class="printed-batch-workspace">
+        <aside class="printed-batch-queue" aria-label="3D printed batch orders">
+          <div class="batch-header">
+            <h1>3D Printed Batch</h1>
+          </div>
+          <div class="printed-batch-actions">
+            <button type="button" class="batch-primary-action" data-action="download-batch" ${disabled || !list.length ? "disabled" : ""}>Download Batch STEP Files</button>
+            <button type="button" class="batch-tool-button" data-action="tag-shipstation" ${disabled || !list.length ? "disabled" : ""}>Tag Batch in ShipStation</button>
+            <button type="button" class="batch-tool-button" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}>Complete Batch</button>
+          </div>
+          <p class="printed-batch-count">${state.loading ? "Loading..." : `${list.length} order${list.length === 1 ? "" : "s"}, ${items().length} item${items().length === 1 ? "" : "s"}`}</p>
+          ${state.loadError ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(state.loadError)} <button type="button" class="batch-tool-button" data-action="retry">Retry</button></p>` : ""}
+          <div class="printed-order-list">
+            ${list.map((group) => {
+              const issues = group.items.filter((item) => state.buildIssues.has(item.id) || jobFor(item).issue).length;
+              return `<button type="button" class="printed-order-row${group.id === state.selectedId ? " is-selected" : ""}" data-action="select" data-order-id="${escapeHtml(group.id)}" aria-pressed="${group.id === state.selectedId}">
+                <strong>${escapeHtml(group.orderNumber || "No order number")}</strong>
+                <span>${escapeHtml(group.buyerName)} · ${group.items.map((item) => escapeHtml(jobFor(item).name || "?")).join(", ")}</span>
+                ${issues ? `<span class="printed-warning">⚠ ${issues} need${issues === 1 ? "s" : ""} attention</span>` : ""}
+              </button>`;
+            }).join("")}
+            ${!state.loading && !list.length && !state.loadError ? `<p class="printed-empty">No orders yet. On the Orders page, check 3D printed orders and choose Add Checked to 3D Printed Batch.</p>` : ""}
+          </div>
+        </aside>
+        <section class="printed-batch-editor" aria-label="Selected 3D printed order">
+          ${selected ? `
+            <header class="printed-editor-header">
+              <div>
+                <h2>Order ${escapeHtml(selected.orderNumber || "")}</h2>
+                <p>${escapeHtml(selected.buyerName)}</p>
+              </div>
+              <div class="printed-editor-actions">
+                <button type="button" class="batch-primary-action" data-action="download-order" ${disabled ? "disabled" : ""}>Download Order STEP Files</button>
+                <button type="button" class="batch-tool-button" data-action="complete-order" ${disabled ? "disabled" : ""}>Mark Complete</button>
+                <button type="button" class="batch-tool-button" data-action="remove-order" ${disabled ? "disabled" : ""}>Remove from Batch</button>
+              </div>
+            </header>
+            <div class="printed-items">${selected.items.map(renderItem).join("")}</div>
+          ` : `<div class="printed-empty"><h2>No order selected</h2><p>Select an order on the left.</p></div>`}
+        </section>
+      </section>`;
+  }
+
+  root.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-action]");
+    if (!target || target.tagName === "SELECT" || target.tagName === "INPUT") return;
+    const list = groups();
+    const selected = list.find((group) => group.id === state.selectedId);
+    const action = target.dataset.action;
+    if (action === "select") {
+      state.selectedId = target.dataset.orderId;
+      deps.onSelect?.(state.selectedId);
+      render();
+    } else if (action === "retry") {
+      void load();
+    } else if (action === "download-batch") {
+      void download(items(), { title: "Building Batch STEP Files", label: "batch", zipName: `3d-printed-batch-${zipStamp()}.zip` });
+    } else if (action === "tag-shipstation") {
+      void tagInShipStation();
+    } else if (action === "complete-batch") {
+      void completeBatch();
+    } else if (selected && action === "download-order") {
+      void download(selected.items, { title: "Building Order STEP Files", label: "order", zipName: `order-${selected.orderNumber || "items"}-step-files.zip` });
+    } else if (selected && action === "complete-order") {
+      void mutateOrder(selected, "complete");
+    } else if (selected && action === "remove-order") {
+      void mutateOrder(selected, "remove");
+    } else if (action === "save-name") {
+      const card = target.closest("[data-item-id]");
+      const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
+      if (item) void saveName(item, card.querySelector("[data-action='name']").value);
+    }
+  });
+
+  root.addEventListener("change", (event) => {
+    const target = event.target;
+    if (target.dataset?.action !== "design") return;
+    const card = target.closest("[data-item-id]");
+    const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
+    if (item) void saveDesign(item, target.value);
+  });
+
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.target.dataset?.action !== "name") return;
+    event.preventDefault();
+    const card = event.target.closest("[data-item-id]");
+    const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
+    if (item) void saveName(item, event.target.value);
+  });
+
+  return {
+    get selectedId() { return state.selectedId; },
+    open(orderId = null) {
+      if (orderId) state.selectedId = orderId;
+      void load();
+    },
+    reset() {
+      state.snapshot = null;
+      state.methods = new Map();
+      state.selectedId = null;
+      state.buildIssues.clear();
+      root.innerHTML = "";
+    },
+  };
+}

@@ -1,4 +1,4 @@
-import { loadProductionBatch } from "./production-batch-store.js";
+import { loadTaggingSnapshot } from "./production-batch-store.js";
 import { tagProductionBatchInShipStation } from "./production-batch-shipstation.js";
 
 export function autoTagProductionBatchAdditions(options) {
@@ -13,7 +13,7 @@ export function autoTagProductionBatchRemovals(options) {
 async function autoTagProductionBatch({ batchId, workspaceId, change, removalsOnly = false }) {
   try {
     if (!batchId || !workspaceId) throw new Error("Saved production batch unavailable.");
-    const snapshot = await loadProductionBatch({ batchId, workspaceId });
+    const snapshot = await loadTaggingSnapshot({ batchId, workspaceId });
     if (!snapshot) throw new Error("Saved production batch unavailable.");
     const result = await tagProductionBatchInShipStation(removalsOnly ? { snapshot, removalsOnly } : { snapshot });
     return {

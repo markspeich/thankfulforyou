@@ -31,7 +31,7 @@ function normalizeBatchRow(row) {
 
 // Pass orderItemIds to load only those items' rows. A full batch carries every design's stored
 // build (megabytes for a large batch), so a save that touches one item should not read them all.
-const ORDER_ITEM_COLUMNS = "id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, quantity, source_json, revision, updated_at, updated_by";
+const ORDER_ITEM_COLUMNS = "id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, quantity, source_json, production_tags, keychain_name, revision, updated_at, updated_by";
 const DESIGN_COLUMNS = "id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, pending_analysis_signature, revision, updated_at, updated_by";
 const DESIGN_LINE_COLUMNS = "design_id, line_index, item_kind, text, font_id, letter_bridge_mm, line_bridge_mm, offset_x_mm, offset_y_mm, text_height_mm, horizontal_scale, vertical_scale, lock_text_height, fixed_design_id, fixed_design_version, svg_size_mm, fixed_svg_backing_border, fixed_svg_layer";
 
@@ -160,6 +160,7 @@ export async function getSessionContext(auth) {
       .from("production_batches")
       .select("id, workspace_id, name, status, updated_at, updated_by")
       .eq("workspace_id", auth.workspaceId)
+      .eq("kind", "acrylic")
       .order("updated_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
@@ -190,6 +191,8 @@ export async function getSessionContext(auth) {
     throw userError;
   }
 
+  const printedBatch = await ensurePrintedBatch({ supabase, workspaceId: workspace.id });
+
   return {
     operator: {
       id: userData?.user?.id || auth.userId,
@@ -200,7 +203,37 @@ export async function getSessionContext(auth) {
       name: workspace.name ?? null,
     },
     batch: normalizeBatchRow(batch),
+    printedBatch: normalizeBatchRow(printedBatch),
   };
+}
+
+const PRINTED_BATCH_COLUMNS = "id, workspace_id, name, status, updated_at, updated_by";
+
+/** The workspace's 3D printed batch, created on first use (one per workspace). */
+async function ensurePrintedBatch({ supabase, workspaceId }) {
+  const select = () => supabase
+    .from("production_batches")
+    .select(PRINTED_BATCH_COLUMNS)
+    .eq("workspace_id", workspaceId)
+    .eq("kind", "printed")
+    .maybeSingle();
+  const { data: existing, error } = await select();
+  if (error) throw error;
+  if (existing) return existing;
+
+  const { data: created, error: insertError } = await supabase
+    .from("production_batches")
+    .insert({ workspace_id: workspaceId, name: "3D Printed Batch", kind: "printed" })
+    .select(PRINTED_BATCH_COLUMNS)
+    .single();
+  if (!insertError) return created;
+  // Another request created it first.
+  if (insertError.code === "23505") {
+    const { data: raced, error: racedError } = await select();
+    if (racedError) throw racedError;
+    if (raced) return raced;
+  }
+  throw insertError;
 }
 
 // `mark(name)` records how long each step took since the previous mark; the route logs slow saves.
@@ -566,4 +599,57 @@ export async function removeProductionBatchItem({
   }
 
   return loadProductionBatch({ batchId, workspaceId });
+}
+
+/**
+ * Orders in the workspace's other current batches (the newest acrylic batch and
+ * the 3D printed batch, except `excludeBatchId`). Both batches share the
+ * "Current Production Batch" ShipStation tag, so tag cleanup for one batch must
+ * keep the tags of orders still in the other. Returns tag-matching fields only.
+ */
+export async function loadOtherBatchTagItems({ workspaceId, excludeBatchId }) {
+  const supabase = createSupabaseAdminClient();
+  const [{ data: acrylic, error: acrylicError }, { data: printed, error: printedError }] = await Promise.all([
+    supabase.from("production_batches").select("id").eq("workspace_id", workspaceId).eq("kind", "acrylic")
+      .order("updated_at", { ascending: false }).limit(1).maybeSingle(),
+    supabase.from("production_batches").select("id").eq("workspace_id", workspaceId).eq("kind", "printed").maybeSingle(),
+  ]);
+  if (acrylicError) throw acrylicError;
+  if (printedError) throw printedError;
+  const batchIds = [acrylic?.id, printed?.id].filter((id) => id && id !== excludeBatchId);
+  if (!batchIds.length) return [];
+
+  const { data: memberships, error: membershipError } = await supabase
+    .from("batch_items")
+    .select("order_item_id")
+    .eq("workspace_id", workspaceId)
+    .in("batch_id", batchIds)
+    .eq("status", "active");
+  if (membershipError) throw membershipError;
+  const ids = [...new Set((memberships || []).map((row) => row.order_item_id))];
+  if (!ids.length) return [];
+
+  const { data: rows, error } = await supabase
+    .from("order_items")
+    .select("id, order_number, source_json")
+    .eq("workspace_id", workspaceId)
+    .in("id", ids);
+  if (error) throw error;
+  return (rows || []).map((row) => ({
+    id: row.id,
+    source: {
+      orderNumber: row.order_number || row.source_json?.orderNumber || "",
+      shipStationShipmentId: row.source_json?.shipStationShipmentId || "",
+    },
+  }));
+}
+
+/** The batch's snapshot plus the other batch's orders, for shared-tag reconciliation. */
+export async function loadTaggingSnapshot({ batchId, workspaceId }) {
+  const [snapshot, otherItems] = await Promise.all([
+    loadProductionBatch({ batchId, workspaceId }),
+    loadOtherBatchTagItems({ workspaceId, excludeBatchId: batchId }),
+  ]);
+  if (!snapshot) return null;
+  return { ...snapshot, orderItems: [...(snapshot.orderItems || []), ...otherItems] };
 }

@@ -37,7 +37,7 @@ for (const mode of ["item", "selected", "checked", "paste"]) {
       });
       await gotoAfterBatchLoads(page);
       if (mode === "paste") {
-        await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+        await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
         await page.getByLabel("Batch tools").click();
         await page.getByRole("button", { name: "Paste", exact: true }).click();
       } else {
@@ -47,14 +47,14 @@ for (const mode of ["item", "selected", "checked", "paste"]) {
         if (mode === "item") {
           const item = workspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
           await item.getByRole("button", { name: "Item actions" }).click();
-          await item.getByRole("button", { name: "Add to Production Batch" }).click();
+          await item.getByRole("button", { name: "Add to Acrylic Batch" }).click();
         } else if (mode === "selected") {
           await workspace.getByLabel("Order actions", { exact: true }).click();
-          await workspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Production Batch" }).click();
+          await workspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Acrylic Batch" }).click();
         } else {
           await workspace.getByLabel("Select order 1001").check();
           await workspace.getByLabel("Orders tools").click();
-          await workspace.getByRole("button", { name: "Add Checked to Production Batch" }).click();
+          await workspace.getByRole("button", { name: "Add Checked to Acrylic Batch" }).click();
         }
       }
       await expect.poll(() => posts.length).toBe(1);
@@ -69,7 +69,7 @@ for (const mode of ["item", "selected", "checked", "paste"]) {
         await expect(page.locator("#pasteSummaryDialog")).toContainText("saved");
       }
       await page.locator("#pasteSummaryDoneButton").click();
-      await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+      await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
       await expect(page.locator("#orderList .order-row")).toHaveCount(1);
       expect(posts).toHaveLength(1);
       expect(taggingRequests).toHaveLength(0);
@@ -571,7 +571,7 @@ test("updates the URL when switching top-level workspaces", async ({ page }) => 
 
   await gotoAfterBatchLoads(page);
 
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(page).toHaveURL(/\/production-batch$/);
 
   await page.getByRole("button", { name: "Presets", exact: true }).click();
@@ -642,7 +642,7 @@ test("updates and opens bookmarked Orders workspace order URLs", async ({ page }
   await expect(ordersTable.getByRole("button", { name: /Sort by Order Date/ })).toBeVisible();
   await expect(ordersTable.getByRole("columnheader").filter({ hasText: "Ship By" })).toHaveAttribute("aria-sort", "ascending");
   await expect(ordersTable.getByRole("columnheader")).toHaveText([
-    "", "Images", "Order↕", "Order Date↕", "Ship By↑", "Buyer↕", "Items↕", "Production Batch↕",
+    "", "Images", "Order↕", "Order Date↕", "Ship By↑", "Buyer↕", "Items↕", "Production", "Production Batch↕",
   ]);
   await expect(ordersWorkspace.getByRole("heading", { name: "Order 1002" })).toBeVisible();
   await expect(ordersWorkspace.locator(".database-order-row.is-selected")).toContainText("Order 1002");
@@ -735,7 +735,7 @@ test("does not let a stale selected Orders detail overwrite an add-to-batch delt
   const workspace = page.getByRole("region", { name: "Orders workspace" });
   await expect.poll(() => typeof releaseStaleDetail).toBe("function");
   await workspace.getByLabel("Order actions", { exact: true }).click();
-  await workspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Production Batch" }).click();
+  await workspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Acrylic Batch" }).click();
   await expect.poll(() => posts.some((post) => post.action === "addOrdersToProductionBatch")).toBe(true);
   await expect(workspace.locator(".database-order-item-status")).toHaveText(["Already in active batch", "Already in active batch"]);
 
@@ -838,7 +838,7 @@ test("does not restore a filtered-out selected order from a stale detail after a
   await expect(workspace.getByRole("button", { name: "Order 1001" })).toBeVisible();
   await expect.poll(() => detailReleases).toHaveLength(2);
   await workspace.getByLabel("Order actions", { exact: true }).click();
-  await workspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Production Batch" }).click();
+  await workspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Acrylic Batch" }).click();
   await expect.poll(() => posts.some((post) => post.action === "addOrdersToProductionBatch")).toBe(true);
   await expect(workspace.getByText("No order selected.")).toBeVisible();
 
@@ -1031,7 +1031,7 @@ test("renders canonical badge reel type metadata in selected order item cards", 
   await expect(ordersWorkspace.locator(".database-order-row-button").nth(1)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 
   await ordersWorkspace.getByLabel("Orders tools").click();
-  const addCheckedButton = ordersWorkspace.getByRole("button", { name: "Add Checked to Production Batch" });
+  const addCheckedButton = ordersWorkspace.getByRole("button", { name: "Add Checked to Acrylic Batch" });
   await expect(addCheckedButton).toBeDisabled();
   await ordersWorkspace.getByLabel("Select order 1001").check();
   await ordersWorkspace.getByLabel("Orders tools").click();
@@ -1047,9 +1047,9 @@ test("renders canonical badge reel type metadata in selected order item cards", 
   await expect(ordersWorkspace.getByText("Already in active batch")).toBeVisible();
   await ordersWorkspace.getByLabel("Order actions", { exact: true }).click();
   const orderActions = ordersWorkspace.getByRole("menu", { name: "Selected order actions" });
-  await expect(orderActions.getByRole("button").nth(0)).toHaveText("Add to Production Batch");
+  await expect(orderActions.getByRole("button").nth(0)).toHaveText("Add to Acrylic Batch");
   await expect(orderActions.getByRole("button").nth(1)).toHaveText("Skip Order");
-  await expect(orderActions.getByRole("button", { name: "Add to Production Batch" })).toBeEnabled();
+  await expect(orderActions.getByRole("button", { name: "Add to Acrylic Batch" })).toBeEnabled();
   const selectedOrderMenuWidth = await ordersWorkspace.locator("#selectedOrderActionsMenu .workspace-tools-popover").evaluate((popover) => popover.getBoundingClientRect().width);
   expect(selectedOrderMenuWidth).toBeLessThan(300);
   expect(selectedOrderMenuWidth).toBeGreaterThan(190);
@@ -1086,7 +1086,7 @@ test("renders canonical badge reel type metadata in selected order item cards", 
   await expect(firstItemCard.locator(".database-order-item-preview svg path")).toHaveCount(2);
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
   await expect(firstItemCard.getByRole("button", { name: "Copy Design" })).toBeVisible();
-  await expect(firstItemCard.getByRole("button", { name: "Add to Production Batch" })).toBeEnabled();
+  await expect(firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" })).toBeEnabled();
   await page.keyboard.press("Escape");
 
   const missingTypeCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "PICU" });
@@ -1151,7 +1151,7 @@ test("renders canonical badge reel type metadata in selected order item cards", 
   ]);
   await expect(unknownMarketplaceCard.locator(".database-order-item-meta")).not.toContainText("Swivel Alligator");
   await inBatchItemCard.getByRole("button", { name: "Item actions" }).click();
-  await expect(inBatchItemCard.getByRole("button", { name: "Add to Production Batch" })).toBeDisabled();
+  await expect(inBatchItemCard.getByRole("button", { name: "Add to Acrylic Batch" })).toBeDisabled();
 });
 
 test("loads compact rows and hydrates bookmarked order detail", async ({ page }) => {
@@ -1281,7 +1281,7 @@ test("refreshes Orders after saving a new manual production batch design", async
   await expect(ordersWorkspace.getByRole("button", { name: /Order 1001/ })).toBeVisible();
   await expect(ordersWorkspace.getByText("Manual Bob")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Add Design" }).click();
   await page.locator("#textInput").fill("Manual Bob");
@@ -1566,7 +1566,7 @@ test("skips and reopens an order item from the Orders screen", async ({ page }) 
   await expect(ordersWorkspace.locator(".database-order-row .database-order-status")).toHaveText("Skipped");
   await expect(firstItemCard.locator(".database-order-item-status")).toHaveText("Skipped");
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
-  await expect(firstItemCard.getByRole("button", { name: "Add to Production Batch" })).toBeEnabled();
+  await expect(firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" })).toBeEnabled();
   await firstItemCard.getByRole("button", { name: "Reopen Order" }).click();
 
   await expect.poll(() => posts.some((post) => post.action === "reopenOrderItem" && post.orderItemId === "item-1")).toBe(true);
@@ -1827,7 +1827,7 @@ test("clears and hides previous summary stats when a new operation starts", asyn
   await page.getByRole("button", { name: "Orders", exact: true }).click();
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
-  await firstItemCard.getByRole("button", { name: "Add to Production Batch" }).click();
+  await firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" }).click();
 
   const dialog = page.locator("#pasteSummaryDialog");
   await expect(dialog).toBeVisible();
@@ -1915,7 +1915,7 @@ test("pastes imported Etsy items into the active production batch", async ({ pag
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -1936,7 +1936,7 @@ test("explains invalid clipboard data without showing import counts", async ({ p
   await installOrdersWorkspaceRoutes(page);
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -1965,7 +1965,7 @@ test("imports through a manual paste fallback when clipboard permission is block
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -1994,7 +1994,7 @@ test("skips duplicate production batch clipboard items without posting to orders
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -2056,7 +2056,7 @@ test("adds an individual order item to the active production batch from the item
 
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
-  await firstItemCard.getByRole("button", { name: "Add to Production Batch" }).click();
+  await firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" }).click();
 
   await expect.poll(() => orderPosts).toHaveLength(1);
   expect(orderPosts[0]).toEqual({
@@ -2080,7 +2080,7 @@ test("aborts an Orders batch add when pending Production Batch edits cannot be s
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   saveAttempts = 0;
   failSaves = true;
   await page.locator("#textInput").fill("Unsaved batch edit");
@@ -2089,7 +2089,7 @@ test("aborts an Orders batch add when pending Production Batch edits cannot be s
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
-  await firstItemCard.getByRole("button", { name: "Add to Production Batch" }).click();
+  await firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" }).click();
 
   expect(orderPosts).toHaveLength(0);
   await expect(page.locator("#workflowAlertText")).toHaveText("Unable to save pending Production Batch edits.");
@@ -2131,8 +2131,8 @@ test("hydrates the selected production batch item after adding from Orders", asy
 
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
-  await firstItemCard.getByRole("button", { name: "Add to Production Batch" }).click();
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
 
   const productionWorkspace = page.getByRole("region", { name: "Order items workspace" });
   await expect(productionWorkspace.locator(".order-row.active")).toContainText("Personalization: Ada RN");
@@ -2159,7 +2159,7 @@ test("shows the production batch auth gate when an orders mutation requires auth
 
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
-  await firstItemCard.getByRole("button", { name: "Add to Production Batch" }).click();
+  await firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" }).click();
 
   await expect(page.getByRole("heading", { name: "Sign in to production batch" })).toBeVisible();
   await expect(page.locator("#pasteSummaryTitle")).toHaveText("Operation Failed");
@@ -2188,7 +2188,7 @@ test("silently refreshes an expired session and completes an orders mutation", a
   await page.getByRole("button", { name: "Orders", exact: true }).click();
   const card = page.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await card.getByRole("button", { name: "Item actions" }).click();
-  await card.getByRole("button", { name: "Add to Production Batch" }).click();
+  await card.getByRole("button", { name: "Add to Acrylic Batch" }).click();
 
   await expect.poll(() => authorizationHeaders).toEqual(["Bearer expired-token", "Bearer fresh-token"]);
   await expect.poll(() => page.evaluate(() => window.ordersRefreshCalls || 0)).toBe(1);
@@ -2236,7 +2236,7 @@ test("adds checked orders to the active production batch", async ({ page }) => {
 
   await ordersWorkspace.getByLabel("Select all visible").check();
   await ordersWorkspace.getByLabel("Orders tools").click();
-  await ordersWorkspace.getByRole("button", { name: "Add Checked to Production Batch" }).click();
+  await ordersWorkspace.getByRole("button", { name: "Add Checked to Acrylic Batch" }).click();
 
   await expect.poll(() => orderPosts).toHaveLength(1);
   expect(orderPosts[0]).toEqual({
@@ -2247,7 +2247,7 @@ test("adds checked orders to the active production batch", async ({ page }) => {
   });
 
   await page.locator("#pasteSummaryDoneButton").click();
-  await page.getByRole("button", { name: "Production Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   const productionWorkspace = page.getByRole("region", { name: "Order items workspace" });
   await expect(productionWorkspace.locator(".order-row.active")).toContainText("Personalization: Ada RN");
 });
@@ -2285,7 +2285,7 @@ test("adds a skipped order to production from the All status filter", async ({ p
   await expect(orderCheckbox).toBeEnabled();
   await orderCheckbox.check();
   await ordersWorkspace.getByLabel("Orders tools").click();
-  await ordersWorkspace.getByRole("button", { name: "Add Checked to Production Batch" }).click();
+  await ordersWorkspace.getByRole("button", { name: "Add Checked to Acrylic Batch" }).click();
 
   await expect.poll(() => posts.some((post) => (
     post.action === "addOrdersToProductionBatch"
@@ -2329,7 +2329,7 @@ test("adds the selected order to the active production batch from the order acti
 
   const ordersWorkspace = page.locator("#databaseOrdersWorkspace");
   await ordersWorkspace.getByLabel("Order actions", { exact: true }).click();
-  await ordersWorkspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Production Batch" }).click();
+  await ordersWorkspace.getByRole("menu", { name: "Selected order actions" }).getByRole("button", { name: "Add to Acrylic Batch" }).click();
 
   await expect.poll(() => posts.some((post) => (
     post.action === "addOrdersToProductionBatch"

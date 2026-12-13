@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const loadProductionBatch = vi.hoisted(() => vi.fn());
 const tagProductionBatchInShipStation = vi.hoisted(() => vi.fn());
-vi.mock("../../api/_lib/production-batch-store.js", () => ({ loadProductionBatch }));
+vi.mock("../../api/_lib/production-batch-store.js", () => ({ loadTaggingSnapshot: (...args) => loadProductionBatch(...args) }));
 vi.mock("../../api/_lib/production-batch-shipstation.js", () => ({ tagProductionBatchInShipStation }));
 import { autoTagProductionBatchAdditions, autoTagProductionBatchRemovals } from "../../api/_lib/production-batch-auto-tag.js";
 

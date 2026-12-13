@@ -1033,3 +1033,68 @@ For batch Etsy order sessions, the preferred workflow is:
 - Label-purchased shipments are read only as a fallback when a batch order is still unresolved after the active statuses, and only for shipments created within the last 90 days. Assumption: an order in the current production batch with a purchased label was created within that window.
 - When an order number matches an active (pending, processing, or already tagged) shipment, that match wins over label-purchased history; ambiguity is still reported among active shipments.
 - Automatic sync after removals only reads tagged shipments and removes the tag from shipments that no longer match any remaining batch order (by stored shipment ID or order number). It does not add missing tags; use Tag Batch in ShipStation for a full reconciliation.
+
+## 3D printed production — December 13, 2026
+
+The business also sells 3D printed keychains. Their layout is fully automatic (the `keychain-generator` project: name, Christmas tree, ghost with/without bow, bat, nurse RN/MA, and PT designs), so they need no designer. They need their own production batch, separate from the laser-cut acrylic batch, whose output is STEP files for Bambu Studio instead of SVGs for LightBurn.
+
+### Batches and navigation
+
+- There are two production batches with their own pages. The current `Production Batch` workspace is renamed `Acrylic Batch` (SVG output, current designer workflow). A new `3D Printed Batch` workspace (STEP output, no designer) uses a layout similar to the current Production Batch page, with its own bookmarkable URL and left navigation entry.
+- The operator selects 3D printed order items and adds them to the 3D Printed batch. Completing, skipping, and removing items work as they do in the acrylic batch.
+- Batch membership in either batch uses the existing `Current Production Batch` ShipStation tag automation; no separate 3D tag is needed (the operator builds ShipStation filters from the production tags).
+
+### Production method
+
+- ShipStation tag `Laser Cut Acrylic` means acrylic; tag `3d Printed` means 3D printed. Tags apply to whole ShipStation orders, so an order with items of both kinds cannot be resolved by tag alone.
+- Each listing (by listing ID or SKU) can be mapped to a production method. The app uses the order's ShipStation tag when it unambiguously determines an item's method, uses the listing mapping when the tag cannot (for example, both tags or a mixed order), and asks the operator when neither settles it.
+- The Orders workspace shows each order's ShipStation production tag. An order with no production tag shows a warning indicator.
+- The Import button also re-checks ShipStation for orders that had no production tag, so the operator can add a missing tag in ShipStation and press Import again to pick it up.
+- Both Etsy and Amazon orders can be 3D printed.
+
+### 3D designs
+
+- The 3D Printed Batch editor lets the operator choose the 3D design (name, Christmas tree, ghost with bow, ghost without bow, bat, nurse RN, nurse MA, PT) for the selected item, and save that choice against the item's listing ID or SKU so later orders for the same listing use it automatically.
+- The name comes from the item's personalization field, used as entered. There is only one name per item.
+- 3D designs, their fonts (Retro Groovy, Barn House, Somekind) and their blank STEP templates are fixed files in the app. Adding a new 3D design is a code change; there is no upload flow for 3D design fonts or templates.
+- A name that does not fit even at 20% size, or that uses a character the font lacks, shows a warning on the item. The operator can correct the name and rebuild. Other items in the batch still build.
+- The batch list shows the name only; no 3D preview image for now.
+
+### STEP output
+
+- No new paid infrastructure. Decision (December 13, 2026): STEP generation runs in the operator's browser on OpenCascade's WebAssembly build (replicad), not on Vercel. The keychain generator is ported to JavaScript in this repo, with geometry kept separate from UI code so the same module runs in Node unit tests.
+- The Python `keychain-generator` output is the reference for the port: tests build a set of names per design and compare final font size, solid count, bounding box, and volume with the Python results. New designs are added in this app going forward; the standalone tool is expected to be retired once the port matches.
+- For now, STEP files are built when a download is requested, not when items are added to the batch, and are not stored. Downloads are available per order and for the whole batch as a zip of separate STEP files. A multi-part STEP may follow; a Bambu Studio 3MF laid out on plates is a wanted future phase.
+- Quantity greater than 1 produces that many separate STEP copies.
+- File names include the order number, design, name, and colors. Some listings give only a color; others give a name color and a background color. When a name color is given, the other color is the backing color. When no name color is given, the color is the backing color and the name color is white. A name color is read from an Etsy variation or Amazon customization field labelled like `Name Color`, `Text Color` or `Letter Color`; a backing color from one labelled like `Backing Color`, `Background Color` or `Border Color`; otherwise the order's color is the backing. (Note: this differs from the acrylic default, where a backing color containing `white` gets black text. The 3D rule is implemented as stated, white name on every backing, until the operator says otherwise.) Example: `4241446592_bat_Raelynn_White-on-Black_copy-1-of-2.step`.
+- Browser builds show a working dialog with per-item progress, prevent duplicate runs, and report failed items in an error dialog without losing the rest of the batch.
+- Browser STEP files are AP242 (the Python tool writes AP214); Bambu Studio imports them (checked December 13, 2026).
+
+### Implementation (December 13, 2026)
+
+- Batches: `production_batches.kind` is `acrylic` or `printed`. The acrylic batch is still the newest acrylic batch row; the app creates one `3D Printed Batch` row per workspace on first use. The acrylic page keeps its `/production-batch` URL; the 3D page is `/3d-printed-batch`.
+- Shared batch tag: both batches use `Current Production Batch`. Tag reconciliation for one batch also counts the other batch's orders, and completing a batch removes the tag only from orders that are not in the other batch.
+- Production tags: `order_items.production_tags` holds the production-method tags read from ShipStation (null: not checked yet; empty: checked, no tag). Import looks up open orders that are not settled by exactly one tag, reading only shipments tagged `Laser Cut Acrylic` or `3d Printed` created from 14 days before the oldest such order (at most a year back).
+- Listing mapping: `listing_production_methods` keyed by `sku:<Amazon SKU>` when present, otherwise `listing:<listing id>`, with the method and the 3D design. Choosing a design on the 3D page saves it for the listing as 3D printed.
+- The Orders page has a Production column (method from tag, else listing mapping; `⚠ No tag` or `⚠ Both tags` warnings) and the batch column says which batch an order is in. `Add Checked to 3D Printed Batch` adds orders to the 3D batch; either add asks before adding orders whose tag or listing says the other method.
+- A corrected keychain name is saved on the order item (`order_items.keychain_name`); blank goes back to the personalization name (the first line of the order's design text).
+- Engine files: the browser loads replicad, OpenCascade WASM, GEOS WASM and opentype.js from `/node_modules/...` (copied into the static build), and templates and fonts from `/public/keychains/`. Builds run in a Web Worker, one at a time.
+- Parity tests: `tests/unit/keychain-designs.test.js` builds 25 names across all eight designs and matches Python's font scale (exact shrink step, including Sophie on the bat), bounding box, and volume. Reference values come from `tools/keychain_reference.py`. Barn House stores some glyph outlines one font unit off their side bearing; the port shifts outlines to the side bearing as fontTools does.
+
+### How the browser approach was chosen
+
+STEP generation measurements (December 13, 2026, operator's Windows PC): 5–9 s per keychain including about 2.5 s of CadQuery startup; STEP files are 1.4–4 MB each, so downloads must come from Supabase Storage, not through a function response (4.5 MB limit). Vercel Python functions may be up to 500 MB uncompressed; the no-VTK OCP build (`cadquery-ocp-novtk`) is about 249 MB unpacked on Linux.
+
+Vercel preview test (December 13, 2026, throwaway branch `spike/keychain-vercel-test`, never merged): all eight keychain designs built inside a Vercel Python function. Findings that the production implementation must carry over:
+- Use `cadquery-ocp-novtk` and vendor the pure-Python `cadquery` package with no dependencies installed; replace the VTK and casadi modules CadQuery imports at startup with placeholders. A full CadQuery install (VTK, casadi, scipy, numba) does not fit.
+- OCP's display modules link `libGL.so.1` and `libX11.so.6`, which Vercel's runtime lacks. Ship tiny placeholder libraries (compiled for Amazon Linux 2023) and load them before importing OCP.
+- The dependencies are about 384–422 MB. The test deploy that worked used Vercel's Large Functions mode (`VERCEL_SUPPORT_LARGE_FUNCTIONS=1` plus Fluid compute), which installs dependencies when a function starts (about 1.5–2.5 s on a cold start). Whether a single install also fits the standard 500 MB Python limit without Large Functions was not tested. All Python functions share one dependency set, so the existing SVG export and analysis functions would also take that cold-start cost unless the keychain function is separated.
+- The repo currently has both `requirements.txt` and `pyproject.toml`, and Vercel installed both (for Python 3.12 and 3.14), doubling the Python bundle. Keep only `pyproject.toml`.
+- Measured build times on Vercel (warm): nurse RN/MA and PT about 1–1.3 s; name 4.3 s; ghost 4.7–7.8 s; Christmas tree 3–8 s; bat 9.4–10 s. Cold start adds about 1.4 s import plus dependency install. STEP files are 1.1–3.8 MB.
+
+
+Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in this repo): the bat design was ported to JavaScript on OpenCascade's WebAssembly build (replicad with replicad-opencascadejs, opentype.js for text layout, Clipper for 2D fit checks) and run in the in-app browser. Findings:
+- For Christopher, Raelynn, Jo, Wyatt, Mary Ann and Alexandria it matched Python exactly: same final font size, volume within 0.01 mm³, same 97.28 x 63.15 x 5 mm box, one solid. Sophie fit one shrink step larger in the browser (93.2 px vs 92.3 px); at 93.2 px Python's letters overhang the allowed area by 0.0045 mm, so it is a micron-level boundary difference, most likely from how the template outline is sampled. Using GEOS (the library under Shapely, which has a WebAssembly build) and Python's sampling would be the way to get exact parity.
+- Letters must be fused with each letter as its own tool (OpenCascade `BRepAlgoAPI_Fuse` with a tool list), like Python's `blank.fuse(*letters)`. Fusing a compound of letters leaves overlapping letters unmerged (3 solids, less volume), and fusing one letter at a time is about 3x slower.
+- Warm build times on the operator's PC: 0.4–3.6 s per bat keychain (Python on Vercel: 9.4–10 s). First load: the engine is 21.9 MB (7.0 MB gzipped), cached after the first download, and starts in about 0.25 s; loading the bat template and working out its region takes about 0.3–0.4 s once per session.
+- The browser's OpenCascade 8.0 writes STEP AP242; Python's OpenCascade 7.9 writes AP214. Both are single-solid millimetre files. The operator imported a browser-made file into Bambu Studio without problems.

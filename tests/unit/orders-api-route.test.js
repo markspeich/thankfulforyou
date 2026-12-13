@@ -30,6 +30,16 @@ vi.mock("../../api/_lib/orders-store.js", () => ({
   updateOrderItemStatus: updateOrderItemStatusMock,
 }));
 
+vi.mock("../../api/_lib/listing-production-methods.js", () => ({
+  listListingProductionMethods: async () => [],
+  setListingProductionMethod: vi.fn(),
+  setOrderItemKeychainName: vi.fn(),
+}));
+
+vi.mock("../../api/_lib/production-tags.js", () => ({
+  refreshOrderProductionTags: vi.fn(),
+}));
+
 vi.mock("../../api/_lib/production-batch-auth.js", () => ({
   resolveProductionBatchAuth: resolveProductionBatchAuthMock,
 }));
@@ -182,7 +192,7 @@ describe("orders api route", () => {
       shipByTo: null,
       cursor: null,
     });
-    expect(response.body).toEqual({ orders: [], nextCursor: null, hasMore: false });
+    expect(response.body).toEqual({ orders: [], nextCursor: null, hasMore: false, listingMethods: [] });
   });
 
   it("serializes a store cursor without exposing its values", async () => {
