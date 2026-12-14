@@ -382,7 +382,7 @@ describe("Amazon import service", () => {
       customizedUrl: `https://zme-caps.amazon.com/overflow-${index + 1}.zip`,
     }));
     const appendNotes = vi.fn((input) => {
-      if (input.blocks.length === 6) {
+      if (input.items.length === 6) {
         throw new RangeError("ShipStation notes exceed 1000 characters");
       }
       return appendAmazonNoteBlocks(input);
@@ -1464,7 +1464,7 @@ describe("Amazon import service", () => {
   it("passes structured item identities with note blocks in line-item order", async () => {
     const appendNotes = vi.fn(({ existingNotes }) => ({
       notes: existingNotes,
-      appendedItemIds: [],
+      appended: false,
     }));
     const f = fixture({
       appendNotes,
@@ -1489,24 +1489,16 @@ describe("Amazon import service", () => {
 
     expect(appendNotes).toHaveBeenCalledWith({
       existingNotes: "",
-      blocks: [
+      items: [
         {
-          itemId: "first",
-          block: [
-            "Amazon Customization -- First Reel",
-            "Name: Jane",
-            "Color: Teal",
-            "Amazon Order Item: first",
-          ].join("\n"),
+          productTitle: "First Reel",
+          orderItemId: "first",
+          fields: [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }],
         },
         {
-          itemId: "second",
-          block: [
-            "Amazon Customization -- Second Reel",
-            "Name: Alex",
-            "Color: Purple",
-            "Amazon Order Item: second",
-          ].join("\n"),
+          productTitle: "Second Reel",
+          orderItemId: "second",
+          fields: [{ name: "Name", value: "Alex" }, { name: "Color", value: "Purple" }],
         },
       ],
     });
@@ -1538,10 +1530,7 @@ describe("Amazon import service", () => {
     const result = await run(f);
 
     const updatedNotes = f.client.updateNotesToBuyer.mock.calls[0][0].notesToBuyer;
-    expect(updatedNotes.match(/^Amazon Order Item: (?:first|second)$/gm)).toEqual([
-      "Amazon Order Item: first",
-      "Amazon Order Item: second",
-    ]);
+    expect(updatedNotes).not.toMatch(/^Amazon Order Item:/m);
     expect(updatedNotes).toContain(
       "Amazon Customization -- First Reel Amazon Order Item: second",
     );
@@ -1604,12 +1593,10 @@ describe("Amazon import service", () => {
         "Amazon Customization -- First Reel",
         "Name: Jane",
         "Color: Teal",
-        "Amazon Order Item: first",
         "",
         "Amazon Customization -- Second Reel",
         "Name: Alex",
         "Color: Purple",
-        "Amazon Order Item: second",
       ].join("\n"),
       shipTo: { name: "Buyer" },
       shipFrom: undefined,

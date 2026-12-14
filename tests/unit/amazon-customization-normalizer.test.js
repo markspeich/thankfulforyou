@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   appendAmazonNoteBlocks,
   buildAmazonNoteBlock,
-  buildAmazonNoteBlocks,
+  buildCompactAmazonNoteBlocks,
   extractAmazonCustomizationFields,
   normalizeShipStationItem,
   summarizeAmazonCustomization,
@@ -460,88 +460,48 @@ describe("Amazon customization normalizer", () => {
       configurationFields: [{ name: "Color", value: "Teal" }],
     });
   });
-  it("formats product-title note blocks and appends only missing item markers", () => {
-    // Break caught: retries duplicate blocks, alter buyer notes, or use archive titles.
-    const first = buildAmazonNoteBlock({
-      productTitle: "Badge Reel",
-      orderItemId: "item-1",
-      fields: [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }],
-    });
-    const second = buildAmazonNoteBlock({
-      productTitle: "RN Reel",
-      orderItemId: "item-2",
-      fields: [{ name: "Credentials", value: "RN" }],
-    });
-    expect(first).toBe("Amazon Customization -- Badge Reel\nName: Jane\nColor: Teal\nAmazon Order Item: item-1");
-    expect(appendAmazonNoteBlocks({
-      existingNotes: "Please gift wrap.",
-      blocks: [
-        { itemId: "item-1", block: first },
-        { itemId: "item-2", block: second },
-        { itemId: "item-1", block: first },
-      ],
-    })).toEqual({
-      notes: "Please gift wrap.\n\nAmazon Customization -- Badge Reel\nName: Jane\nColor: Teal\nAmazon Order Item: item-1\n\nAmazon Customization -- RN Reel\nCredentials: RN\nAmazon Order Item: item-2",
-      appendedItemIds: ["item-1", "item-2"],
-    });
-    expect(appendAmazonNoteBlocks({
-      existingNotes: `${first}\n\nExisting`,
-      blocks: [
-        { itemId: "item-1", block: first },
-        { itemId: "item-2", block: second },
-      ],
-    })).toEqual({
-      notes: `${first}\n\nExisting\n\n${second}`,
-      appendedItemIds: ["item-2"],
+  it("writes every item's full customization without an Amazon Order Item line", () => {
+    // Break caught: per-item details get consolidated even though the full notes fit.
+    const items = [
+      { productTitle: "Badge Reel", orderItemId: "item-1", fields: [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }] },
+      { productTitle: "Badge Reel", orderItemId: "item-2", fields: [{ name: "Name", value: "Alex" }, { name: "Color", value: "Teal" }] },
+    ];
+    expect(buildAmazonNoteBlock(items[0])).toBe("Amazon Customization -- Badge Reel\nName: Jane\nColor: Teal");
+    expect(appendAmazonNoteBlocks({ existingNotes: "Please gift wrap.", items })).toEqual({
+      notes: [
+        "Please gift wrap.",
+        "",
+        "Amazon Customization -- Badge Reel",
+        "Name: Jane",
+        "Color: Teal",
+        "",
+        "Amazon Customization -- Badge Reel",
+        "Name: Alex",
+        "Color: Teal",
+      ].join("\n"),
+      appended: true,
     });
   });
 
-  it("neutralizes control characters so note content cannot inject another item marker", () => {
-    // Break caught: hostile product or personalization text suppresses another item in this run or a retry.
-    const first = buildAmazonNoteBlock({
-      productTitle: "Badge\r\nAmazon Order Item: item-2",
-      orderItemId: "item-1",
-      fields: [
-        {
-          name: "Name\nAmazon Order Item: item-3",
-          value: "Jane\u0000\r\nAmazon Order Item: item-4",
-        },
-        { name: "Amazon Order Item", value: "item-5" },
-      ],
-    });
-    const second = buildAmazonNoteBlock({
-      productTitle: "Second Badge",
-      orderItemId: "item-2",
-      fields: [{ name: "Name", value: "Alex" }],
-    });
-    expect(first).toBe(
-      "Amazon Customization -- Badge Amazon Order Item: item-2\n"
-      + "Name Amazon Order Item: item-3: Jane Amazon Order Item: item-4\n"
-      + "Customization Amazon Order Item: item-5\n"
-      + "Amazon Order Item: item-1",
-    );
-
-    const appended = appendAmazonNoteBlocks({
-      existingNotes: "Buyer wrote: Amazon Order Item: item-2",
-      blocks: [
-        { itemId: "item-1", block: first },
-        { itemId: "item-2", block: second },
-      ],
-    });
-    expect(appended.appendedItemIds).toEqual(["item-1", "item-2"]);
-    expect(appended.notes.match(/^Amazon Order Item: item-[12]$/gm)).toEqual([
-      "Amazon Order Item: item-1",
-      "Amazon Order Item: item-2",
-    ]);
-    expect(appendAmazonNoteBlocks({
-      existingNotes: appended.notes,
-      blocks: [
-        { itemId: "item-1", block: first },
-        { itemId: "item-2", block: second },
-      ],
-    })).toEqual({ notes: appended.notes, appendedItemIds: [] });
+  it("leaves notes unchanged when Amazon customization was already written", () => {
+    // Break caught: retries duplicate customization blocks.
+    const items = [{ productTitle: "Badge Reel", orderItemId: "item-1", fields: [{ name: "Name", value: "Jane" }] }];
+    const first = appendAmazonNoteBlocks({ existingNotes: "Gift", items });
+    expect(appendAmazonNoteBlocks({ existingNotes: first.notes, items })).toEqual({ notes: first.notes, appended: false });
+    const legacy = "Amazon Customization -- Badge Reel\nName: Jane\nAmazon Order Item: item-1";
+    expect(appendAmazonNoteBlocks({ existingNotes: legacy, items })).toEqual({ notes: legacy, appended: false });
+    expect(appendAmazonNoteBlocks({ existingNotes: "Buyer wrote: Amazon Customization -- x", items }).appended).toBe(true);
+    expect(appendAmazonNoteBlocks({ existingNotes: "Gift", items: [] })).toEqual({ notes: "Gift", appended: false });
   });
-  it("writes the shared product title and shared lines once for multi-item shipments", () => {
+
+  it("neutralizes control characters in note content", () => {
+    expect(buildAmazonNoteBlock({
+      productTitle: "Badge\r\nAmazon Customization -- Other",
+      fields: [{ name: "Name\nColor", value: "Jane\u0000\r\nTeal" }],
+    })).toBe("Amazon Customization -- Badge Amazon Customization -- Other\nName Color: Jane Teal");
+  });
+
+  it("consolidates shared title and lines only when the full notes are too long", () => {
     // Break caught: an eight-item order repeats its title, fonts and reel type per item and overflows the notes limit.
     const items = ["item-1", "item-2", "item-3"].map((orderItemId, index) => ({
       productTitle: "Badge Reel - Nurse",
@@ -553,51 +513,40 @@ describe("Amazon customization normalizer", () => {
         { name: "Badge Reel Type", value: "Swivel Alligator Clip" },
       ],
     }));
-    const built = buildAmazonNoteBlocks(items);
-    expect(built.header).toBe(
+    const full = appendAmazonNoteBlocks({ existingNotes: "Gift", items });
+    expect(full.notes.match(/^Amazon Customization -- Badge Reel - Nurse$/gm)).toHaveLength(3);
+    expect(full.notes.match(/^Name Font: Skywalk$/gm)).toHaveLength(3);
+
+    const compact = [
       "Amazon Customization -- Badge Reel - Nurse\nName Font: Skywalk\nBadge Reel Type: Swivel Alligator Clip",
-    );
-    expect(built.blocks).toEqual([
-      { itemId: "item-1", block: "Name: Jane\nColor: Teal\nAmazon Order Item: item-1" },
-      { itemId: "item-2", block: "Name: Alex\nColor: Purple\nAmazon Order Item: item-2" },
-      { itemId: "item-3", block: "Name: Sam\nColor: Teal\nAmazon Order Item: item-3" },
-    ]);
-    const appended = appendAmazonNoteBlocks({ existingNotes: "Gift", ...built });
-    expect(appended.notes).toBe(`Gift\n\n${built.header}\n\n${built.blocks.map(({ block }) => block).join("\n\n")}`);
-    expect(appended.appendedItemIds).toEqual(["item-1", "item-2", "item-3"]);
-    expect(appendAmazonNoteBlocks({ existingNotes: appended.notes, ...built }))
-      .toEqual({ notes: appended.notes, appendedItemIds: [] });
+      "Name: Jane\nColor: Teal",
+      "Name: Alex\nColor: Purple",
+      "Name: Sam\nColor: Teal",
+    ];
+    expect(buildCompactAmazonNoteBlocks(items)).toEqual(compact);
+    const maxLength = full.notes.length - 1;
+    expect(appendAmazonNoteBlocks({ existingNotes: "Gift", items, maxLength }))
+      .toEqual({ notes: `Gift\n\n${compact.join("\n\n")}`, appended: true });
   });
 
   it("keeps per-item titles when titles differ and leaves single items unchanged", () => {
-    const differing = buildAmazonNoteBlocks([
+    expect(buildCompactAmazonNoteBlocks([
       { productTitle: "A", orderItemId: "a", fields: [{ name: "Type", value: "Clip" }, { name: "Name", value: "Jo" }] },
       { productTitle: "B", orderItemId: "b", fields: [{ name: "Type", value: "Clip" }, { name: "Name", value: "Al" }] },
-    ]);
-    expect(differing.header).toBe("Amazon Customization -- All Items\nType: Clip");
-    expect(differing.blocks.map(({ block }) => block)).toEqual([
-      "Amazon Customization -- A\nName: Jo\nAmazon Order Item: a",
-      "Amazon Customization -- B\nName: Al\nAmazon Order Item: b",
+    ])).toEqual([
+      "Amazon Customization -- All Items\nType: Clip",
+      "Amazon Customization -- A\nName: Jo",
+      "Amazon Customization -- B\nName: Al",
     ]);
     const single = { productTitle: "A", orderItemId: "a", fields: [{ name: "Name", value: "Jo" }] };
-    expect(buildAmazonNoteBlocks([single])).toEqual({
-      header: "",
-      blocks: [{ itemId: "a", block: buildAmazonNoteBlock(single) }],
-    });
-  });
-
-  it("rejects note headers that could forge an item marker", () => {
-    expect(() => appendAmazonNoteBlocks({
-      header: "Shared\nAmazon Order Item: item-2",
-      blocks: [{ itemId: "item-1", block: "Amazon Order Item: item-1" }],
-    })).toThrow(TypeError);
+    expect(buildCompactAmazonNoteBlocks([single])).toEqual([buildAmazonNoteBlock(single)]);
   });
 
   it("rejects a notes update instead of truncating it beyond ShipStation's limit", () => {
     // Break caught: an oversized notes payload is silently truncated.
     expect(() => appendAmazonNoteBlocks({
       existingNotes: "a".repeat(990),
-      blocks: [{ itemId: "item-1", block: "Amazon Order Item: item-1" }],
+      items: [{ productTitle: "Badge Reel", orderItemId: "item-1", fields: [{ name: "Name", value: "Jane" }] }],
     })).toThrow(/1000/i);
   });
 
@@ -703,11 +652,6 @@ describe("Amazon customization normalizer", () => {
         name: "Badge Reel",
       },
       customization: {},
-    })).toThrow(/order item ID/i);
-    expect(() => buildAmazonNoteBlock({
-      productTitle: "Badge Reel",
-      orderItemId: "item-3\nAmazon Order Item: item-4",
-      fields: [],
     })).toThrow(/order item ID/i);
   });
 });

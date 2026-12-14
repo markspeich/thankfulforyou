@@ -1,7 +1,6 @@
 import { randomUUID as uuid } from "node:crypto";
 import {
   buildAmazonNoteBlock,
-  buildAmazonNoteBlocks,
   summarizeAmazonCustomization,
 } from "./amazon-customization-normalizer.js";
 import { readShipStationConfig } from "./shipstation-client.js";
@@ -570,13 +569,11 @@ export function createAmazonImportService({
                 }
                 currentFailureContext = {};
                 currentStage = "notes_build";
-                const { header: noteHeader, blocks: noteBlocks } = buildAmazonNoteBlocks(noteItems);
                 const existingNotes = shipment.notes_to_buyer ?? "";
                 currentStage = "notes_update";
                 const noteResult = appendNoteBlocks({
                   existingNotes,
-                  ...(noteHeader ? { header: noteHeader } : {}),
-                  blocks: noteBlocks,
+                  items: noteItems,
                 });
                 if (noteResult.notes !== existingNotes) {
                   await awaitActive(() => client.updateNotesToBuyer({
