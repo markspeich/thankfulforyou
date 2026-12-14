@@ -59,7 +59,7 @@ const zipStamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, ""
  *   root, getAccessToken, onAccessToken, onAuthenticationRequired
  *   getBatchId(): the workspace's 3D printed batch id
  *   onSelect(orderId): route update
- *   dialogs: { start, progress, complete, error, confirm } (the app's shared dialogs)
+ *   dialogs: { start, progress, complete, close, error, confirm } (the app's shared dialogs)
  *   buildKeychainStep(design, name): Promise<{ step: ArrayBuffer }>
  *   buildKeychainMesh(design, name): Promise<{ mesh, bbox }> (3D preview)
  *   onBatchChanged(): lets the Orders page refresh its batch column
@@ -222,8 +222,8 @@ export function createPrintedBatchWorkspace(deps) {
       }));
       state.methods.set(saved.listingKey, saved);
       items().filter((other) => jobFor(other).designListingKey === saved.listingKey).forEach((other) => state.buildIssues.delete(other.id));
-      const scope = job.title ? `this listing's "${job.title}" title` : "this listing";
-      dialogs.complete({ title: "Design Saved", description: `${designKey ? KEYCHAIN_DESIGNS[designKey].label : "No design"} saved for ${scope}. Other orders for it use it too.` });
+      // No success popup: the card shows the new design. Errors still get a dialog.
+      dialogs.close();
     } catch (error) {
       if (!handleAuth(error)) dialogs.error(error, "Unable to save the design. Try again.");
     } finally {
@@ -378,31 +378,24 @@ export function createPrintedBatchWorkspace(deps) {
     return `
       <article class="printed-item${issue ? " has-issue" : ""}" data-item-id="${escapeHtml(item.id)}">
         <header class="printed-item-header">
-          <div>
-            <h3>${escapeHtml(designLabel)}</h3>
+          ${imageUrl
+            ? `<img class="listing-reference-image printed-listing-image" src="${escapeHtml(imageUrl)}" alt="" loading="lazy">`
+            : `<span class="listing-reference-image printed-media-placeholder">No listing image</span>`}
+          <div class="printed-item-heading">
+            <h3>${escapeHtml(listingTitle)}</h3>
             ${job.title ? `<p class="printed-item-title">Title: <strong>${escapeHtml(job.title)}</strong></p>` : ""}
-            <p class="printed-item-listing">${escapeHtml(listingTitle)}</p>
           </div>
           <span class="printed-copies">${job.copies} cop${job.copies === 1 ? "y" : "ies"}</span>
         </header>
-        <div class="printed-item-media">
-          <figure class="printed-media-figure">
-            ${imageUrl
-              ? `<img class="listing-reference-image printed-listing-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(listingTitle)}" loading="lazy">`
-              : `<span class="listing-reference-image printed-media-placeholder">No listing image</span>`}
-            <figcaption>Listing</figcaption>
-          </figure>
-          <figure class="printed-media-figure">
-            ${job.designKey
-              ? `<button type="button" class="printed-design-snapshot" data-action="view-3d" ${state.busy ? "disabled" : ""} title="Open the 3D preview with this item's name"><img src="${escapeHtml(designSnapshotUrl(job.designKey))}" alt="${escapeHtml(designLabel)} 3D design (sample name)" loading="lazy" width="126" height="84"></button>`
-              : `<span class="printed-design-snapshot printed-media-placeholder">No 3D design linked</span>`}
-            <figcaption>${job.designKey ? "3D design (sample name)" : "3D design"}</figcaption>
-          </figure>
-        </div>
         <div class="printed-item-fields">
-          <div class="printed-field">
+          <div class="printed-field printed-design-field">
             <label for="${idBase}-design">3D design <span class="printed-field-hint">saved for this listing${job.title ? " and title" : ""}</span></label>
-            <select id="${idBase}-design" data-action="design" ${job.designListingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
+            <div class="printed-design-row">
+              <select id="${idBase}-design" data-action="design" ${job.designListingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
+              ${job.designKey
+                ? `<button type="button" class="printed-design-snapshot" data-action="view-3d" ${state.busy ? "disabled" : ""} title="Open the 3D preview with this item's name"><img src="${escapeHtml(designSnapshotUrl(job.designKey))}" alt="${escapeHtml(designLabel)} 3D design (sample name)" loading="lazy" width="126" height="84"></button>`
+                : `<span class="printed-design-snapshot printed-media-placeholder">No 3D design linked</span>`}
+            </div>
           </div>
           <div class="printed-field">
             <label for="${idBase}-name">Name to print</label>
@@ -417,7 +410,15 @@ export function createPrintedBatchWorkspace(deps) {
             <div><dt>Backing color</dt><dd>${escapeHtml(job.backingColor || "—")}</dd></div>
           </dl>
         </div>
-        <ul class="printed-file-names" aria-label="STEP files">${job.fileNames.map((name) => `<li><button type="button" class="printed-file-link" data-action="download-file" data-file-name="${escapeHtml(name)}" ${state.busy || job.issue ? "disabled" : ""} title="Download this STEP file"><span aria-hidden="true">⤓</span> ${escapeHtml(name)}</button></li>`).join("")}</ul>
+        <div class="printed-files" role="group" aria-labelledby="${idBase}-files">
+          <span id="${idBase}-files" class="printed-files-label">STEP file${job.fileNames.length === 1 ? "" : "s"}</span>
+          ${job.fileNames.map((name) => {
+            return `<div class="printed-file-row">
+              <span class="printed-file-name">${escapeHtml(name)}</span>
+              <button type="button" class="printed-button" data-action="download-file" data-file-name="${escapeHtml(name)}" ${state.busy || job.issue ? "disabled" : ""} title="Download this STEP file">Download</button>
+            </div>`;
+          }).join("")}
+        </div>
         ${issue ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(issue)}</p>` : ""}
       </article>`;
   }

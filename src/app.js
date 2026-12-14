@@ -713,6 +713,7 @@ const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBat
     start: (options) => startOperationDialog(options),
     progress: (label) => updateOperationProgress(label),
     complete: (options) => completeOperationDialog(options),
+    close: () => closeWorkingOperationDialog(),
     error: (error, fallback) => showActionOperationError(error, fallback),
     confirm: (options) => showConfirmationDialog(options),
   },
@@ -6649,6 +6650,11 @@ function startOperationDialog({ title, description, progressLabel = "Working..."
     if (modal) pasteSummaryDialog.showModal();
     else pasteSummaryDialog.show();
   }
+}
+// Closes the working dialog without a success message, for quick saves whose result shows on the page.
+function closeWorkingOperationDialog() {
+  if (pasteSummaryDialog instanceof HTMLDialogElement && pasteSummaryDialog.open
+    && pasteSummaryDialog.querySelector(".batch-summary-card")?.dataset.operationState === "progress") pasteSummaryDialog.close();
 }
 function updateOperationProgress(label) { if (label) operationProgressLabel.textContent = label; }
 function ensureOperationMetricSlots(count) {
