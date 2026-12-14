@@ -64,6 +64,7 @@ export function createPrintedBatchWorkspace(deps) {
     busy: false,
     // Per item: last build error shown inline ({ message, isNameProblem }).
     buildIssues: new Map(),
+    search: "",
   };
 
   const request = (fn) => runAuthenticatedRequest(fn, {
@@ -161,6 +162,36 @@ export function createPrintedBatchWorkspace(deps) {
       }
     } catch (error) {
       dialogs.error(error, "Unable to build the STEP files. Reload the page and try again.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  /** One STEP file for one item (every copy of an item is the same model). */
+  async function downloadFile(item, fileName) {
+    if (state.busy) return;
+    const job = jobFor(item);
+    if (job.issue) {
+      dialogs.error(new Error(`Error: ${job.issue}`), "This keychain is not ready to build.");
+      return;
+    }
+    state.busy = true;
+    render();
+    dialogs.start({
+      title: "Building STEP File",
+      description: `Building ${fileName} in this browser. The first build also loads the 3D engine (about 7 MB).`,
+      progressLabel: `Building ${job.name} (${KEYCHAIN_DESIGNS[job.designKey].label})...`,
+    });
+    try {
+      const { step } = await deps.buildKeychainStep(job.designKey, job.name);
+      state.buildIssues.delete(item.id);
+      downloadBlob(step instanceof Blob ? step : new Blob([step], { type: "model/step" }), fileName);
+      dialogs.complete({ title: "STEP File Ready", description: `Downloaded ${fileName}. Open it in Bambu Studio.` });
+    } catch (error) {
+      const message = error?.message || "The 3D model could not be built.";
+      state.buildIssues.set(item.id, { message, isNameProblem: Boolean(error?.isNameProblem) });
+      dialogs.error(new Error(`Error: ${message} Fix the name or design on the item, then download again.`), "The keychain could not be built.");
     } finally {
       state.busy = false;
       render();
@@ -288,30 +319,83 @@ export function createPrintedBatchWorkspace(deps) {
     const job = jobFor(item);
     const buildIssue = state.buildIssues.get(item.id);
     const issue = buildIssue?.message || job.issue;
+    const idBase = `printed-item-${String(item.id).replace(/[^A-Za-z0-9_-]/g, "-")}`;
+    const designLabel = job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "Design not chosen";
     return `
       <article class="printed-item${issue ? " has-issue" : ""}" data-item-id="${escapeHtml(item.id)}">
-        <header>
-          <h3>${escapeHtml(item.source?.listingTitle || "Order item")}</h3>
+        <header class="printed-item-header">
+          <div>
+            <h3>${escapeHtml(designLabel)}</h3>
+            <p class="printed-item-listing">${escapeHtml(item.source?.listingTitle || "Order item")}</p>
+          </div>
           <span class="printed-copies">${job.copies} cop${job.copies === 1 ? "y" : "ies"}</span>
         </header>
         <div class="printed-item-fields">
-          <label>3D design (saved for this listing)
-            <select data-action="design" ${job.listingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
-          </label>
-          <label>Name to print
-            <span class="printed-name-row">
-              <input data-action="name" type="text" maxlength="40" value="${escapeHtml(job.name)}" ${state.busy ? "disabled" : ""}>
-              <button type="button" class="batch-tool-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
-            </span>
-          </label>
+          <div class="printed-field">
+            <label for="${idBase}-design">3D design <span class="printed-field-hint">saved for this listing</span></label>
+            <select id="${idBase}-design" data-action="design" ${job.listingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
+          </div>
+          <div class="printed-field">
+            <label for="${idBase}-name">Name to print</label>
+            <div class="printed-name-row">
+              <input id="${idBase}-name" data-action="name" type="text" maxlength="40" value="${escapeHtml(job.name)}" ${state.busy ? "disabled" : ""}>
+              <button type="button" class="printed-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
+            </div>
+          </div>
           <dl class="printed-colors">
-            <div><dt>Name color</dt><dd>${escapeHtml(job.nameColor)}${job.nameColorSpecified ? "" : " (default)"}</dd></div>
+            <div><dt>Name color</dt><dd>${escapeHtml(job.nameColor)}${job.nameColorSpecified ? "" : " <span class=\"printed-field-hint\">(default)</span>"}</dd></div>
             <div><dt>Backing color</dt><dd>${escapeHtml(job.backingColor || "—")}</dd></div>
           </dl>
         </div>
-        <p class="printed-file-name">${escapeHtml(job.fileNames[0])}${job.copies > 1 ? ` + ${job.copies - 1} more` : ""}</p>
+        <ul class="printed-file-names" aria-label="STEP files">${job.fileNames.map((name) => `<li><button type="button" class="printed-file-link" data-action="download-file" data-file-name="${escapeHtml(name)}" ${state.busy || job.issue ? "disabled" : ""} title="Download this STEP file"><span aria-hidden="true">⤓</span> ${escapeHtml(name)}</button></li>`).join("")}</ul>
         ${issue ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(issue)}</p>` : ""}
       </article>`;
+  }
+
+  function itemIssue(item) {
+    return state.buildIssues.get(item.id)?.message || jobFor(item).issue;
+  }
+
+  function renderStats(list) {
+    const all = list.flatMap((group) => group.items);
+    const files = all.reduce((sum, item) => sum + (itemIssue(item) ? 0 : jobFor(item).copies), 0);
+    const attention = all.filter(itemIssue).length;
+    return `<div class="order-stats printed-stats" aria-label="3D batch summary">
+      <div><span>Orders</span><strong>${state.loading ? "…" : list.length}</strong></div>
+      <div><span>STEP files ready</span><strong>${state.loading ? "…" : files}</strong></div>
+      <div class="${attention ? "has-attention" : ""}"><span>Need attention</span><strong>${state.loading ? "…" : attention}</strong></div>
+    </div>`;
+  }
+
+  function matchesSearch(group, query) {
+    if (!query) return true;
+    const text = [group.orderNumber, group.buyerName, ...group.items.flatMap((item) => {
+      const job = jobFor(item);
+      return [job.name, job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "", item.source?.listingTitle];
+    })].join(" ").toLowerCase();
+    return text.includes(query);
+  }
+
+  function renderOrderRows(list) {
+    const query = state.search.trim().toLowerCase();
+    const shown = list.filter((group) => matchesSearch(group, query));
+    if (list.length && !shown.length) return `<p class="printed-batch-count">No orders match "${escapeHtml(state.search.trim())}".</p>`;
+    return shown.map((group) => {
+      const issues = group.items.filter(itemIssue).length;
+      const status = issues
+        ? `<em class="printed-row-status is-warning">⚠ ${issues} need${issues === 1 ? "s" : ""} attention</em>`
+        : `<em class="printed-row-status is-ready">Ready</em>`;
+      const lines = group.items.map((item) => {
+        const job = jobFor(item);
+        const design = job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "No design";
+        return `<span class="printed-row-item">${escapeHtml(design)} · ${escapeHtml(job.name || "?")}${job.copies > 1 ? ` <b>×${job.copies}</b>` : ""}</span>`;
+      }).join("");
+      return `<button type="button" class="printed-order-row${group.id === state.selectedId ? " is-selected" : ""}" data-action="select" data-order-id="${escapeHtml(group.id)}" aria-pressed="${group.id === state.selectedId}">
+        <span class="printed-row-top"><strong>${escapeHtml(group.orderNumber || "No order number")}</strong>${status}</span>
+        <span class="printed-row-buyer">${escapeHtml(group.buyerName)}</span>
+        ${lines}
+      </button>`;
+    }).join("");
   }
 
   function render() {
@@ -321,25 +405,30 @@ export function createPrintedBatchWorkspace(deps) {
     root.innerHTML = `
       <section class="printed-batch-workspace">
         <aside class="printed-batch-queue" aria-label="3D printed batch orders">
-          <div class="batch-header">
+          <div class="batch-header printed-batch-header">
             <h1>3D Printed Batch</h1>
+            <details class="batch-tools-menu printed-tools-menu">
+              <summary class="batch-tools-toggle" aria-label="3D batch tools"></summary>
+              <div class="batch-tools-popover">
+                <div class="batch-tools-actions" role="menu" aria-label="3D batch actions">
+                  <div class="batch-tools-group">
+                    <p class="batch-tools-heading">Batch</p>
+                    <button type="button" class="batch-tool-button" role="menuitem" data-action="tag-shipstation" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Tag Batch in ShipStation</span></button>
+                    <button type="button" class="batch-tool-button" role="menuitem" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Complete Batch</span></button>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
-          <div class="printed-batch-actions">
-            <button type="button" class="batch-primary-action" data-action="download-batch" ${disabled || !list.length ? "disabled" : ""}>Download Batch STEP Files</button>
-            <button type="button" class="batch-tool-button" data-action="tag-shipstation" ${disabled || !list.length ? "disabled" : ""}>Tag Batch in ShipStation</button>
-            <button type="button" class="batch-tool-button" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}>Complete Batch</button>
-          </div>
-          <p class="printed-batch-count">${state.loading ? "Loading..." : `${list.length} order${list.length === 1 ? "" : "s"}, ${items().length} item${items().length === 1 ? "" : "s"}`}</p>
-          ${state.loadError ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(state.loadError)} <button type="button" class="batch-tool-button" data-action="retry">Retry</button></p>` : ""}
+          ${renderStats(list)}
+          <button type="button" class="batch-primary-action printed-download-batch" data-action="download-batch" ${disabled || !list.length ? "disabled" : ""}>Download Batch STEP Files</button>
+          ${state.loadError ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(state.loadError)} <button type="button" class="printed-button" data-action="retry">Retry</button></p>` : ""}
+          <label class="printed-search">
+            <span class="visually-hidden">Search 3D batch orders</span>
+            <input type="search" data-action="search" placeholder="Search orders..." value="${escapeHtml(state.search)}">
+          </label>
           <div class="printed-order-list">
-            ${list.map((group) => {
-              const issues = group.items.filter((item) => state.buildIssues.has(item.id) || jobFor(item).issue).length;
-              return `<button type="button" class="printed-order-row${group.id === state.selectedId ? " is-selected" : ""}" data-action="select" data-order-id="${escapeHtml(group.id)}" aria-pressed="${group.id === state.selectedId}">
-                <strong>${escapeHtml(group.orderNumber || "No order number")}</strong>
-                <span>${escapeHtml(group.buyerName)} · ${group.items.map((item) => escapeHtml(jobFor(item).name || "?")).join(", ")}</span>
-                ${issues ? `<span class="printed-warning">⚠ ${issues} need${issues === 1 ? "s" : ""} attention</span>` : ""}
-              </button>`;
-            }).join("")}
+            ${renderOrderRows(list)}
             ${!state.loading && !list.length && !state.loadError ? `<p class="printed-empty">No orders yet. On the Orders page, check 3D printed orders and choose Add Checked to 3D Printed Batch.</p>` : ""}
           </div>
         </aside>
@@ -352,8 +441,8 @@ export function createPrintedBatchWorkspace(deps) {
               </div>
               <div class="printed-editor-actions">
                 <button type="button" class="batch-primary-action" data-action="download-order" ${disabled ? "disabled" : ""}>Download Order STEP Files</button>
-                <button type="button" class="batch-tool-button" data-action="complete-order" ${disabled ? "disabled" : ""}>Mark Complete</button>
-                <button type="button" class="batch-tool-button" data-action="remove-order" ${disabled ? "disabled" : ""}>Remove from Batch</button>
+                <button type="button" class="printed-button" data-action="complete-order" ${disabled ? "disabled" : ""}>Mark Complete</button>
+                <button type="button" class="printed-button is-quiet" data-action="remove-order" ${disabled ? "disabled" : ""}>Remove from Batch</button>
               </div>
             </header>
             <div class="printed-items">${selected.items.map(renderItem).join("")}</div>
@@ -368,6 +457,7 @@ export function createPrintedBatchWorkspace(deps) {
     const list = groups();
     const selected = list.find((group) => group.id === state.selectedId);
     const action = target.dataset.action;
+    target.closest("details")?.removeAttribute("open");
     if (action === "select") {
       state.selectedId = target.dataset.orderId;
       deps.onSelect?.(state.selectedId);
@@ -386,11 +476,23 @@ export function createPrintedBatchWorkspace(deps) {
       void mutateOrder(selected, "complete");
     } else if (selected && action === "remove-order") {
       void mutateOrder(selected, "remove");
+    } else if (action === "download-file") {
+      const card = target.closest("[data-item-id]");
+      const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
+      if (item) void downloadFile(item, target.dataset.fileName);
     } else if (action === "save-name") {
       const card = target.closest("[data-item-id]");
       const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
       if (item) void saveName(item, card.querySelector("[data-action='name']").value);
     }
+  });
+
+  root.addEventListener("input", (event) => {
+    if (event.target.dataset?.action !== "search") return;
+    state.search = event.target.value;
+    const listEl = root.querySelector(".printed-order-list");
+    // Redraw only the rows so the search box keeps focus.
+    if (listEl) listEl.innerHTML = renderOrderRows(groups()) + (groups().length ? "" : listEl.querySelector(".printed-empty")?.outerHTML || "");
   });
 
   root.addEventListener("change", (event) => {

@@ -642,7 +642,7 @@ test("updates and opens bookmarked Orders workspace order URLs", async ({ page }
   await expect(ordersTable.getByRole("button", { name: /Sort by Order Date/ })).toBeVisible();
   await expect(ordersTable.getByRole("columnheader").filter({ hasText: "Ship By" })).toHaveAttribute("aria-sort", "ascending");
   await expect(ordersTable.getByRole("columnheader")).toHaveText([
-    "", "Images", "Order↕", "Order Date↕", "Ship By↑", "Buyer↕", "Items↕", "Production", "Production Batch↕",
+    "", "Images", "Order↕", "Order Date↕", "Ship By↑", "Buyer↕", "Items↕", "Type", "Production Batch↕",
   ]);
   await expect(ordersWorkspace.getByRole("heading", { name: "Order 1002" })).toBeVisible();
   await expect(ordersWorkspace.locator(".database-order-row.is-selected")).toContainText("Order 1002");
@@ -1000,7 +1000,7 @@ test("renders canonical badge reel type metadata in selected order item cards", 
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   await expect(ordersWorkspace.locator(".database-orders-filter-row")).toHaveCSS(
     "grid-template-columns",
-    "140px 170px 170px",
+    "140px 140px 140px 140px",
   );
   await expect(ordersWorkspace.getByRole("button", { name: /Order 1001/ })).toBeVisible();
   await expect(ordersWorkspace.getByRole("button", { name: /Ada Lovelace/ })).toBeVisible();

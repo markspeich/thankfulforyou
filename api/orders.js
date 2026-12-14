@@ -61,6 +61,13 @@ function parseCompactBatchFilter(value) {
   return { error: "batch must be all, inBatch, or notInBatch." };
 }
 
+function parseCompactTypeFilter(value) {
+  const normalized = normalizeString(value);
+  if (!normalized) return { value: "all" };
+  if (["all", "acrylic", "printed", "needsTag", "unknown"].includes(normalized)) return { value: normalized };
+  return { error: "type must be all, acrylic, printed, needsTag, or unknown." };
+}
+
 function parseCompactLimit(value) {
   const normalized = normalizeString(value);
   if (!normalized) return { value: 50 };
@@ -172,6 +179,7 @@ function parseCompactQuery(query) {
     batchId: query?.batchId,
     status: query?.status,
     batch: query?.batch,
+    type: query?.type,
     search: query?.search,
     limit: query?.limit,
     cursor: query?.cursor,
@@ -188,6 +196,8 @@ function parseCompactQuery(query) {
   if (statusFilter.error) return statusFilter;
   const batchFilter = parseCompactBatchFilter(query?.batch);
   if (batchFilter.error) return batchFilter;
+  const typeFilter = parseCompactTypeFilter(query?.type);
+  if (typeFilter.error) return typeFilter;
   const limit = parseCompactLimit(query?.limit);
   if (limit.error) return limit;
   const cursor = decodeCompactCursor(query?.cursor);
@@ -207,6 +217,7 @@ function parseCompactQuery(query) {
     value: {
       statusFilter: statusFilter.value,
       batchFilter: batchFilter.value,
+      typeFilter: typeFilter.value,
       searchTerm: normalizeString(query?.search),
       limit: limit.value,
       cursor: cursor.value,

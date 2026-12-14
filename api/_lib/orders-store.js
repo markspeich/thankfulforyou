@@ -494,6 +494,7 @@ export async function listWorkspaceOrderSummaries({
   activeBatchId = null,
   statusFilter = "open",
   batchFilter = "all",
+  typeFilter = "all",
   searchTerm = "",
   sortField = "shipByDate",
   sortDirection = "asc",
@@ -509,6 +510,7 @@ export async function listWorkspaceOrderSummaries({
   const normalizedBatchFilter = ["all", "inBatch", "notInBatch"].includes(batchFilter)
     ? batchFilter
     : "all";
+  const normalizedTypeFilter = ["all", "acrylic", "printed", "needsTag", "unknown"].includes(typeFilter) ? typeFilter : "all";
   const requestedLimit = Math.min(toPositiveInteger(limit, 50), 50);
   const normalizedSortBy = ["orderNumber", "orderDate", "shipByDate", "buyerName", "itemCount", "inBatch"].includes(sortField)
     ? sortField
@@ -525,6 +527,9 @@ export async function listWorkspaceOrderSummaries({
     p_sort_direction: normalizedSortDirection,
     p_ship_by_from: nullableString(shipByFrom),
     p_ship_by_to: nullableString(shipByTo),
+    // Sent only when set, so a database without the Type filter migration
+    // still answers unfiltered requests.
+    ...(normalizedTypeFilter === "all" ? {} : { p_type_filter: normalizedTypeFilter }),
     p_cursor_sort_key: cursor && typeof cursor.sortKey === "string" ? cursor.sortKey : null,
     p_cursor_group_id: cursor && typeof cursor.groupId === "string" ? cursor.groupId : null,
   });

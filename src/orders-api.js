@@ -21,6 +21,7 @@ function buildOrdersUrl(batchId, statusFilter = null, {
   view = null,
   orderId = null,
   batchFilter = null,
+  typeFilter = null,
   searchTerm = null,
   limit = null,
   cursor = null,
@@ -46,6 +47,9 @@ function buildOrdersUrl(batchId, statusFilter = null, {
   }
   if (normalizeString(batchFilter)) {
     params.set("batch", normalizeString(batchFilter));
+  }
+  if (normalizeString(typeFilter) && normalizeString(typeFilter) !== "all") {
+    params.set("type", normalizeString(typeFilter));
   }
   if (normalizeString(searchTerm)) {
     params.set("search", normalizeString(searchTerm));
@@ -96,6 +100,7 @@ export async function fetchWorkspaceOrderSummaries({
   batchId = null,
   statusFilter = null,
   batchFilter = null,
+  typeFilter = null,
   searchTerm = null,
   limit = null,
   cursor = null,
@@ -109,6 +114,7 @@ export async function fetchWorkspaceOrderSummaries({
   const response = await fetch(buildOrdersUrl(batchId, statusFilter, {
     view: "compact",
     batchFilter,
+    typeFilter,
     searchTerm,
     limit,
     cursor,

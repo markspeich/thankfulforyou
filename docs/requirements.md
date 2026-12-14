@@ -145,7 +145,7 @@ The current browser-rendered preview confirms that the modified Candlepin font c
 - Add a `Presets` dropdown directly below the `Order Text` field.
 - The `Preset` control card in the selected-order editor must expose its secondary actions from an ellipses menu in the card header rather than showing them as always-visible buttons.
 - The `Presets` dropdown must offer these production presets: `All Candlepin`, `Candlepin, Skywalk`, `Skywalk, Somekind`, and `Skywalk, Candlepin`.
-- The app should add a top-level left navigation bar with workspace items ordered as `Orders`, `Production Batch`, `Presets`, `Fonts`, `Size Guides`, and `Fixed Designs`.
+- The app should add a top-level left navigation bar. Since the 3D printed product (December 13, 2026) it reads: `Orders`; an `Acrylic` section with `Acrylic Batch`, `Presets`, `Fonts`, `Size Guides` and `Fixed Designs`; a `3D Printed` section with `3D Printed Batch`; and a `Tools` section with `Listings`. Section headings hide when the bar is collapsed (a divider line remains) and on narrow screens.
 - Each top-level left navigation item and the logout action should use a compact, semantically recognizable icon that represents the destination or action, including a standard door/arrow-style logout icon.
 - The app should open the `Orders` workspace by default on initial page load.
 - The left navigation bar should be collapsible between an expanded icon-plus-label state and a collapsed icon-only state.
@@ -1070,13 +1070,19 @@ The business also sells 3D printed keychains. Their layout is fully automatic (t
 - Browser builds show a working dialog with per-item progress, prevent duplicate runs, and report failed items in an error dialog without losing the rest of the batch.
 - Browser STEP files are AP242 (the Python tool writes AP214); Bambu Studio imports them (checked December 13, 2026).
 
+### 3D Printed Batch page layout
+
+- Left column: page title with a `⋯` tools menu (`Tag Batch in ShipStation`, `Complete Batch`), count tiles (orders, STEP files ready, items needing attention), a full-width `Download Batch STEP Files` button, an order search box, then order rows. Each row shows the order number, a `Ready` or `⚠ needs attention` mark, the buyer, and one line per item (design · name, ×copies).
+- Right editor: order number and buyer with `Download Order STEP Files`, `Mark Complete` and a quieter `Remove from Batch` on one row. One card per item, headed by the chosen design (or "Design not chosen") with the listing title beneath and a copies badge; fields in a row: 3D design, name to print with `Save Name`, name and backing colors. The cards stack on narrower editors.
+- Every STEP file name on a card is a download button for that single file (no zip), with the same working and error dialogs as the zip downloads.
+
 ### Implementation (December 13, 2026)
 
 - Batches: `production_batches.kind` is `acrylic` or `printed`. The acrylic batch is still the newest acrylic batch row; the app creates one `3D Printed Batch` row per workspace on first use. The acrylic page keeps its `/production-batch` URL; the 3D page is `/3d-printed-batch`.
 - Shared batch tag: both batches use `Current Production Batch`. Tag reconciliation for one batch also counts the other batch's orders, and completing a batch removes the tag only from orders that are not in the other batch.
 - Production tags: `order_items.production_tags` holds the production-method tags read from ShipStation (null: not checked yet; empty: checked, no tag). Import looks up open orders that are not settled by exactly one tag, reading only shipments tagged `Laser Cut Acrylic` or `3d Printed` created from 14 days before the oldest such order (at most a year back).
 - Listing mapping: `listing_production_methods` keyed by `sku:<Amazon SKU>` when present, otherwise `listing:<listing id>`, with the method and the 3D design. Choosing a design on the 3D page saves it for the listing as 3D printed.
-- The Orders page has a Production column (method from tag, else listing mapping; `⚠ No tag` or `⚠ Both tags` warnings) and the batch column says which batch an order is in. `Add Checked to 3D Printed Batch` adds orders to the 3D batch; either add asks before adding orders whose tag or listing says the other method.
+- The Orders page has a `Type` column (method from tag, else listing mapping; `⚠ No tag` or `⚠ Both tags` warnings) and a `Type` filter next to `Batch`: `All`, `Laser Cut Acrylic`, `3D Printed` (orders with at least one item of that type), `Needs Tag` (an item not tagged with exactly one production tag, including not yet checked) and `Unknown` (an item with no tag and no listing method). The filter runs in the database (`list_workspace_order_summaries` `p_type_filter`, migration `20261214015928_orders_type_filter`) so it covers every page of orders, and the batch column says which batch an order is in. `Add Checked to 3D Printed Batch` adds orders to the 3D batch; either add asks before adding orders whose tag or listing says the other method.
 - A corrected keychain name is saved on the order item (`order_items.keychain_name`); blank goes back to the personalization name (the first line of the order's design text).
 - Engine files: the browser loads replicad, OpenCascade WASM, GEOS WASM and opentype.js from `/node_modules/...` (copied into the static build), and templates and fonts from `/public/keychains/`. Builds run in a Web Worker, one at a time.
 - Parity tests: `tests/unit/keychain-designs.test.js` builds 25 names across all eight designs and matches Python's font scale (exact shrink step, including Sophie on the bat), bounding box, and volume. Reference values come from `tools/keychain_reference.py`. Barn House stores some glyph outlines one font unit off their side bearing; the port shifts outlines to the side bearing as fontTools does.

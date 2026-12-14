@@ -142,6 +142,7 @@ describe("orders api route", () => {
         batchId: " batch-1 ",
         status: " all ",
         batch: " notInBatch ",
+        type: " needsTag ",
         search: " 4118855809 ",
         limit: "50",
         sort: "buyerName",
@@ -157,6 +158,7 @@ describe("orders api route", () => {
       activeBatchId: "batch-1",
       statusFilter: "all",
       batchFilter: "notInBatch",
+      typeFilter: "needsTag",
       searchTerm: "4118855809",
       limit: 50,
       sortField: "buyerName",
@@ -169,6 +171,17 @@ describe("orders api route", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body.orders[0].items[0]).toEqual({ id: "item-1", designText: "Ada\nRN" });
     expect(response.body.nextCursor).toBeNull();
+  });
+
+  it("rejects an unknown compact type filter", async () => {
+    resolveProductionBatchAuthMock.mockResolvedValue({ userId: "user-1", workspaceId: "workspace-1" });
+    const { default: handler } = await import("../../api/orders.js");
+    const response = createResponseRecorder();
+
+    await handler({ method: "GET", headers: {}, query: { view: "compact", type: "resin" } }, response);
+
+    expect(response.statusCode).toBe(400);
+    expect(listWorkspaceOrderSummariesMock).not.toHaveBeenCalled();
   });
 
   it("uses compact pagination defaults", async () => {
@@ -184,6 +197,7 @@ describe("orders api route", () => {
       activeBatchId: null,
       statusFilter: "open",
       batchFilter: "all",
+      typeFilter: "all",
       searchTerm: "",
       limit: 50,
       sortField: "shipByDate",

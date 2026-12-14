@@ -56,64 +56,73 @@
           <span class="workspace-nav-icon workspace-nav-icon-database-orders" aria-hidden="true"></span>
           <span class="workspace-nav-label">Orders</span>
         </button>
-        <button
-          id="orderWorkspaceButton"
-          class="workspace-nav-item"
-          type="button"
-          aria-label="Acrylic Batch"
-        >
-          <span class="workspace-nav-icon workspace-nav-icon-orders" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Acrylic Batch</span>
-        </button>
-        <button
-          id="printedBatchWorkspaceButton"
-          class="workspace-nav-item"
-          type="button"
-          aria-label="3D Printed Batch"
-        >
-          <span class="workspace-nav-icon workspace-nav-icon-printed" aria-hidden="true"></span>
-          <span class="workspace-nav-label">3D Printed Batch</span>
-        </button>
-        <button
-          id="presetWorkspaceButton"
-          class="workspace-nav-item"
-          type="button"
-          aria-label="Presets"
-        >
-          <span class="workspace-nav-icon workspace-nav-icon-presets" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Presets</span>
-        </button>
-        <button
-          id="fontWorkspaceButton"
-          class="workspace-nav-item"
-          type="button"
-          aria-label="Fonts"
-        >
-          <span class="workspace-nav-icon workspace-nav-icon-fonts" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Fonts</span>
-        </button>
-        <button
-          id="sizeGuideWorkspaceButton"
-          class="workspace-nav-item"
-          type="button"
-          aria-label="Size Guides"
-        >
-          <span class="workspace-nav-icon workspace-nav-icon-size-guide" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Size Guides</span>
-        </button>
-        <button
-          id="fixedDesignsWorkspaceButton"
-          class="workspace-nav-item"
-          type="button"
-          aria-label="Fixed Designs"
-        >
-          <span class="workspace-nav-icon workspace-nav-icon-fixed-designs" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Fixed Designs</span>
-        </button>
-        <button id="listingsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Listings">
-          <span class="workspace-nav-icon workspace-nav-icon-presets" aria-hidden="true"></span>
-          <span class="workspace-nav-label">Listings</span>
-        </button>
+        <div class="workspace-nav-group" role="group" aria-labelledby="navAcrylicHeading">
+          <p id="navAcrylicHeading" class="workspace-nav-heading">Acrylic</p>
+          <button
+            id="orderWorkspaceButton"
+            class="workspace-nav-item"
+            type="button"
+            aria-label="Acrylic Batch"
+          >
+            <span class="workspace-nav-icon workspace-nav-icon-orders" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Acrylic Batch</span>
+          </button>
+          <button
+            id="presetWorkspaceButton"
+            class="workspace-nav-item"
+            type="button"
+            aria-label="Presets"
+          >
+            <span class="workspace-nav-icon workspace-nav-icon-presets" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Presets</span>
+          </button>
+          <button
+            id="fontWorkspaceButton"
+            class="workspace-nav-item"
+            type="button"
+            aria-label="Fonts"
+          >
+            <span class="workspace-nav-icon workspace-nav-icon-fonts" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Fonts</span>
+          </button>
+          <button
+            id="sizeGuideWorkspaceButton"
+            class="workspace-nav-item"
+            type="button"
+            aria-label="Size Guides"
+          >
+            <span class="workspace-nav-icon workspace-nav-icon-size-guide" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Size Guides</span>
+          </button>
+          <button
+            id="fixedDesignsWorkspaceButton"
+            class="workspace-nav-item"
+            type="button"
+            aria-label="Fixed Designs"
+          >
+            <span class="workspace-nav-icon workspace-nav-icon-fixed-designs" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Fixed Designs</span>
+          </button>
+        </div>
+        <div class="workspace-nav-group" role="group" aria-labelledby="navPrintedHeading">
+          <p id="navPrintedHeading" class="workspace-nav-heading">3D Printed</p>
+          <button
+            id="printedBatchWorkspaceButton"
+            class="workspace-nav-item"
+            type="button"
+            aria-label="3D Printed Batch"
+          >
+            <span class="workspace-nav-icon workspace-nav-icon-printed" aria-hidden="true"></span>
+            <span class="workspace-nav-label">3D Printed Batch</span>
+          </button>
+        </div>
+        <div class="workspace-nav-group" role="group" aria-labelledby="navToolsHeading">
+          <p id="navToolsHeading" class="workspace-nav-heading">Tools</p>
+          <button id="listingsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Listings">
+            <span class="workspace-nav-icon workspace-nav-icon-presets" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Listings</span>
+          </button>
+        </div>
         <div class="workspace-nav-spacer" aria-hidden="true"></div>
         <button
           id="productionBatchLogoutButton"
@@ -723,6 +732,16 @@
                       <option value="all" selected>All</option>
                       <option value="inBatch">In Batch</option>
                       <option value="notInBatch">Not In Batch</option>
+                    </select>
+                  </label>
+                  <label class="filter-field">
+                    <span>Type</span>
+                    <select id="databaseOrdersTypeFilter">
+                      <option value="all" selected>All</option>
+                      <option value="acrylic">Laser Cut Acrylic</option>
+                      <option value="printed">3D Printed</option>
+                      <option value="needsTag">Needs Tag</option>
+                      <option value="unknown">Unknown</option>
                     </select>
                   </label>
                   <label class="filter-field">

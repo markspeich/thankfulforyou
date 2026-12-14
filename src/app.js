@@ -359,6 +359,7 @@ const pasteOrdersButton = document.querySelector("#pasteOrdersButton");
 const databaseOrdersSearchInput = document.querySelector("#databaseOrdersSearchInput");
 const databaseOrdersStatusFilter = document.querySelector("#databaseOrdersStatusFilter");
 const databaseOrdersBatchFilter = document.querySelector("#databaseOrdersBatchFilter");
+const databaseOrdersTypeFilter = document.querySelector("#databaseOrdersTypeFilter");
 const databaseOrdersShipByFilter = document.querySelector("#databaseOrdersShipByFilter");
 const databaseOrdersCustomDateRange = document.querySelector("#databaseOrdersCustomDateRange");
 const databaseOrdersShipByFrom = document.querySelector("#databaseOrdersShipByFrom");
@@ -646,6 +647,7 @@ let loadedDatabaseOrdersKey = null;
 let databaseOrdersSearchTerm = "";
 let databaseOrdersStatusFilterValue = "open";
 let databaseOrdersBatchFilterValue = "all";
+let databaseOrdersTypeFilterValue = "all";
 let databaseOrdersShipByFilterValue = "all";
 let databaseOrdersShipByFromValue = "";
 let databaseOrdersShipByToValue = "";
@@ -7423,6 +7425,7 @@ function getDatabaseOrdersQueryKey() {
     getActiveProductionBatchId(),
     databaseOrdersStatusFilterValue,
     databaseOrdersBatchFilterValue,
+    databaseOrdersTypeFilterValue,
     databaseOrdersShipByFromValue,
     databaseOrdersShipByToValue,
     databaseOrdersSearchTerm.trim(),
@@ -7510,6 +7513,7 @@ async function performDatabaseOrdersLoad({ reset, append }) {
       batchId,
       statusFilter: databaseOrdersStatusFilterValue,
       batchFilter: databaseOrdersBatchFilterValue,
+      typeFilter: databaseOrdersTypeFilterValue,
       searchTerm: databaseOrdersSearchTerm,
       limit: 50,
       cursor: append ? databaseOrdersNextCursor : null,
@@ -7695,7 +7699,7 @@ function getDatabaseOrdersEmptyMessage() {
   if (databaseOrdersSearchTerm.trim()) {
     return "No orders match your search.";
   }
-  if (databaseOrdersStatusFilterValue !== "open" || databaseOrdersBatchFilterValue !== "all") {
+  if (databaseOrdersStatusFilterValue !== "open" || databaseOrdersBatchFilterValue !== "all" || databaseOrdersTypeFilterValue !== "all") {
     return "No orders match the current filters.";
   }
   return "No orders loaded.";
@@ -7838,12 +7842,12 @@ function renderDatabaseOrdersWorkspace() {
       header.append(sortButton);
       tableHeader.append(header);
     });
-  // The Production column is not sortable (the server has no such sort), so it
+  // The Type column is not sortable (the server has no such sort), so it
   // goes in before the last, sortable Production Batch header.
   const productionHeader = document.createElement("span");
   productionHeader.className = "database-orders-column-header is-production";
   productionHeader.setAttribute("role", "columnheader");
-  productionHeader.textContent = "Production";
+  productionHeader.textContent = "Type";
   tableHeader.insertBefore(productionHeader, tableHeader.lastElementChild);
   databaseOrdersListShell.setAttribute("role", "table");
   databaseOrdersListShell.setAttribute("aria-label", "Orders list");
@@ -7917,7 +7921,7 @@ function renderDatabaseOrdersWorkspace() {
       makeCell("shipByDate", "Ship By", formatShipByDate(order.shipByDate)),
       makeCell("buyerName", "Buyer", order.buyerName?.trim()),
       makeCell("itemCount", "Items", String(itemCount)),
-      makeCell("production", "Production", "", createDatabaseOrderProductionCell(order)),
+      makeCell("production", "Type", "", createDatabaseOrderProductionCell(order)),
       makeCell("inBatch", "Production Batch", getDatabaseOrderBatchLabel(order)),
     ];
     dataCells.forEach((cell) => cell.addEventListener("click", () => selectDatabaseOrder(order.id)));
@@ -15512,6 +15516,13 @@ databaseOrdersStatusFilter?.addEventListener("change", () => {
 });
 databaseOrdersBatchFilter?.addEventListener("change", () => {
   databaseOrdersBatchFilterValue = databaseOrdersBatchFilter.value;
+  selectedDatabaseOrderId = null;
+  checkedDatabaseOrderIds.clear();
+  invalidateDatabaseOrders();
+  resetDatabaseOrdersQuery();
+});
+databaseOrdersTypeFilter?.addEventListener("change", () => {
+  databaseOrdersTypeFilterValue = databaseOrdersTypeFilter.value;
   selectedDatabaseOrderId = null;
   checkedDatabaseOrderIds.clear();
   invalidateDatabaseOrders();

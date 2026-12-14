@@ -307,11 +307,11 @@ test("manages fixed SVG designs from the Fixed Designs workspace", async ({ page
   ).resolves.toEqual([
     "Orders",
     "Acrylic Batch",
-    "3D Printed Batch",
     "Presets",
     "Fonts",
     "Size Guides",
     "Fixed Designs",
+    "3D Printed Batch",
     "Listings",
   ]);
   await expect(
