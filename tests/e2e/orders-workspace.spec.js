@@ -154,7 +154,7 @@ function installClipboardReadError(page, { name, message }) {
 }
 
 async function installProductionBatchRoutes(page, options = {}) {
-  const { orderItems = [], onGet = null, onPut = null, putStatus = 200 } = options;
+  const { orderItems = [], onGet = null, onPut = null, putStatus = 200, printedBatch = null } = options;
   let productionBatchSnapshot = {
     batch: { id: "batch-1", workspaceId: "workspace-1" },
     activeOrderItemId: orderItems[0]?.id || null,
@@ -169,6 +169,7 @@ async function installProductionBatchRoutes(page, options = {}) {
         operator: { id: "user-1", email: "mark@example.com" },
         workspace: { id: "workspace-1", name: "Thankful For You" },
         batch: { id: "batch-1", workspaceId: "workspace-1" },
+        ...(printedBatch ? { printedBatch } : {}),
       }),
     });
   });
@@ -2250,6 +2251,48 @@ test("adds checked orders to the active production batch", async ({ page }) => {
   await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   const productionWorkspace = page.getByRole("region", { name: "Order items workspace" });
   await expect(productionWorkspace.locator(".order-row.active")).toContainText("Personalization: Ada RN");
+});
+
+test("disables the batch add that does not match the checked orders' production method", async ({ page }) => {
+  const ordersPayload = buildOrdersPayload();
+  const tagOrder = (orderId, tag) => {
+    const order = ordersPayload.orders.find((entry) => entry.id === orderId);
+    order.isInActiveBatch = false;
+    order.items.forEach((item) => {
+      item.isInActiveBatch = false;
+      item.productionTags = [tag];
+    });
+  };
+  await installSupabaseSession(page);
+  await installProductionBatchRoutes(page, { printedBatch: { id: "batch-printed", workspaceId: "workspace-1" } });
+  await installOrdersWorkspaceRoutes(page, { ordersPayload });
+
+  tagOrder("order:1001", "3d Printed");
+  tagOrder("order:1002", "3d Printed");
+  await gotoAfterBatchLoads(page);
+  const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
+  await page.getByRole("button", { name: "Orders", exact: true }).click();
+  await ordersWorkspace.getByLabel("Select all visible").check();
+  await ordersWorkspace.getByLabel("Orders tools").click();
+  const addAcrylic = ordersWorkspace.getByRole("button", { name: "Add Checked to Acrylic Batch" });
+  const addPrinted = ordersWorkspace.getByRole("button", { name: "Add Checked to 3D Printed Batch" });
+  await expect(addAcrylic).toBeDisabled();
+  await expect(addPrinted).toBeEnabled();
+
+  // A mixed selection keeps both enabled.
+  tagOrder("order:1002", "Laser Cut Acrylic");
+  await page.reload();
+  await page.getByRole("button", { name: "Orders", exact: true }).click();
+  await ordersWorkspace.getByLabel("Select all visible").check();
+  await ordersWorkspace.getByLabel("Orders tools").click();
+  await expect(addAcrylic).toBeEnabled();
+  await expect(addPrinted).toBeEnabled();
+
+  // Only acrylic orders checked: the 3D printed add is disabled.
+  await ordersWorkspace.getByLabel("Select order 1001").uncheck();
+  await ordersWorkspace.getByLabel("Orders tools").click();
+  await expect(addAcrylic).toBeEnabled();
+  await expect(addPrinted).toBeDisabled();
 });
 
 test("adds a skipped order to production from the All status filter", async ({ page }) => {

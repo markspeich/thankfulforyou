@@ -7771,12 +7771,19 @@ function renderDatabaseOrdersWorkspace() {
   );
   const visibleCheckedOrderCount = [...checkedDatabaseOrderIds]
     .filter((orderId) => visibleOrderIds.has(orderId) && batchEligibleOrderIds.has(orderId)).length;
-  addCheckedOrdersToBatchButton.disabled = databaseOrdersLoading || visibleCheckedOrderCount === 0;
+  const checkedVisibleOrders = visibleOrders.filter((order) => checkedDatabaseOrderIds.has(order.id));
+  const allCheckedOnlyPrinted = checkedVisibleOrders.length > 0
+    && checkedVisibleOrders.every((order) => isDatabaseOrderOnlyProductionMethod(order, "printed"));
+  const allCheckedOnlyAcrylic = checkedVisibleOrders.length > 0
+    && checkedVisibleOrders.every((order) => isDatabaseOrderOnlyProductionMethod(order, "acrylic"));
+  addCheckedOrdersToBatchButton.disabled = databaseOrdersLoading || visibleCheckedOrderCount === 0 || allCheckedOnlyPrinted;
+  addCheckedOrdersToBatchButton.title = allCheckedOnlyPrinted ? "The checked orders only contain 3D printed items." : "";
   if (addCheckedOrdersToPrintedBatchButton) {
     addCheckedOrdersToPrintedBatchButton.disabled = databaseOrdersLoading || !getPrintedProductionBatchId()
-      || !visibleOrders.some((order) => checkedDatabaseOrderIds.has(order.id) && isDatabaseOrderPrintedBatchEligible(order));
+      || !visibleOrders.some((order) => checkedDatabaseOrderIds.has(order.id) && isDatabaseOrderPrintedBatchEligible(order))
+      || allCheckedOnlyAcrylic;
+    addCheckedOrdersToPrintedBatchButton.title = allCheckedOnlyAcrylic ? "The checked orders only contain acrylic items." : "";
   }
-  const checkedVisibleOrders = visibleOrders.filter((order) => checkedDatabaseOrderIds.has(order.id));
   if (skipCheckedOrdersButton) {
     skipCheckedOrdersButton.disabled = databaseOrdersLoading || !checkedVisibleOrders.some(canSkipDatabaseOrder);
   }
@@ -8747,6 +8754,12 @@ async function addCheckedDatabaseOrdersToBatch() {
     renderDatabaseOrdersWorkspace();
     render();
   }
+}
+
+/** True when every item in the order resolves to the given production method (no mixed or unknown items). */
+function isDatabaseOrderOnlyProductionMethod(order, method) {
+  const items = getDatabaseOrderItems(order);
+  return items.length > 0 && items.every((item) => getDatabaseOrderItemProduction(item).method === method);
 }
 
 function isDatabaseOrderPrintedBatchEligible(order) {
