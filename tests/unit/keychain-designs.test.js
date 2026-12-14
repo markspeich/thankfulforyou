@@ -6,7 +6,7 @@ import { nodeKeychainBuilder } from "./helpers/keychain-node-libs.js";
 import { KEYCHAIN_DESIGN_KEYS, KeychainFitError, MissingCharacterError } from "../../src/keychains/keychain-designs.js";
 
 // Designs added in the app only, checked against their sample models below.
-const APP_ONLY_DESIGNS = ["nurse_lvn"];
+const APP_ONLY_DESIGNS = ["nurse_lvn", "badge_reel_nurse_stethoscope"];
 
 const cases = Object.entries(reference).flatMap(([design, names]) =>
   Object.entries(names).map(([name, expected]) => [design, name, expected]));
@@ -50,6 +50,26 @@ describe("nurse (LVN) matches the sample LVN.step", () => {
     const result = await builder.build("nurse_lvn", "Christopher");
     expect(result.fontScale).toBeLessThan(0.5);
     expect(result.fontScale).toBeGreaterThan(0.4);
+  }, 120_000);
+});
+
+describe("nurse stethoscope badge reel matches the sample Nurse Badge Reel - RN.step", () => {
+  it("rebuilds the sample RN at full size with the sample's volume", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("badge_reel_nurse_stethoscope", "RN");
+    expect(result.fontScale).toBe(1);
+    // The sample (with RN) measured 6626.25 mm3 once turned face-up.
+    expect(Math.abs(result.volume - 6626.25) / 6626.25).toBeLessThan(0.0002);
+    // Sample size: 63.655 x 45.398 x 5 mm.
+    [63.655, 45.398, 5].forEach((v, i) => expect(Math.abs(result.bbox[i] - v)).toBeLessThan(0.02));
+  }, 120_000);
+
+  it("shrinks a longer name to fit inside the heart", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("badge_reel_nurse_stethoscope", "Sarah");
+    expect(result.fontScale).toBeLessThan(0.6);
+    expect(result.fontScale).toBeGreaterThan(0.45);
+    [63.655, 45.398, 5].forEach((v, i) => expect(Math.abs(result.bbox[i] - v)).toBeLessThan(0.02));
   }, 120_000);
 });
 

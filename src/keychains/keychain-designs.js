@@ -45,21 +45,82 @@ const NURSE_MA_PX_TO_MM = PX_TO_MM * 1.3055; // Mari's SVG was scaled to 130.55%
 // LVN: measured from the sample name (JARED) on the LVN model, which is
 // 14.468 mm Somekind; 47 px is the RN size, so this scale gives 14.468 mm.
 const NURSE_LVN_PX_TO_MM = PX_TO_MM * 1.16344;
+// Nurse stethoscope badge reel: its sample "RN" is Barn House at 26.851 mm
+// (ink 16.57 mm tall, 20.86 mm wide), centred at x 26.25 on baseline 18.185.
+const BADGE_REEL_STETHOSCOPE_PX_TO_MM = 26.851 / 100;
 
 /**
- * Every design. `font` and `template` are asset names the caller's loader
+ * Every design, in the order the design menu lists them (keychains, gift
+ * tags, badge reels). `font` and `template` are asset names the caller's loader
  * resolves (see KEYCHAIN_ASSETS).
  */
 export const KEYCHAIN_DESIGNS = {
   name: {
     key: "name",
-    label: "Name",
+    label: "Keychain - Name",
     filePrefix: "",
     font: "RetroGroovy.ttf",
   },
+  nurse_rn: {
+    key: "nurse_rn",
+    label: "Keychain - Nurse (RN)",
+    filePrefix: "nurse_rn",
+    font: "Somekind.ttf",
+    template: "nurse_rn_blank.step",
+    fontPx: 47,
+    pxToMm: NURSE_RN_PX_TO_MM,
+    rotation: 90, // reads bottom to top up the stem of the R
+    textHeight: 2.0,
+    centerX: 1.81,
+    baseline: (font, size) => 11.3 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
+  nurse_lvn: {
+    key: "nurse_lvn",
+    label: "Keychain - Nurse (LVN)",
+    filePrefix: "nurse_lvn",
+    font: "Somekind.ttf",
+    // LVN.step from Fusion, turned face-up and with its sample name (JARED)
+    // cut off, so the plate top is z = 0 like the other templates.
+    template: "nurse_lvn_blank.step",
+    fontPx: 47,
+    pxToMm: NURSE_LVN_PX_TO_MM,
+    rotation: 90, // reads bottom to top up the stem of the L
+    textHeight: 2.0,
+    centerX: 21.14, // JARED's centre along the stem (y 2.354..39.927)
+    baseline: (font, size) => -7.498 - font.inkHeight("Ac", size) / 2, // JARED spans x 2.875..12.236
+    region: openingsRegion(1.0, 2.0),
+  },
+  nurse_ma: {
+    key: "nurse_ma",
+    label: "Keychain - Nurse (MA)",
+    filePrefix: "nurse_ma",
+    font: "Somekind.ttf",
+    template: "nurse_ma_blank.step",
+    fontPx: 36,
+    pxToMm: NURSE_MA_PX_TO_MM,
+    rotation: 85,
+    textHeight: 2.0,
+    centerX: 20.85,
+    baseline: (font, size) => -7.155 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
+  pt: {
+    key: "pt",
+    label: "Keychain - PT",
+    filePrefix: "pt",
+    font: "Somekind.ttf",
+    template: "pt_blank.step",
+    fontPx: 39,
+    rotation: 90,
+    textHeight: 2.0,
+    centerX: 2.13,
+    baseline: (font, size) => 9.73 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
   tree: {
     key: "tree",
-    label: "Christmas tree",
+    label: "Gift Tag - Christmas tree",
     filePrefix: "christmas_tree",
     font: "BarnHouseRegular.ttf",
     template: "christmas_tree_blank.step",
@@ -76,7 +137,7 @@ export const KEYCHAIN_DESIGNS = {
   },
   ghost_bow: {
     key: "ghost_bow",
-    label: "Ghost with bow",
+    label: "Gift Tag - Ghost with bow",
     filePrefix: "ghost_bow",
     font: "BarnHouseRegular.ttf",
     template: "ghost_bow_blank.step",
@@ -88,7 +149,7 @@ export const KEYCHAIN_DESIGNS = {
   },
   ghost_no_bow: {
     key: "ghost_no_bow",
-    label: "Ghost without bow",
+    label: "Gift Tag - Ghost without bow",
     filePrefix: "ghost_no_bow",
     font: "BarnHouseRegular.ttf",
     template: "ghost_no_bow_blank.step",
@@ -100,7 +161,7 @@ export const KEYCHAIN_DESIGNS = {
   },
   bat: {
     key: "bat",
-    label: "Bat",
+    label: "Gift Tag - Bat",
     filePrefix: "bat",
     font: "BarnHouseRegular.ttf",
     template: "bat_blank.step",
@@ -110,62 +171,21 @@ export const KEYCHAIN_DESIGNS = {
     baseline: (font, size) => 33.43 - font.inkHeight("Ac", size) / 2,
     region: openingsRegion(1.5, 2.0),
   },
-  nurse_rn: {
-    key: "nurse_rn",
-    label: "Nurse (RN)",
-    filePrefix: "nurse_rn",
-    font: "Somekind.ttf",
-    template: "nurse_rn_blank.step",
-    fontPx: 47,
-    pxToMm: NURSE_RN_PX_TO_MM,
-    rotation: 90, // reads bottom to top up the stem of the R
+  badge_reel_nurse_stethoscope: {
+    key: "badge_reel_nurse_stethoscope",
+    label: "Badge Reel - Nurse Stethoscope",
+    filePrefix: "badge_reel_nurse_stethoscope",
+    font: "BarnHouseRegular.ttf",
+    // Nurse Badge Reel - RN.step from Fusion, turned face-up (it was modelled
+    // standing on its edge) with its sample "RN" cut off.
+    template: "badge_reel_nurse_stethoscope_blank.step",
+    fontPx: 100,
+    pxToMm: BADGE_REEL_STETHOSCOPE_PX_TO_MM,
     textHeight: 2.0,
-    centerX: 1.81,
-    baseline: (font, size) => 11.3 - font.inkHeight("Ac", size) / 2,
-    region: openingsRegion(1.0, 2.0),
-  },
-  nurse_lvn: {
-    key: "nurse_lvn",
-    label: "Nurse (LVN)",
-    filePrefix: "nurse_lvn",
-    font: "Somekind.ttf",
-    // LVN.step from Fusion, turned face-up and with its sample name (JARED)
-    // cut off, so the plate top is z = 0 like the other templates.
-    template: "nurse_lvn_blank.step",
-    fontPx: 47,
-    pxToMm: NURSE_LVN_PX_TO_MM,
-    rotation: 90, // reads bottom to top up the stem of the L
-    textHeight: 2.0,
-    centerX: 21.14, // JARED's centre along the stem (y 2.354..39.927)
-    baseline: (font, size) => -7.498 - font.inkHeight("Ac", size) / 2, // JARED spans x 2.875..12.236
-    region: openingsRegion(1.0, 2.0),
-  },
-  nurse_ma: {
-    key: "nurse_ma",
-    label: "Nurse (MA)",
-    filePrefix: "nurse_ma",
-    font: "Somekind.ttf",
-    template: "nurse_ma_blank.step",
-    fontPx: 36,
-    pxToMm: NURSE_MA_PX_TO_MM,
-    rotation: 85,
-    textHeight: 2.0,
-    centerX: 20.85,
-    baseline: (font, size) => -7.155 - font.inkHeight("Ac", size) / 2,
-    region: openingsRegion(1.0, 2.0),
-  },
-  pt: {
-    key: "pt",
-    label: "PT",
-    filePrefix: "pt",
-    font: "Somekind.ttf",
-    template: "pt_blank.step",
-    fontPx: 39,
-    rotation: 90,
-    textHeight: 2.0,
-    centerX: 2.13,
-    baseline: (font, size) => 9.73 - font.inkHeight("Ac", size) / 2,
-    region: openingsRegion(1.0, 2.0),
+    centerX: 26.25,
+    // A shrunk name stays centred on the sample's height.
+    baseline: (font, size) => 27.039 - font.inkHeight("Ac", size) / 2,
+    region: heartRegion(1.0, 1.0, [26.25, 26.4]),
   },
 };
 
@@ -185,6 +205,25 @@ function openingsRegion(edgeMargin, holeMargin) {
       region = region.difference(g.polygon(inner).buffer(0).buffer(holeMargin, 32));
     }
     return region;
+  };
+}
+
+/**
+ * The badge reel's heart: the plate inside the stethoscope tubing. The tubing
+ * leaves a gap at the top right (between the ear piece and the chest piece),
+ * which is closed off so the name stays inside the heart.
+ */
+function heartRegion(edgeMargin, tubeMargin, inside) {
+  return (top, g) => {
+    let region = g.polygon(top.outer).buffer(0).buffer(-edgeMargin);
+    for (const inner of top.inners) {
+      region = region.difference(g.polygon(inner).buffer(0).buffer(tubeMargin, 32));
+    }
+    region = region.difference(g.box(38.0, 27.0, 50.0, 44.0));
+    const point = g.point(...inside);
+    const heart = region.polygons().find((p) => p.contains(point));
+    if (!heart) throw new Error("The badge reel template has no heart to put the name in.");
+    return heart;
   };
 }
 
@@ -351,7 +390,7 @@ export function createKeychainBuilder(libs, loadAsset) {
         if (region.contains(shapes.ink)) break;
         size *= SHRINK_STEP;
         if (size < full * 0.2) {
-          throw new KeychainFitError(`"${name}" does not fit on the ${design.label.toLowerCase()} keychain even at 20% size.`);
+          throw new KeychainFitError(`"${name}" does not fit on the ${design.label} design even at 20% size.`);
         }
       }
       const letters = contourFaces(contours, shapes).map((f) => extrude(f, design.textHeight));
