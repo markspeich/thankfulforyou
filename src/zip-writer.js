@@ -32,7 +32,7 @@ function dosDateTime(date) {
  * Builds a zip Blob from [{ name, data: ArrayBuffer | Uint8Array }].
  * Names are stored as UTF-8.
  */
-export async function createZip(files, { date = new Date() } = {}) {
+export async function createZip(files, { date = new Date(), mimeType = "application/zip" } = {}) {
   const encoder = new TextEncoder();
   const { time, day } = dosDateTime(date);
   const parts = [];
@@ -84,5 +84,5 @@ export async function createZip(files, { date = new Date() } = {}) {
   end.setUint32(12, centralSize, true);
   end.setUint32(16, offset, true);
 
-  return new Blob([...parts, ...central, end], { type: "application/zip" });
+  return new Blob([...parts, ...central, end], { type: mimeType });
 }

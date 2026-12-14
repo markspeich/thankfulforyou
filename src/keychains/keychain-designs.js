@@ -621,6 +621,7 @@ export function createKeychainBuilder(libs, loadAsset) {
         bbox: [bb.width, bb.height, bb.depth],
         step: () => result.body.blobSTEP(),
         mesh: () => meshForViewer(result.body),
+        printMesh: () => meshForPrint(result.body),
       };
     },
   };
@@ -628,6 +629,9 @@ export function createKeychainBuilder(libs, loadAsset) {
 
 /** Mesh tolerances (mm, degrees) for on-screen viewing, not printing. */
 export const VIEWER_MESH_OPTIONS = { tolerance: 0.05, angularTolerance: 10 };
+
+/** Fine mesh tolerances (mm, degrees) for 3MF export to Bambu Studio. */
+export const PRINT_MESH_OPTIONS = { tolerance: 0.02, angularTolerance: 5 };
 
 /**
  * Triangles and edge lines of a solid as typed arrays, so a worker can
@@ -643,6 +647,18 @@ export function meshForViewer(body, options = VIEWER_MESH_OPTIONS) {
     normals: Float32Array.from(faces.normals),
     triangles: Uint32Array.from(faces.triangles),
     lines: Float32Array.from(edges.lines),
+  };
+}
+
+/**
+ * High-resolution triangle mesh for 3MF slicing (vertices and triangle indices
+ * only, transferable across the Web Worker boundary).
+ */
+export function meshForPrint(body, options = PRINT_MESH_OPTIONS) {
+  const faces = body.mesh(options);
+  return {
+    vertices: Float32Array.from(faces.vertices),
+    triangles: Uint32Array.from(faces.triangles),
   };
 }
 

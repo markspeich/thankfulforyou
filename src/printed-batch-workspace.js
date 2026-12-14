@@ -14,7 +14,20 @@ import {
 import { runAuthenticatedRequest } from "./authenticated-request.js";
 import { KEYCHAIN_DESIGNS, KEYCHAIN_DESIGN_KEYS } from "./keychains/keychain-designs.js";
 import { keychainJobFor } from "./keychains/keychain-orders.js";
+import { amsSlotsForColors, buildBambu3mf } from "./keychains/bambu-3mf.js";
 import { createZip } from "./zip-writer.js";
+
+let bambuSettingsPromise = null;
+function loadBambuProjectSettings() {
+  bambuSettingsPromise ??= fetch("/public/keychains/bambu-project-settings.json").then((response) => {
+    if (!response.ok) throw new Error(`Could not load Bambu Studio project settings (HTTP ${response.status}).`);
+    return response.json();
+  });
+  bambuSettingsPromise.catch(() => {
+    bambuSettingsPromise = null;
+  });
+  return bambuSettingsPromise;
+}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -62,6 +75,8 @@ const zipStamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, ""
  *   dialogs: { start, progress, complete, close, error, confirm } (the app's shared dialogs)
  *   buildKeychainStep(design, name): Promise<{ step: ArrayBuffer }>
  *   buildKeychainMesh(design, name): Promise<{ mesh, bbox }> (3D preview)
+ *   buildKeychainPrintMesh(design, name): Promise<{ mesh, bbox }> (3MF export)
+ *   loadBambuProjectSettings(): optional Promise<object> (defaults to /public/keychains/bambu-project-settings.json)
  *   onBatchChanged(): lets the Orders page refresh its batch column
  */
 export function createPrintedBatchWorkspace(deps) {
@@ -144,6 +159,88 @@ export function createPrintedBatchWorkspace(deps) {
       }
     }
     return { files, failures };
+  }
+
+  /** Builds high-res meshes for 3MF export. Deduplicates identical (design, name) builds. */
+  async function buildPrintMeshes(targetItems, label) {
+    const jobs = targetItems.map(jobFor);
+    const ready = jobs.filter((job) => !job.issue);
+    const builtItems = [];
+    const failures = jobs.filter((job) => job.issue).map((job) => ({ job, message: job.issue }));
+    const meshCache = new Map();
+    let done = 0;
+    for (const job of ready) {
+      done += 1;
+      dialogs.progress(`Building ${label}: ${job.name} (${KEYCHAIN_DESIGNS[job.designKey].label}), ${done} of ${ready.length}...`);
+      try {
+        const key = `${job.designKey}\n${job.name}`;
+        let mesh = meshCache.get(key);
+        if (!mesh) {
+          ({ mesh } = await deps.buildKeychainPrintMesh(job.designKey, job.name));
+          meshCache.set(key, mesh);
+        }
+        state.buildIssues.delete(job.itemId);
+        builtItems.push({
+          orderNumber: job.orderNumber,
+          designKey: job.designKey,
+          name: job.name,
+          backingColor: job.backingColor,
+          nameColor: job.nameColor,
+          copies: job.copies,
+          mesh,
+        });
+      } catch (error) {
+        const message = error?.message || "The 3D model could not be built.";
+        state.buildIssues.set(job.itemId, { message, isNameProblem: Boolean(error?.isNameProblem) });
+        failures.push({ job, message });
+      }
+    }
+    return { builtItems, failures };
+  }
+
+  async function download3mf(targetItems, { title, label, fileName }) {
+    if (state.busy || !targetItems.length) return;
+    state.busy = true;
+    render();
+    dialogs.start({
+      title,
+      description: `Building Bambu Studio 3MF for ${targetItems.length} item${targetItems.length === 1 ? "" : "s"} in this browser. The first build also loads the 3D engine (about 7 MB).`,
+      progressLabel: "Loading the 3D engine...",
+    });
+    try {
+      const settingsLoader = deps.loadBambuProjectSettings || loadBambuProjectSettings;
+      const settingsPromise = Promise.resolve().then(settingsLoader);
+      settingsPromise.catch(() => {});
+      const { builtItems, failures } = await buildPrintMeshes(targetItems, label);
+      let result = null;
+      if (builtItems.length) {
+        dialogs.progress("Arranging X1C plates and writing 3MF...");
+        const projectSettings = await settingsPromise;
+        result = await buildBambu3mf(builtItems, { projectSettings });
+        downloadBlob(result.blob, fileName);
+      } else {
+        await settingsPromise.catch(() => {});
+      }
+      if (failures.length) {
+        const list = failures.map(({ job, message }) => `${job.orderNumber || "Order"} – ${job.name || "no name"}: ${message}`).join(" ");
+        dialogs.error(new Error(`${result ? `Downloaded ${fileName} for the items that built. ` : ""}Error: ${failures.length} item${failures.length === 1 ? "" : "s"} could not be built. ${list} Fix the name or design on the item, then download again.`), "Some keychains could not be built.");
+      } else {
+        const plateSummary = result.plates.map((plate) => `${plate.name} (${plate.pieces})`).join(" · ");
+        dialogs.complete({
+          title: "Bambu Studio 3MF Ready",
+          description: `Downloaded ${fileName}. Plates: ${plateSummary}. Open in Bambu Studio, slice, and print.`,
+          metrics: [
+            { label: "Plates", value: result.plates.length },
+            { label: "Pieces", value: result.totalPieces },
+          ],
+        });
+      }
+    } catch (error) {
+      dialogs.error(error, "Unable to build the Bambu Studio 3MF file. Reload the page and try again.");
+    } finally {
+      state.busy = false;
+      render();
+    }
   }
 
   async function download(targetItems, { title, label, zipName }) {
@@ -375,6 +472,8 @@ export function createPrintedBatchWorkspace(deps) {
     const designLabel = job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "Design not chosen";
     const listingTitle = item.source?.listingTitle || "Order item";
     const imageUrl = listingImageUrl(item);
+    const ams = amsSlotsForColors(job.backingColor, job.nameColor);
+    const nameHint = job.nameColorSpecified ? `AMS Slot ${ams.textSlot}` : `default · AMS Slot ${ams.textSlot}`;
     return `
       <article class="printed-item${issue ? " has-issue" : ""}" data-item-id="${escapeHtml(item.id)}">
         <header class="printed-item-header">
@@ -406,8 +505,8 @@ export function createPrintedBatchWorkspace(deps) {
             </div>
           </div>
           <dl class="printed-colors">
-            <div><dt>Name color</dt><dd>${escapeHtml(job.nameColor)}${job.nameColorSpecified ? "" : " <span class=\"printed-field-hint\">(default)</span>"}</dd></div>
-            <div><dt>Backing color</dt><dd>${escapeHtml(job.backingColor || "—")}</dd></div>
+            <div><dt>Name color</dt><dd>${escapeHtml(job.nameColor)} <span class="printed-field-hint">(${escapeHtml(nameHint)})</span></dd></div>
+            <div><dt>Backing color</dt><dd>${escapeHtml(job.backingColor || "—")} <span class="printed-field-hint">(AMS Slot ${ams.backingSlot})</span></dd></div>
           </dl>
         </div>
         <div class="printed-files" role="group" aria-labelledby="${idBase}-files">
@@ -433,7 +532,7 @@ export function createPrintedBatchWorkspace(deps) {
     const attention = all.filter(itemIssue).length;
     return `<div class="order-stats printed-stats" aria-label="3D batch summary">
       <div><span>Orders</span><strong>${state.loading ? "…" : list.length}</strong></div>
-      <div><span>STEP files ready</span><strong>${state.loading ? "…" : files}</strong></div>
+      <div><span>Pieces ready</span><strong>${state.loading ? "…" : files}</strong></div>
       <div class="${attention ? "has-attention" : ""}"><span>Need attention</span><strong>${state.loading ? "…" : attention}</strong></div>
     </div>`;
   }
@@ -484,6 +583,7 @@ export function createPrintedBatchWorkspace(deps) {
                 <div class="batch-tools-actions" role="menu" aria-label="3D batch actions">
                   <div class="batch-tools-group">
                     <p class="batch-tools-heading">Batch</p>
+                    <button type="button" class="batch-tool-button" role="menuitem" data-action="download-batch-step" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Download Batch STEP Files</span></button>
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="tag-shipstation" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Tag Batch in ShipStation</span></button>
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Complete Batch</span></button>
                   </div>
@@ -492,7 +592,7 @@ export function createPrintedBatchWorkspace(deps) {
             </details>
           </div>
           ${renderStats(list)}
-          <button type="button" class="batch-primary-action printed-download-batch" data-action="download-batch" ${disabled || !list.length ? "disabled" : ""}>Download Batch STEP Files</button>
+          <button type="button" class="batch-primary-action printed-download-batch" data-action="download-batch-3mf" ${disabled || !list.length ? "disabled" : ""}>Download Batch 3MF</button>
           ${state.loadError ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(state.loadError)} <button type="button" class="printed-button" data-action="retry">Retry</button></p>` : ""}
           <label class="printed-search">
             <span class="visually-hidden">Search 3D batch orders</span>
@@ -511,9 +611,22 @@ export function createPrintedBatchWorkspace(deps) {
                 <p>${escapeHtml(selected.buyerName)}</p>
               </div>
               <div class="printed-editor-actions">
-                <button type="button" class="batch-primary-action" data-action="download-order" ${disabled ? "disabled" : ""}>Download Order STEP Files</button>
-                <button type="button" class="printed-button" data-action="complete-order" ${disabled ? "disabled" : ""}>Mark Complete</button>
-                <button type="button" class="printed-button is-quiet" data-action="remove-order" ${disabled ? "disabled" : ""}>Remove from Batch</button>
+                <button type="button" class="batch-primary-action" data-action="download-order-3mf" ${disabled ? "disabled" : ""}>Download Order 3MF</button>
+                <details class="batch-tools-menu printed-tools-menu">
+                  <summary class="batch-tools-toggle" aria-label="Order tools"></summary>
+                  <div class="batch-tools-popover">
+                    <div class="batch-tools-actions" role="menu" aria-label="Order actions">
+                      <div class="batch-tools-group">
+                        <p class="batch-tools-heading">Order</p>
+                        ${selected.items.length > 1 ? `<button type="button" class="batch-tool-button" role="menuitem" data-action="download-order-step" ${disabled ? "disabled" : ""}><span class="batch-tool-label">Download Order STEP Files</span></button>` : ""}
+                        <button type="button" class="batch-tool-button" role="menuitem" data-action="complete-order" ${disabled ? "disabled" : ""}><span class="batch-tool-label">Mark Complete</span></button>
+                      </div>
+                      <div class="batch-tools-group batch-tools-group-danger">
+                        <button type="button" class="batch-tool-button" role="menuitem" data-action="remove-order" ${disabled ? "disabled" : ""}><span class="batch-tool-label">Remove from Batch</span></button>
+                      </div>
+                    </div>
+                  </div>
+                </details>
               </div>
             </header>
             <div class="printed-items">${selected.items.map(renderItem).join("")}</div>
@@ -535,13 +648,17 @@ export function createPrintedBatchWorkspace(deps) {
       render();
     } else if (action === "retry") {
       void load();
-    } else if (action === "download-batch") {
+    } else if (action === "download-batch-3mf") {
+      void download3mf(items(), { title: "Building Batch 3MF", label: "batch", fileName: `3d-printed-batch-${zipStamp()}.3mf` });
+    } else if (action === "download-batch-step") {
       void download(items(), { title: "Building Batch STEP Files", label: "batch", zipName: `3d-printed-batch-${zipStamp()}.zip` });
     } else if (action === "tag-shipstation") {
       void tagInShipStation();
     } else if (action === "complete-batch") {
       void completeBatch();
-    } else if (selected && action === "download-order") {
+    } else if (selected && action === "download-order-3mf") {
+      void download3mf(selected.items, { title: "Building Order 3MF", label: "order", fileName: `order-${selected.orderNumber || "items"}.3mf` });
+    } else if (selected && action === "download-order-step") {
       void download(selected.items, { title: "Building Order STEP Files", label: "order", zipName: `order-${selected.orderNumber || "items"}-step-files.zip` });
     } else if (selected && action === "complete-order") {
       void mutateOrder(selected, "complete");
@@ -584,6 +701,21 @@ export function createPrintedBatchWorkspace(deps) {
     const card = event.target.closest("[data-item-id]");
     const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
     if (item) void saveName(item, event.target.value);
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    for (const menu of root.querySelectorAll(".printed-tools-menu[open]")) {
+      if (event.target instanceof Node && menu.contains(event.target)) continue;
+      menu.removeAttribute("open");
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const openMenus = [...root.querySelectorAll(".printed-tools-menu[open]")];
+    if (!openMenus.length) return;
+    openMenus.forEach((menu) => menu.removeAttribute("open"));
+    openMenus[openMenus.length - 1].querySelector("summary")?.focus();
   });
 
   return {

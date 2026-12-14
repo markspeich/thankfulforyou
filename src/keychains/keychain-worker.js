@@ -1,7 +1,8 @@
 // Web Worker that builds 3D keychain STEP files off the page's main thread.
-// Message in:  { id, design, name, output: "step" | "mesh" }
+// Message in:  { id, design, name, output: "step" | "mesh" | "print-mesh" }
 // Message out: { id, ok: true, step: ArrayBuffer, fontScale, squeeze }
 //          or  { id, ok: true, mesh: { vertices, normals, triangles, lines }, bbox }
+//          or  { id, ok: true, mesh: { vertices, triangles }, bbox }
 //          or  { id, ok: false, error: { name, message, character } }
 import * as replicad from "/node_modules/replicad/dist/replicad.js";
 import opencascade from "/node_modules/replicad-opencascadejs/dist/replicad_single.js";
@@ -63,6 +64,12 @@ self.addEventListener("message", async ({ data }) => {
       const mesh = result.mesh();
       self.postMessage({ id, ok: true, mesh, bbox: result.bbox },
         [mesh.vertices.buffer, mesh.normals.buffer, mesh.triangles.buffer, mesh.lines.buffer]);
+      return;
+    }
+    if (output === "print-mesh") {
+      const mesh = result.printMesh();
+      self.postMessage({ id, ok: true, mesh, bbox: result.bbox },
+        [mesh.vertices.buffer, mesh.triangles.buffer]);
       return;
     }
     const step = await result.step().arrayBuffer();

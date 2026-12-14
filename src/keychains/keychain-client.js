@@ -54,3 +54,11 @@ export function buildKeychainStep(design, name) {
 export function buildKeychainMesh(design, name) {
   return request(design, name, "mesh");
 }
+
+/**
+ * Builds one high-resolution keychain mesh for Bambu Studio 3MF export.
+ * Resolves { mesh: { vertices, triangles }, bbox: [w, h, d] }.
+ */
+export function buildKeychainPrintMesh(design, name) {
+  return request(design, name, "print-mesh");
+}
