@@ -129,7 +129,11 @@ function createView({ THREE, OrbitControls }, stage, mesh) {
 
   function reset() {
     // Face-on to the keychain's top (+Z), tilted a little so the depth shows.
-    const distance = sphere.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
+    // Fit to the narrower of the vertical and horizontal fields of view, so
+    // wide names are not clipped in a tall (portrait) window.
+    const halfV = THREE.MathUtils.degToRad(camera.fov / 2);
+    const halfH = Math.atan(Math.tan(halfV) * camera.aspect);
+    const distance = sphere.radius / Math.sin(Math.min(halfV, halfH)) * 1.05;
     const direction = new THREE.Vector3(0, -VIEW_TILT, 1).normalize();
     camera.up.set(0, 1, 0);
     camera.position.copy(sphere.center).addScaledVector(direction, distance);

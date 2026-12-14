@@ -330,7 +330,21 @@ export function createPrintedBatchWorkspace(deps) {
       await openKeychainViewer({
         title: `${KEYCHAIN_DESIGNS[job.designKey].label}: ${name}`,
         subtitle: unsaved ? "Showing the name typed on the card. It is not saved yet, so downloads still use the saved name." : "",
-        load: () => deps.buildKeychainMesh(job.designKey, name),
+        load: async () => {
+          try {
+            const built = await deps.buildKeychainMesh(job.designKey, name);
+            if (!unsaved && state.buildIssues.delete(item.id)) render();
+            return built;
+          } catch (error) {
+            // A saved name that cannot be built marks the card, as a failed
+            // download does, so the error stays after the popup closes.
+            if (!unsaved) {
+              state.buildIssues.set(item.id, { message: error?.message || "The 3D model could not be built.", isNameProblem: Boolean(error?.isNameProblem) });
+              render();
+            }
+            throw error;
+          }
+        },
       });
     } catch (error) {
       dialogs.error(error, "Unable to open the 3D preview. Reload the page and try again.");
