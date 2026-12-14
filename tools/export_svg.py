@@ -1660,6 +1660,9 @@ def build_important_notes(order, instance_id, x, center_y):
     text_color_name = order.get("text_color_name", "White")
     if text_color_name.lower() != "white":
         notes.append(f"Text Color: {text_color_name}")
+        if text_color_name.lower().startswith("pattern"):
+            # Patterned text is printed vinyl, so flag it for adhesive backing.
+            notes.append("ADHESIVE")
     if not order.get("weld_exported_design", True):
         notes.append("NOT WELDED")
     if order.get("backing_piece_count", 1) > 1:

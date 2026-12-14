@@ -1436,6 +1436,25 @@ else:
     }
   });
 
+  test("adds ADHESIVE under a patterned text color only", () => {
+    const layout = {
+      text: "Ada", widthMm: 40, heightMm: 20, colorName: "Black",
+      analysis: {
+        exportFacePath: "M0 0 L10 0 L10 10 Z",
+        backingPath: "M0 0 L12 0 L12 12 Z",
+        connectedComponentCount: 1,
+      },
+    };
+    const notesFor = (textColorName) => {
+      const match = exportSvg({ ...layout, textColorName }).match(/<g id="order-1-copy-1-important-notes">([\s\S]*?)<\/g>/);
+      return match ? Array.from(match[1].matchAll(/>([^<]*)<\/text>/g), (line) => line[1]) : [];
+    };
+    expect(notesFor("Pattern: Leopard")).toEqual(["Text Color: Pattern: Leopard", "ADHESIVE"]);
+    expect(notesFor("pattern - plaid")).toEqual(["Text Color: pattern - plaid", "ADHESIVE"]);
+    expect(notesFor("Gold")).toEqual(["Text Color: Gold"]);
+    expect(notesFor("Leopard Pattern")).toEqual(["Text Color: Leopard Pattern"]);
+  });
+
   test("appends escaped multiline custom notes after generated notes for each exported instance", () => {
     const layout = {
       text: "Ada", widthMm: 40, heightMm: 20, quantity: 2,
