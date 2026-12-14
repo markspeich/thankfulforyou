@@ -276,6 +276,53 @@ export function createPrintedBatchWorkspace(deps) {
     }
   }
 
+  /** One Bambu Studio 3MF file containing a single copy of one design. */
+  async function downloadFile3mf(item, fileName) {
+    if (state.busy) return;
+    const job = jobFor(item);
+    if (job.issue) {
+      dialogs.error(new Error(`Error: ${job.issue}`), "This keychain is not ready to build.");
+      return;
+    }
+    state.busy = true;
+    render();
+    dialogs.start({
+      title: "Building 3MF File",
+      description: `Building ${fileName} in this browser. The first build also loads the 3D engine (about 7 MB).`,
+      progressLabel: `Building ${job.name} (${KEYCHAIN_DESIGNS[job.designKey].label})...`,
+    });
+    try {
+      const settingsLoader = deps.loadBambuProjectSettings || loadBambuProjectSettings;
+      const settingsPromise = Promise.resolve().then(settingsLoader);
+      settingsPromise.catch(() => {});
+      const { mesh } = await deps.buildKeychainPrintMesh(job.designKey, job.name);
+      dialogs.progress("Writing Bambu Studio 3MF...");
+      const projectSettings = await settingsPromise;
+      const result = await buildBambu3mf([{
+        orderNumber: job.orderNumber,
+        designKey: job.designKey,
+        name: job.name,
+        backingColor: job.backingColor,
+        nameColor: job.nameColor,
+        copies: 1,
+        mesh,
+      }], { projectSettings });
+      state.buildIssues.delete(item.id);
+      downloadBlob(result.blob, fileName);
+      dialogs.complete({
+        title: "Bambu Studio 3MF Ready",
+        description: `Downloaded ${fileName} (plate "${result.plates[0].name}"). Open it in Bambu Studio, slice, and print.`,
+      });
+    } catch (error) {
+      const message = error?.message || "The 3D model could not be built.";
+      state.buildIssues.set(item.id, { message, isNameProblem: Boolean(error?.isNameProblem) });
+      dialogs.error(new Error(`Error: ${message} Fix the name or design on the item, then download again.`), "The keychain could not be built.");
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
   /** One STEP file for one item (every copy of an item is the same model). */
   async function downloadFile(item, fileName) {
     if (state.busy) return;
@@ -510,11 +557,13 @@ export function createPrintedBatchWorkspace(deps) {
           </dl>
         </div>
         <div class="printed-files" role="group" aria-labelledby="${idBase}-files">
-          <span id="${idBase}-files" class="printed-files-label">STEP file${job.fileNames.length === 1 ? "" : "s"}</span>
+          <span id="${idBase}-files" class="printed-files-label">Design file${job.fileNames.length === 1 ? "" : "s"}</span>
           ${job.fileNames.map((name) => {
+            const threeMfName = name.replace(/\.step$/i, ".3mf");
             return `<div class="printed-file-row">
               <span class="printed-file-name">${escapeHtml(name)}</span>
-              <button type="button" class="printed-button" data-action="download-file" data-file-name="${escapeHtml(name)}" ${state.busy || job.issue ? "disabled" : ""} title="Download this STEP file">Download</button>
+              <button type="button" class="printed-button" data-action="download-file-3mf" data-file-name="${escapeHtml(threeMfName)}" ${state.busy || job.issue ? "disabled" : ""} title="Download a Bambu Studio 3MF with just this design">Download 3MF</button>
+              <button type="button" class="printed-button" data-action="download-file" data-file-name="${escapeHtml(name)}" ${state.busy || job.issue ? "disabled" : ""} title="Download this STEP file">Download STEP</button>
             </div>`;
           }).join("")}
         </div>
@@ -664,6 +713,10 @@ export function createPrintedBatchWorkspace(deps) {
       void mutateOrder(selected, "complete");
     } else if (selected && action === "remove-order") {
       void mutateOrder(selected, "remove");
+    } else if (action === "download-file-3mf") {
+      const card = target.closest("[data-item-id]");
+      const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
+      if (item) void downloadFile3mf(item, target.dataset.fileName);
     } else if (action === "download-file") {
       const card = target.closest("[data-item-id]");
       const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
