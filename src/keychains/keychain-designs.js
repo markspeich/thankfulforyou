@@ -561,7 +561,9 @@ export function createKeychainBuilder(libs, loadAsset) {
 
   return {
     /**
-     * Builds one keychain. Returns { solid, fontScale, step: Blob, volume, bbox }.
+     * Builds one keychain. Returns { body, fontScale, volume, bbox, step(), mesh() }.
+     * step() makes the STEP Blob; mesh() makes triangles and edge lines for
+     * the 3D viewer (see meshForViewer).
      * Throws MissingCharacterError or KeychainFitError for problems the
      * operator can fix by editing the name.
      */
@@ -579,8 +581,29 @@ export function createKeychainBuilder(libs, loadAsset) {
         volume: replicad.measureVolume(result.body),
         bbox: [bb.width, bb.height, bb.depth],
         step: () => result.body.blobSTEP(),
+        mesh: () => meshForViewer(result.body),
       };
     },
+  };
+}
+
+/** Mesh tolerances (mm, degrees) for on-screen viewing, not printing. */
+export const VIEWER_MESH_OPTIONS = { tolerance: 0.05, angularTolerance: 10 };
+
+/**
+ * Triangles and edge lines of a solid as typed arrays, so a worker can
+ * transfer them to the page without copying.
+ * Returns { vertices: Float32Array, normals: Float32Array,
+ *           triangles: Uint32Array, lines: Float32Array }.
+ */
+export function meshForViewer(body, options = VIEWER_MESH_OPTIONS) {
+  const faces = body.mesh(options);
+  const edges = body.meshEdges(options);
+  return {
+    vertices: Float32Array.from(faces.vertices),
+    normals: Float32Array.from(faces.normals),
+    triangles: Uint32Array.from(faces.triangles),
+    lines: Float32Array.from(edges.lines),
   };
 }
 

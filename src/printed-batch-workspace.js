@@ -51,6 +51,7 @@ const zipStamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, ""
  *   onSelect(orderId): route update
  *   dialogs: { start, progress, complete, error, confirm } (the app's shared dialogs)
  *   buildKeychainStep(design, name): Promise<{ step: ArrayBuffer }>
+ *   buildKeychainMesh(design, name): Promise<{ mesh, bbox }> (3D preview)
  *   onBatchChanged(): lets the Orders page refresh its batch column
  */
 export function createPrintedBatchWorkspace(deps) {
@@ -310,6 +311,32 @@ export function createPrintedBatchWorkspace(deps) {
     }
   }
 
+  /** Opens the 3D preview for an item, using the name typed on its card. */
+  async function view3d(item, typedName) {
+    const job = jobFor(item);
+    const name = String(typedName ?? job.name).trim();
+    if (!job.designKey) {
+      dialogs.error(new Error("Error: Choose a 3D design for this listing first."), "This keychain is not ready to preview.");
+      return;
+    }
+    if (!name) {
+      dialogs.error(new Error("Error: The name is blank. Type the name to print first."), "This keychain is not ready to preview.");
+      return;
+    }
+    const unsaved = name !== String(job.name ?? "").trim();
+    try {
+      // Loaded on first use so the viewer adds nothing to page load.
+      const { openKeychainViewer } = await import("./keychains/keychain-viewer.js");
+      await openKeychainViewer({
+        title: `${KEYCHAIN_DESIGNS[job.designKey].label}: ${name}`,
+        subtitle: unsaved ? "Showing the name typed on the card. It is not saved yet, so downloads still use the saved name." : "",
+        load: () => deps.buildKeychainMesh(job.designKey, name),
+      });
+    } catch (error) {
+      dialogs.error(error, "Unable to open the 3D preview. Reload the page and try again.");
+    }
+  }
+
   // ------------------------------------------------------------- render
   function designOptions(selected) {
     return [`<option value="">Choose a design...</option>`, ...KEYCHAIN_DESIGN_KEYS.map((key) =>
@@ -342,6 +369,7 @@ export function createPrintedBatchWorkspace(deps) {
             <div class="printed-name-row">
               <input id="${idBase}-name" data-action="name" type="text" maxlength="40" value="${escapeHtml(job.name)}" ${state.busy ? "disabled" : ""}>
               <button type="button" class="printed-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
+              <button type="button" class="printed-button printed-view-3d" data-action="view-3d" ${state.busy || !job.designKey ? "disabled" : ""} title="${job.designKey ? "Preview this keychain in 3D" : "Choose a 3D design first"}">View 3D</button>
             </div>
           </div>
           <dl class="printed-colors">
@@ -482,6 +510,10 @@ export function createPrintedBatchWorkspace(deps) {
       const card = target.closest("[data-item-id]");
       const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
       if (item) void downloadFile(item, target.dataset.fileName);
+    } else if (action === "view-3d") {
+      const card = target.closest("[data-item-id]");
+      const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
+      if (item) void view3d(item, card.querySelector("[data-action='name']")?.value);
     } else if (action === "save-name") {
       const card = target.closest("[data-item-id]");
       const item = items().find((candidate) => candidate.id === card?.dataset.itemId);

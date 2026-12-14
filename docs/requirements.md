@@ -1060,7 +1060,7 @@ The business also sells 3D printed keychains. Their layout is fully automatic (t
 - The name comes from the item's personalization field, used as entered. There is only one name per item.
 - 3D designs, their fonts (Retro Groovy, Barn House, Somekind) and their blank STEP templates are fixed files in the app. Adding a new 3D design is a code change; there is no upload flow for 3D design fonts or templates.
 - A name that does not fit even at 20% size, or that uses a character the font lacks, shows a warning on the item. The operator can correct the name and rebuild. Other items in the batch still build.
-- The batch list shows the name only; no 3D preview image for now.
+- The batch list shows the name only; cards have a popup 3D preview (see the page layout below) but no inline preview image.
 
 ### STEP output
 
@@ -1077,6 +1077,8 @@ The business also sells 3D printed keychains. Their layout is fully automatic (t
 - Left column: page title with a `⋯` tools menu (`Tag Batch in ShipStation`, `Complete Batch`), count tiles (orders, STEP files ready, items needing attention), a full-width `Download Batch STEP Files` button, an order search box, then order rows. Each row shows the order number, a `Ready` or `⚠ needs attention` mark, the buyer, and one line per item (design · name, ×copies).
 - Right editor: order number and buyer with `Download Order STEP Files`, `Mark Complete` and a quieter `Remove from Batch` on one row. One card per item, headed by the chosen design (or "Design not chosen") with the listing title beneath and a copies badge; fields in a row: 3D design, name to print with `Save Name`, name and backing colors. The cards stack on narrower editors.
 - Every STEP file name on a card is a download button for that single file (no zip), with the same working and error dialogs as the zip downloads.
+- 3D preview (December 14, 2026): each card has a `View 3D` button that opens a popup viewer (rotate, zoom, pan, `Reset View`) showing the keychain built from the design and the name typed on the card, so a corrected name can be checked before saving. The popup notes when the typed name is not saved yet (downloads still use the saved name), shows the model's size in millimetres, and shows build errors in red in the popup. The model shows in one neutral color because the STEP is a single solid; filament colors are assigned in Bambu Studio. Previews are not shown inline on cards, since each would need its own build and WebGL view.
+- The viewer uses three.js and loads only on the first `View 3D` click, so it adds nothing to page load. The keychain worker keeps the last six built keychains, so viewing and then downloading the same keychain does not rebuild it.
 
 ### Implementation (December 13, 2026)
 

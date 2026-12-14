@@ -34,11 +34,23 @@ function getWorker() {
   return worker;
 }
 
-/** Builds one keychain. Resolves { step: ArrayBuffer, fontScale, squeeze }. */
-export function buildKeychainStep(design, name) {
+function request(design, name, output) {
   const id = nextId++;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    getWorker().postMessage({ id, design, name });
+    getWorker().postMessage({ id, design, name, output });
   });
+}
+
+/** Builds one keychain. Resolves { step: ArrayBuffer, fontScale, squeeze }. */
+export function buildKeychainStep(design, name) {
+  return request(design, name, "step");
+}
+
+/**
+ * Builds one keychain for the 3D viewer. Resolves
+ * { mesh: { vertices, normals, triangles, lines }, bbox: [w, h, d] }.
+ */
+export function buildKeychainMesh(design, name) {
+  return request(design, name, "mesh");
 }

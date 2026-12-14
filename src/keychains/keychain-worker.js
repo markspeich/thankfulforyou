@@ -1,6 +1,7 @@
 // Web Worker that builds 3D keychain STEP files off the page's main thread.
-// Message in:  { id, design, name }
+// Message in:  { id, design, name, output: "step" | "mesh" }
 // Message out: { id, ok: true, step: ArrayBuffer, fontScale, squeeze }
+//          or  { id, ok: true, mesh: { vertices, normals, triangles, lines }, bbox }
 //          or  { id, ok: false, error: { name, message, character } }
 import * as replicad from "/node_modules/replicad/dist/replicad.js";
 import opencascade from "/node_modules/replicad-opencascadejs/dist/replicad_single.js";
@@ -31,10 +32,39 @@ function builder() {
   return builderPromise;
 }
 
+// The last few built keychains, so viewing one and then downloading it (or
+// viewing it again) does not rebuild it.
+const CACHE_SIZE = 6;
+const cache = new Map();
+
+async function buildCached(design, name) {
+  const key = `${design}\n${name}`;
+  let entry = cache.get(key);
+  if (entry) {
+    cache.delete(key);
+  } else {
+    entry = (await builder()).build(design, name);
+    entry.catch(() => cache.delete(key));
+  }
+  cache.set(key, entry); // most recent last
+  while (cache.size > CACHE_SIZE) {
+    const [oldKey, oldEntry] = cache.entries().next().value;
+    cache.delete(oldKey);
+    oldEntry.then((result) => result.body?.delete?.(), () => {});
+  }
+  return entry;
+}
+
 self.addEventListener("message", async ({ data }) => {
-  const { id, design, name } = data || {};
+  const { id, design, name, output } = data || {};
   try {
-    const result = await (await builder()).build(design, name);
+    const result = await buildCached(design, name);
+    if (output === "mesh") {
+      const mesh = result.mesh();
+      self.postMessage({ id, ok: true, mesh, bbox: result.bbox },
+        [mesh.vertices.buffer, mesh.normals.buffer, mesh.triangles.buffer, mesh.lines.buffer]);
+      return;
+    }
     const step = await result.step().arrayBuffer();
     self.postMessage({ id, ok: true, step, fontScale: result.fontScale, squeeze: result.squeeze ?? 1 }, [step]);
   } catch (error) {

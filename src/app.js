@@ -187,7 +187,7 @@ import {
 } from "./app-routes.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
-import { buildKeychainStep } from "./keychains/keychain-client.js";
+import { buildKeychainMesh, buildKeychainStep } from "./keychains/keychain-client.js";
 
 let orderColorEditIntentOrderId = null;
 let orderTextColorEditIntentOrderId = null;
@@ -708,6 +708,7 @@ const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBat
   onSelect(id) { writeAppRoute({ workspace: "printedBatch", itemId: id }); },
   onBatchChanged() { invalidateDatabaseOrders(); },
   buildKeychainStep,
+  buildKeychainMesh,
   dialogs: {
     start: (options) => startOperationDialog(options),
     progress: (label) => updateOperationProgress(label),

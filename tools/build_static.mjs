@@ -23,6 +23,10 @@ for (const browserDependency of [
   "node_modules/geos-wasm/build/package/geos.esm.js",
   "node_modules/geos-wasm/build/package/helpers/geos.helpers.esm.js",
   "node_modules/opentype.js/dist/opentype.module.js",
+  // 3D viewer, loaded on first open by src/keychains/keychain-viewer.js
+  "node_modules/three/build/three.module.js",
+  "node_modules/three/build/three.core.js",
+  "node_modules/three/examples/jsm/controls/OrbitControls.js",
 ]) {
   cpSync(join(root, browserDependency), join(dist, browserDependency), { recursive: true });
 }
