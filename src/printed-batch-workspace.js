@@ -42,6 +42,16 @@ function downloadBlob(blob, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
+/** The Etsy/Amazon listing picture, as the acrylic design page shows it. */
+function listingImageUrl(item) {
+  return [item?.source?.listingImageUrl75x75, item?.source?.listingImageUrl, item?.listingImageUrl75x75, item?.listingImageUrl]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find(Boolean) || "";
+}
+
+/** Still picture of a design (made by tools/render_keychain_snapshots.mjs). */
+const designSnapshotUrl = (designKey) => `/public/keychains/snapshots/${encodeURIComponent(designKey)}.webp`;
+
 const zipStamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
 
 /**
@@ -363,16 +373,32 @@ export function createPrintedBatchWorkspace(deps) {
     const issue = buildIssue?.message || job.issue;
     const idBase = `printed-item-${String(item.id).replace(/[^A-Za-z0-9_-]/g, "-")}`;
     const designLabel = job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "Design not chosen";
+    const listingTitle = item.source?.listingTitle || "Order item";
+    const imageUrl = listingImageUrl(item);
     return `
       <article class="printed-item${issue ? " has-issue" : ""}" data-item-id="${escapeHtml(item.id)}">
         <header class="printed-item-header">
           <div>
             <h3>${escapeHtml(designLabel)}</h3>
             ${job.title ? `<p class="printed-item-title">Title: <strong>${escapeHtml(job.title)}</strong></p>` : ""}
-            <p class="printed-item-listing">${escapeHtml(item.source?.listingTitle || "Order item")}</p>
+            <p class="printed-item-listing">${escapeHtml(listingTitle)}</p>
           </div>
           <span class="printed-copies">${job.copies} cop${job.copies === 1 ? "y" : "ies"}</span>
         </header>
+        <div class="printed-item-media">
+          <figure class="printed-media-figure">
+            ${imageUrl
+              ? `<img class="listing-reference-image printed-listing-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(listingTitle)}" loading="lazy">`
+              : `<span class="listing-reference-image printed-media-placeholder">No listing image</span>`}
+            <figcaption>Listing</figcaption>
+          </figure>
+          <figure class="printed-media-figure">
+            ${job.designKey
+              ? `<button type="button" class="printed-design-snapshot" data-action="view-3d" ${state.busy ? "disabled" : ""} title="Open the 3D preview with this item's name"><img src="${escapeHtml(designSnapshotUrl(job.designKey))}" alt="${escapeHtml(designLabel)} 3D design (sample name)" loading="lazy" width="126" height="84"></button>`
+              : `<span class="printed-design-snapshot printed-media-placeholder">No 3D design linked</span>`}
+            <figcaption>${job.designKey ? "3D design (sample name)" : "3D design"}</figcaption>
+          </figure>
+        </div>
         <div class="printed-item-fields">
           <div class="printed-field">
             <label for="${idBase}-design">3D design <span class="printed-field-hint">saved for this listing${job.title ? " and title" : ""}</span></label>

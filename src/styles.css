@@ -4628,6 +4628,16 @@ button:disabled {
 .printed-item-title { margin: 4px 0 0; color: var(--ink); font-size: .9rem; }
 .printed-item-title strong { color: #1f5668; }
 .printed-copies { flex: none; padding: 3px 10px; color: #1f5668; background: #eef6f8; border-radius: 999px; font-size: .8rem; font-weight: 700; white-space: nowrap; }
+.printed-item-media { display: flex; flex-wrap: wrap; gap: 14px; }
+.printed-media-figure { display: grid; gap: 4px; justify-items: start; margin: 0; }
+.printed-media-figure figcaption { color: var(--muted); font-size: .74rem; font-weight: 700; }
+.printed-listing-image { border: 1px solid var(--line); }
+.printed-design-snapshot { display: block; width: 126px; height: 84px; padding: 0; overflow: hidden; background: #f3f1ec; border: 1px solid var(--line); border-radius: 10px; cursor: zoom-in; }
+.printed-design-snapshot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.printed-design-snapshot:hover:not(:disabled) { border-color: #1f5668; }
+.printed-design-snapshot:focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; }
+.printed-design-snapshot:disabled { cursor: default; }
+.printed-media-placeholder { display: grid; place-items: center; padding: 6px; color: var(--muted); background: #f8fafb; border: 1px dashed var(--line); font-size: .74rem; text-align: center; cursor: default; }
 .printed-item-fields { display: grid; grid-template-columns: minmax(170px, 220px) minmax(240px, 1fr) minmax(220px, 300px); gap: 16px; align-items: end; }
 .printed-field { display: grid; gap: 6px; min-width: 0; }
 .printed-field label { font-size: .86rem; font-weight: 700; color: var(--ink); }
