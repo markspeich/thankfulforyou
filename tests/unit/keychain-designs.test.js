@@ -5,12 +5,15 @@ import reference from "../fixtures/keychain-reference.json" with { type: "json" 
 import { nodeKeychainBuilder } from "./helpers/keychain-node-libs.js";
 import { KEYCHAIN_DESIGN_KEYS, KeychainFitError, MissingCharacterError } from "../../src/keychains/keychain-designs.js";
 
+// Designs added in the app only, checked against their sample models below.
+const APP_ONLY_DESIGNS = ["nurse_lvn"];
+
 const cases = Object.entries(reference).flatMap(([design, names]) =>
   Object.entries(names).map(([name, expected]) => [design, name, expected]));
 
 describe("keychain designs match the Python generator", () => {
-  it("has reference results for every design", () => {
-    expect(Object.keys(reference).sort()).toEqual([...KEYCHAIN_DESIGN_KEYS].sort());
+  it("has reference results for every design the Python generator has", () => {
+    expect(Object.keys(reference).sort()).toEqual(KEYCHAIN_DESIGN_KEYS.filter((key) => !APP_ONLY_DESIGNS.includes(key)).sort());
   });
 
   it.each(cases)("%s: %s", async (design, name, expected) => {
@@ -29,6 +32,25 @@ describe("keychain designs match the Python generator", () => {
     expect(Math.abs(result.volume - expected.volume) / expected.volume).toBeLessThan(volumeTolerance);
     result.bbox.forEach((v, i) => expect(Math.abs(v - expected.bbox[i])).toBeLessThan(0.02));
   }, 60_000);
+});
+
+describe("nurse (LVN) matches the sample LVN.step", () => {
+  it("rebuilds the sample name JARED at full size with the sample's volume", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("nurse_lvn", "JARED");
+    expect(result.fontScale).toBe(1);
+    // LVN.step (with JARED) measured 10719.73 mm3 once turned face-up.
+    expect(result.volume).toBeCloseTo(10719.73, 0);
+    // Sample size: 103.697 x 49.585 x 5 mm.
+    [103.697, 49.585, 5].forEach((v, i) => expect(Math.abs(result.bbox[i] - v)).toBeLessThan(0.02));
+  }, 120_000);
+
+  it("shrinks a long name to fit the stem of the L", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("nurse_lvn", "Christopher");
+    expect(result.fontScale).toBeLessThan(0.5);
+    expect(result.fontScale).toBeGreaterThan(0.4);
+  }, 120_000);
 });
 
 describe("keychain problems the operator can fix", () => {

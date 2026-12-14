@@ -4625,6 +4625,8 @@ button:disabled {
 .printed-item-header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
 .printed-item h3 { margin: 0; font-size: 1.05rem; }
 .printed-item-listing { margin: 3px 0 0; color: var(--muted); font-size: .84rem; }
+.printed-item-title { margin: 4px 0 0; color: var(--ink); font-size: .9rem; }
+.printed-item-title strong { color: #1f5668; }
 .printed-copies { flex: none; padding: 3px 10px; color: #1f5668; background: #eef6f8; border-radius: 999px; font-size: .8rem; font-weight: 700; white-space: nowrap; }
 .printed-item-fields { display: grid; grid-template-columns: minmax(170px, 220px) minmax(240px, 1fr) minmax(220px, 300px); gap: 16px; align-items: end; }
 .printed-field { display: grid; gap: 6px; min-width: 0; }

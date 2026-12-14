@@ -42,6 +42,9 @@ const NAME = {
 // ------------------------------------------------------------- template designs
 const NURSE_RN_PX_TO_MM = PX_TO_MM * 0.806; // Raeanne's SVG was scaled to 80.6%
 const NURSE_MA_PX_TO_MM = PX_TO_MM * 1.3055; // Mari's SVG was scaled to 130.55%
+// LVN: measured from the sample name (JARED) on the LVN model, which is
+// 14.468 mm Somekind; 47 px is the RN size, so this scale gives 14.468 mm.
+const NURSE_LVN_PX_TO_MM = PX_TO_MM * 1.16344;
 
 /**
  * Every design. `font` and `template` are asset names the caller's loader
@@ -119,6 +122,22 @@ export const KEYCHAIN_DESIGNS = {
     textHeight: 2.0,
     centerX: 1.81,
     baseline: (font, size) => 11.3 - font.inkHeight("Ac", size) / 2,
+    region: openingsRegion(1.0, 2.0),
+  },
+  nurse_lvn: {
+    key: "nurse_lvn",
+    label: "Nurse (LVN)",
+    filePrefix: "nurse_lvn",
+    font: "Somekind.ttf",
+    // LVN.step from Fusion, turned face-up and with its sample name (JARED)
+    // cut off, so the plate top is z = 0 like the other templates.
+    template: "nurse_lvn_blank.step",
+    fontPx: 47,
+    pxToMm: NURSE_LVN_PX_TO_MM,
+    rotation: 90, // reads bottom to top up the stem of the L
+    textHeight: 2.0,
+    centerX: 21.14, // JARED's centre along the stem (y 2.354..39.927)
+    baseline: (font, size) => -7.498 - font.inkHeight("Ac", size) / 2, // JARED spans x 2.875..12.236
     region: openingsRegion(1.0, 2.0),
   },
   nurse_ma: {

@@ -4,6 +4,7 @@ import {
   keychainFileName,
   keychainJobFor,
   keychainNameFor,
+  keychainTitleFor,
 } from "../../src/keychains/keychain-orders.js";
 import { resolveProductionMethod } from "../../src/production-method.js";
 
@@ -84,5 +85,45 @@ describe("production method", () => {
 
   it("asks the operator when there is neither", () => {
     expect(resolveProductionMethod({ productionTags: null })).toMatchObject({ method: null, needsChoice: true, tagState: "unchecked" });
+  });
+});
+
+describe("keychain titles", () => {
+  const item = (title, extra = {}) => ({
+    id: "item-1",
+    source: {
+      listingId: "700",
+      orderNumber: "1",
+      variations: title ? [{ formatted_name: "Title", formatted_value: title }] : [],
+      personalizationResponses: [{ kind: "text", name: "Name", value: "Jared" }],
+      ...extra,
+    },
+  });
+  const methods = new Map([
+    ["listing:700", { productionMethod: "printed", keychainDesign: "nurse_rn" }],
+    ["listing:700#title:lvn", { productionMethod: "printed", keychainDesign: "nurse_lvn" }],
+  ]);
+
+  it("reads the Title option from a variation or a personalization field", () => {
+    expect(keychainTitleFor(item("LVN"))).toBe("LVN");
+    expect(keychainTitleFor({ source: { personalizationResponses: [{ name: "Title", value: "RN" }] } })).toBe("RN");
+    expect(keychainTitleFor(item(""))).toBe("");
+  });
+
+  it("uses the design saved for the title before the listing-wide one", () => {
+    expect(keychainJobFor(item("LVN"), methods)).toMatchObject({ title: "LVN", designKey: "nurse_lvn", designListingKey: "listing:700#title:lvn" });
+    expect(keychainJobFor(item("RN"), methods)).toMatchObject({ title: "RN", designKey: "nurse_rn", designListingKey: "listing:700#title:rn" });
+    expect(keychainJobFor(item(""), methods)).toMatchObject({ title: "", designKey: "nurse_rn", designListingKey: "listing:700" });
+  });
+
+  it("asks for a design for the title when none is saved", () => {
+    expect(keychainJobFor(item("LPN"), new Map()).issue).toBe('Choose the 3D design for this listing\'s "LPN" title.');
+  });
+
+  it("never prints a Title answer as the name", () => {
+    expect(keychainNameFor({ source: { personalizationResponses: [
+      { kind: "text", name: "Title", value: "LVN" },
+      { kind: "text", name: "Name", value: "Jared" },
+    ] } })).toBe("Jared");
   });
 });

@@ -201,17 +201,18 @@ export function createPrintedBatchWorkspace(deps) {
   // ------------------------------------------------------------- edits
   async function saveDesign(item, designKey) {
     const job = jobFor(item);
-    if (!job.listingKey || state.busy) return;
+    if (!job.designListingKey || state.busy) return;
     state.busy = true;
     render();
     dialogs.start({ title: "Saving Design", description: "Saving the 3D design for this listing. Other orders for the same listing use it too.", progressLabel: "Saving..." });
     try {
       const saved = await request((token) => saveListingProductionMethod({
-        listingKey: job.listingKey, productionMethod: "printed", keychainDesign: designKey || null, accessToken: token,
+        listingKey: job.designListingKey, productionMethod: "printed", keychainDesign: designKey || null, accessToken: token,
       }));
       state.methods.set(saved.listingKey, saved);
-      items().filter((other) => jobFor(other).listingKey === saved.listingKey).forEach((other) => state.buildIssues.delete(other.id));
-      dialogs.complete({ title: "Design Saved", description: `${designKey ? KEYCHAIN_DESIGNS[designKey].label : "No design"} saved for this listing.` });
+      items().filter((other) => jobFor(other).designListingKey === saved.listingKey).forEach((other) => state.buildIssues.delete(other.id));
+      const scope = job.title ? `this listing's "${job.title}" title` : "this listing";
+      dialogs.complete({ title: "Design Saved", description: `${designKey ? KEYCHAIN_DESIGNS[designKey].label : "No design"} saved for ${scope}. Other orders for it use it too.` });
     } catch (error) {
       if (!handleAuth(error)) dialogs.error(error, "Unable to save the design. Try again.");
     } finally {
@@ -326,14 +327,15 @@ export function createPrintedBatchWorkspace(deps) {
         <header class="printed-item-header">
           <div>
             <h3>${escapeHtml(designLabel)}</h3>
+            ${job.title ? `<p class="printed-item-title">Title: <strong>${escapeHtml(job.title)}</strong></p>` : ""}
             <p class="printed-item-listing">${escapeHtml(item.source?.listingTitle || "Order item")}</p>
           </div>
           <span class="printed-copies">${job.copies} cop${job.copies === 1 ? "y" : "ies"}</span>
         </header>
         <div class="printed-item-fields">
           <div class="printed-field">
-            <label for="${idBase}-design">3D design <span class="printed-field-hint">saved for this listing</span></label>
-            <select id="${idBase}-design" data-action="design" ${job.listingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
+            <label for="${idBase}-design">3D design <span class="printed-field-hint">saved for this listing${job.title ? " and title" : ""}</span></label>
+            <select id="${idBase}-design" data-action="design" ${job.designListingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
           </div>
           <div class="printed-field">
             <label for="${idBase}-name">Name to print</label>
@@ -371,7 +373,7 @@ export function createPrintedBatchWorkspace(deps) {
     if (!query) return true;
     const text = [group.orderNumber, group.buyerName, ...group.items.flatMap((item) => {
       const job = jobFor(item);
-      return [job.name, job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "", item.source?.listingTitle];
+      return [job.name, job.title, job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "", item.source?.listingTitle];
     })].join(" ").toLowerCase();
     return text.includes(query);
   }
