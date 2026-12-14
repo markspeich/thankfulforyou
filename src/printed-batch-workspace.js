@@ -390,11 +390,12 @@ export function createPrintedBatchWorkspace(deps) {
         <div class="printed-item-fields">
           <div class="printed-field printed-design-field">
             <label for="${idBase}-design">3D design <span class="printed-field-hint">saved for this listing${job.title ? " and title" : ""}</span></label>
+            <select id="${idBase}-design" data-action="design" ${job.designListingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
             <div class="printed-design-row">
-              <select id="${idBase}-design" data-action="design" ${job.designListingKey && !state.busy ? "" : "disabled"}>${designOptions(job.designKey)}</select>
               ${job.designKey
                 ? `<button type="button" class="printed-design-snapshot" data-action="view-3d" ${state.busy ? "disabled" : ""} title="Open the 3D preview with this item's name"><img src="${escapeHtml(designSnapshotUrl(job.designKey))}" alt="${escapeHtml(designLabel)} 3D design (sample name)" loading="lazy" width="126" height="84"></button>`
                 : `<span class="printed-design-snapshot printed-media-placeholder">No 3D design linked</span>`}
+              <button type="button" class="printed-button printed-view-3d" data-action="view-3d" ${state.busy || !job.designKey ? "disabled" : ""} title="${job.designKey ? "Preview this keychain in 3D" : "Choose a 3D design first"}">View 3D</button>
             </div>
           </div>
           <div class="printed-field">
@@ -402,7 +403,6 @@ export function createPrintedBatchWorkspace(deps) {
             <div class="printed-name-row">
               <input id="${idBase}-name" data-action="name" type="text" maxlength="40" value="${escapeHtml(job.name)}" ${state.busy ? "disabled" : ""}>
               <button type="button" class="printed-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
-              <button type="button" class="printed-button printed-view-3d" data-action="view-3d" ${state.busy || !job.designKey ? "disabled" : ""} title="${job.designKey ? "Preview this keychain in 3D" : "Choose a 3D design first"}">View 3D</button>
             </div>
           </div>
           <dl class="printed-colors">

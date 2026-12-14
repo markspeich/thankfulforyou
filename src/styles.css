@@ -4636,7 +4636,7 @@ button:disabled {
 .printed-design-snapshot:focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; }
 .printed-design-snapshot:disabled { cursor: default; }
 .printed-media-placeholder { display: grid; place-items: center; padding: 6px; color: var(--muted); background: #f8fafb; border: 1px dashed var(--line); font-size: .74rem; text-align: center; cursor: default; }
-.printed-item-fields { display: grid; grid-template-columns: minmax(300px, 360px) minmax(240px, 1fr) minmax(220px, 300px); gap: 16px; align-items: end; }
+.printed-item-fields { display: grid; grid-template-columns: minmax(220px, 280px) minmax(240px, 1fr) minmax(220px, 300px); gap: 16px; align-items: start; }
 .printed-field { display: grid; gap: 6px; min-width: 0; }
 .printed-field label { font-size: .86rem; font-weight: 700; color: var(--ink); }
 .printed-field-hint { color: var(--muted); font-size: .78rem; font-weight: 400; }
@@ -4644,7 +4644,6 @@ button:disabled {
 .printed-name-row { display: flex; gap: 8px; min-width: 0; }
 .printed-name-row input { flex: 1; min-width: 0; }
 .printed-design-row { display: flex; gap: 10px; align-items: center; min-width: 0; }
-.printed-design-row select { flex: 1; min-width: 0; }
 .printed-colors { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; }
 .printed-colors div { padding: 7px 10px; background: #f8fafb; border: 1px solid var(--line); border-radius: 7px; }
 .printed-colors dt { color: var(--muted); font-size: .7rem; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
