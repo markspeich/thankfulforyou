@@ -1660,9 +1660,11 @@ def build_important_notes(order, instance_id, x, center_y):
     text_color_name = order.get("text_color_name", "White")
     if text_color_name.lower() != "white":
         notes.append(f"Text Color: {text_color_name}")
-        if text_color_name.lower().startswith("pattern"):
-            # Patterned text is printed vinyl, so flag it for adhesive backing.
-            notes.append("ADHESIVE")
+    # Patterned acrylic needs adhesive. Etsy imports store a patterned backing as
+    # "Pattern: <name>" in the color, so check it as well as the text color.
+    color_name = order.get("color_name", "") or ""
+    if text_color_name.lower().startswith("pattern") or color_name.lower().startswith("pattern"):
+        notes.append("ADHESIVE")
     if not order.get("weld_exported_design", True):
         notes.append("NOT WELDED")
     if order.get("backing_piece_count", 1) > 1:

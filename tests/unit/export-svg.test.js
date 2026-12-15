@@ -1436,7 +1436,7 @@ else:
     }
   });
 
-  test("adds ADHESIVE under a patterned text color only", () => {
+  test("adds ADHESIVE under the text color when the text color or backing color is patterned", () => {
     const layout = {
       text: "Ada", widthMm: 40, heightMm: 20, colorName: "Black",
       analysis: {
@@ -1445,14 +1445,18 @@ else:
         connectedComponentCount: 1,
       },
     };
-    const notesFor = (textColorName) => {
-      const match = exportSvg({ ...layout, textColorName }).match(/<g id="order-1-copy-1-important-notes">([\s\S]*?)<\/g>/);
+    const notesFor = (textColorName, colorName = layout.colorName) => {
+      const match = exportSvg({ ...layout, textColorName, colorName }).match(/<g id="order-1-copy-1-important-notes">([\s\S]*?)<\/g>/);
       return match ? Array.from(match[1].matchAll(/>([^<]*)<\/text>/g), (line) => line[1]) : [];
     };
     expect(notesFor("Pattern: Leopard")).toEqual(["Text Color: Pattern: Leopard", "ADHESIVE"]);
     expect(notesFor("pattern - plaid")).toEqual(["Text Color: pattern - plaid", "ADHESIVE"]);
     expect(notesFor("Gold")).toEqual(["Text Color: Gold"]);
     expect(notesFor("Leopard Pattern")).toEqual(["Text Color: Leopard Pattern"]);
+    // Order 4283668802: Etsy "Pattern" variation stored on the backing color.
+    expect(notesFor("Light Pink", "Pattern: Rose Garden")).toEqual(["Text Color: Light Pink", "ADHESIVE"]);
+    expect(notesFor("", "Pattern: Rose Garden")).toEqual(["ADHESIVE"]);
+    expect(notesFor("Light Pink", "Rose Pattern")).toEqual(["Text Color: Light Pink"]);
   });
 
   test("appends escaped multiline custom notes after generated notes for each exported instance", () => {
