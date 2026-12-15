@@ -84,9 +84,12 @@ export function createPrintedBatchWorkspace(deps) {
   const state = {
     loading: false,
     loadError: "",
+    batchId: null,
     snapshot: null,
     methods: new Map(),
     selectedId: null,
+    checkedOrderIds: new Set(),
+    draftNames: new Map(),
     busy: false,
     // Per item: last build error shown inline ({ message, isNameProblem }).
     buildIssues: new Map(),
@@ -100,6 +103,7 @@ export function createPrintedBatchWorkspace(deps) {
 
   function handleAuth(error) {
     if (error?.status === 401) {
+      dialogs.close?.();
       deps.onAuthenticationRequired?.("Session expired. Sign in again to continue with the 3D printed batch.");
       return true;
     }
@@ -109,6 +113,54 @@ export function createPrintedBatchWorkspace(deps) {
   const items = () => state.snapshot?.orderItems || [];
   const groups = () => groupByOrder(items());
   const jobFor = (item) => keychainJobFor(item, state.methods);
+  const visibleGroups = (list = groups()) => {
+    const query = state.search.trim().toLowerCase();
+    return list.filter((group) => matchesSearch(group, query));
+  };
+
+  function pruneState(list = groups()) {
+    const groupIds = new Set(list.map((group) => group.id));
+    for (const id of state.checkedOrderIds) {
+      if (!groupIds.has(id)) state.checkedOrderIds.delete(id);
+    }
+    const itemIds = new Set(items().map((item) => item.id));
+    for (const id of state.buildIssues.keys()) {
+      if (!itemIds.has(id)) state.buildIssues.delete(id);
+    }
+    for (const id of state.draftNames.keys()) {
+      if (!itemIds.has(id)) state.draftNames.delete(id);
+    }
+  }
+
+  function focusQueueMenuToggle() {
+    root.querySelector(".printed-batch-queue .printed-tools-menu summary")?.focus();
+  }
+
+  function syncSelectionUi(list = groups()) {
+    pruneState(list);
+    const shown = visibleGroups(list);
+    const checkedVisibleCount = shown.filter((group) => state.checkedOrderIds.has(group.id)).length;
+    const totalChecked = state.checkedOrderIds.size;
+    const disabled = state.busy || state.loading;
+
+    const selectAll = root.querySelector("[data-action='select-all']");
+    if (selectAll) {
+      selectAll.checked = shown.length > 0 && checkedVisibleCount === shown.length;
+      selectAll.indeterminate = checkedVisibleCount > 0 && checkedVisibleCount < shown.length;
+      selectAll.disabled = disabled || !shown.length;
+    }
+    const countOutput = root.querySelector(".printed-selected-count");
+    if (countOutput) countOutput.textContent = `${totalChecked} selected`;
+
+    for (const action of ["complete-selected", "skip-selected", "remove-selected"]) {
+      const button = root.querySelector(`[data-action='${action}']`);
+      if (button) button.disabled = disabled || !totalChecked;
+    }
+    root.querySelectorAll("[data-action='toggle-order']").forEach((checkbox) => {
+      checkbox.checked = state.checkedOrderIds.has(checkbox.dataset.orderId);
+      checkbox.disabled = disabled;
+    });
+  }
 
   async function load() {
     const batchId = deps.getBatchId();
@@ -116,6 +168,12 @@ export function createPrintedBatchWorkspace(deps) {
       state.loadError = "The 3D printed batch is not available yet. Reload the page.";
       render();
       return;
+    }
+    if (state.batchId !== batchId) {
+      state.batchId = batchId;
+      state.checkedOrderIds.clear();
+      state.draftNames.clear();
+      state.buildIssues.clear();
     }
     state.loading = true;
     state.loadError = "";
@@ -127,6 +185,7 @@ export function createPrintedBatchWorkspace(deps) {
       ]);
       state.snapshot = snapshot;
       state.methods = new Map(methods.map((row) => [row.listingKey, row]));
+      pruneState();
       const ids = new Set(groups().map((group) => group.id));
       if (!ids.has(state.selectedId)) state.selectedId = groups()[0]?.id || null;
     } catch (error) {
@@ -378,12 +437,14 @@ export function createPrintedBatchWorkspace(deps) {
 
   async function saveName(item, value) {
     if (state.busy) return;
+    state.draftNames.set(item.id, value);
     state.busy = true;
     render();
     dialogs.start({ title: "Saving Name", description: "Saving the corrected keychain name.", progressLabel: "Saving..." });
     try {
       const saved = await request((token) => saveOrderItemKeychainName({ orderItemId: item.id, keychainName: value, accessToken: token }));
       item.keychainName = saved.keychainName;
+      state.draftNames.delete(item.id);
       state.buildIssues.delete(item.id);
       dialogs.complete({ title: "Name Saved", description: saved.keychainName ? `The keychain will read "${saved.keychainName}".` : "The keychain will use the order's personalization name." });
     } catch (error) {
@@ -395,6 +456,7 @@ export function createPrintedBatchWorkspace(deps) {
   }
 
   async function mutateOrder(group, operation) {
+    if (state.busy || state.loading) return;
     const words = { remove: ["Remove", "Removing", "removed from the batch"], complete: ["Complete", "Completing", "marked complete"] }[operation];
     const ok = await dialogs.confirm({
       title: `${words[0]} Order`,
@@ -410,25 +472,92 @@ export function createPrintedBatchWorkspace(deps) {
     });
   }
 
+  async function actOnSelectedOrders(operation) {
+    if (state.busy || state.loading) return;
+    const list = groups();
+    pruneState(list);
+    const selectedGroups = list.filter((group) => state.checkedOrderIds.has(group.id));
+    if (!selectedGroups.length) return;
+    const selectedItems = selectedGroups.flatMap((group) => group.items);
+    const selectedItemIds = selectedItems.map((item) => item.id);
+    const label = { complete: "Mark as Complete", skip: "Skip", remove: "Remove from Batch" }[operation];
+    const orderCount = selectedGroups.length;
+    const itemCount = selectedItems.length;
+    const selectionLabel = `${orderCount} selected order${orderCount === 1 ? "" : "s"} (${itemCount} item${itemCount === 1 ? "" : "s"})`;
+    const attentionCount = operation === "complete" ? selectedItems.filter(itemIssue).length : 0;
+    const description = operation === "complete"
+      ? `Mark ${selectionLabel} complete and remove them from the 3D printed batch?${attentionCount ? ` ${attentionCount} selected item${attentionCount === 1 ? " still needs" : "s still need"} attention. Complete anyway?` : ""} Orders still in the acrylic batch keep their ShipStation batch tag.`
+      : operation === "skip"
+        ? `Skip ${selectionLabel} and remove them from the 3D printed batch? Already-completed order items remain complete.`
+        : `Remove ${selectionLabel} from the 3D printed batch? Order items and their lifecycle statuses are preserved.`;
+
+    state.busy = true;
+    syncSelectionUi(list);
+    let confirmed = false;
+    try {
+      confirmed = await dialogs.confirm({
+        title: attentionCount ? "Complete Selected Orders With Items Needing Attention?" : `${label}?`,
+        description,
+        confirmLabel: label,
+        cancelLabel: "Keep Orders",
+        isDanger: operation !== "complete" || attentionCount > 0,
+      });
+    } catch {
+      confirmed = false;
+    }
+    if (!confirmed) {
+      state.busy = false;
+      syncSelectionUi();
+      focusQueueMenuToggle();
+      return;
+    }
+
+    await executeBatchMutation({
+      title: `${label}: Selected Orders`,
+      description: `Updating ${selectionLabel} and synchronizing ShipStation tags.`,
+      completeTitle: "Selected Orders Updated",
+      work: (token) => mutateSelectedProductionBatchItems(deps.getBatchId(), operation, selectedItemIds, { accessToken: token }),
+      done: `${label} finished for ${selectionLabel}.`,
+      buildMetrics: (remainingGroups) => [
+        { label: "Orders updated", value: orderCount },
+        { label: "Items updated", value: itemCount },
+        { label: "Remaining orders", value: remainingGroups.length },
+      ],
+      clearSelection: true,
+      focusAfterClose: focusQueueMenuToggle,
+      formatError: (error) => (error?.status === 409
+        ? "Error: Selection changed before this action finished. Reload the batch and try again. Your edits and selection have been kept."
+        : `Error: Unable to ${label.toLowerCase()}. Your edits and selection have been kept. Try again; if the problem continues, reload the batch.`),
+    });
+  }
+
   async function completeBatch() {
+    if (state.busy || state.loading) return;
     const ok = await dialogs.confirm({
       title: "Complete 3D Printed Batch",
       description: `Mark all ${items().length} items complete and empty the 3D printed batch? Orders still in the acrylic batch keep their ShipStation batch tag.`,
       confirmLabel: "Complete Batch",
+      isDanger: true,
     });
-    if (!ok) return;
+    if (!ok) {
+      focusQueueMenuToggle();
+      return;
+    }
     await runBatchMutation({
       title: "Completing Batch",
       work: (token) => completeProductionBatch(deps.getBatchId(), { accessToken: token }),
       done: "The 3D printed batch is complete.",
+      clearSelection: true,
+      focusAfterClose: focusQueueMenuToggle,
     });
   }
 
   async function tagInShipStation() {
-    if (state.busy) return;
+    if (state.busy || state.loading) return;
     state.busy = true;
     render();
     dialogs.start({ title: "Tagging in ShipStation", description: "Adding the Current Production Batch tag to the orders in this batch.", progressLabel: "Updating ShipStation tags..." });
+    dialogs.onClose?.(focusQueueMenuToggle);
     try {
       const result = await request((token) => tagProductionBatchInShipStation(deps.getBatchId(), { accessToken: token }));
       const problems = (result.unmatchedOrders?.length || 0) + (result.failures?.length || 0);
@@ -445,20 +574,68 @@ export function createPrintedBatchWorkspace(deps) {
     }
   }
 
-  async function runBatchMutation({ title, work, done }) {
+  async function runBatchMutation(options) {
     if (state.busy) return;
     state.busy = true;
+    await executeBatchMutation(options);
+  }
+
+  async function executeBatchMutation({
+    title,
+    description = "Saving the batch and updating ShipStation tags.",
+    completeTitle = "Batch Updated",
+    work,
+    done,
+    buildMetrics = null,
+    clearSelection = false,
+    focusAfterClose = null,
+    formatError = null,
+  }) {
     render();
-    dialogs.start({ title, description: "Saving the batch and updating ShipStation tags.", progressLabel: "Saving..." });
+    dialogs.start({ title, description, progressLabel: "Saving..." });
+    if (focusAfterClose) dialogs.onClose?.(focusAfterClose);
     try {
+      const prevGroups = groups();
+      const oldIndex = prevGroups.findIndex((group) => group.id === state.selectedId);
       const snapshot = await request(work);
       state.snapshot = { ...state.snapshot, ...snapshot, orderItems: snapshot.orderItems || [] };
-      if (!groups().some((group) => group.id === state.selectedId)) state.selectedId = groups()[0]?.id || null;
-      const warning = snapshot.shipStationTagging?.status === "warning" ? ` ${snapshot.shipStationTagging.message || "Some ShipStation tags could not be updated. Retry before printing packing slips."}` : "";
-      dialogs.complete({ title: "Batch Updated", description: `${done}${warning}` });
+      if (clearSelection) state.checkedOrderIds.clear();
+      const nextGroups = groups();
+      pruneState(nextGroups);
+      if (!nextGroups.some((group) => group.id === state.selectedId)) {
+        state.selectedId = nextGroups[Math.min(Math.max(oldIndex, 0), nextGroups.length - 1)]?.id || null;
+        deps.onSelect?.(state.selectedId);
+      }
+      const tagging = snapshot.shipStationTagging || null;
+      const unmatched = Array.isArray(tagging?.unmatchedOrders) ? tagging.unmatchedOrders : [];
+      const failures = Array.isArray(tagging?.failures) ? tagging.failures : [];
+      const taggingWarning = Boolean(tagging && (tagging.status !== "success" || unmatched.length || failures.length));
+      const taggingNote = !tagging ? "" : taggingWarning
+        ? ` Removals were saved, but ShipStation tagging is incomplete.${tagging.message ? ` ${tagging.message}` : ""}${unmatched.length ? ` Unmatched orders: ${unmatched.join(", ")}.` : ""}${failures.length ? ` Failed updates: ${failures.map((failure) => `${failure.orderNumber}: ${failure.message}`).join("; ")}.` : ""} Use Tag Batch in ShipStation in the 3D Printed Batch tools menu to retry before printing packing slips.`
+        : " ShipStation tags now match the saved batch. Orders still in the acrylic batch keep Current Production Batch.";
+      const baseMetrics = typeof buildMetrics === "function" ? buildMetrics(nextGroups) : [];
+      const metrics = [
+        ...baseMetrics,
+        ...(tagging ? [
+          { label: "Orders tagged", value: tagging.taggedOrders },
+          { label: "Old tags removed", value: tagging.removedTags },
+          { label: "Unmatched orders", value: unmatched.length },
+          { label: "Failed updates", value: failures.length },
+        ] : []),
+      ];
+      dialogs.complete({
+        title: taggingWarning ? `${completeTitle}: Tagging Needs Attention` : completeTitle,
+        description: `${done}${taggingNote}`,
+        metrics,
+        isError: taggingWarning,
+      });
       deps.onBatchChanged?.();
     } catch (error) {
-      if (!handleAuth(error)) dialogs.error(error, "Unable to update the batch. Refresh and try again.");
+      if (!handleAuth(error)) {
+        const formatted = typeof formatError === "function" ? formatError(error) : null;
+        if (formatted) dialogs.error(new Error(formatted), formatted);
+        else dialogs.error(error, "Unable to update the batch. Refresh and try again.");
+      }
     } finally {
       state.busy = false;
       render();
@@ -547,7 +724,7 @@ export function createPrintedBatchWorkspace(deps) {
           <div class="printed-field">
             <label for="${idBase}-name">Name to print</label>
             <div class="printed-name-row">
-              <input id="${idBase}-name" data-action="name" type="text" maxlength="40" value="${escapeHtml(job.name)}" ${state.busy ? "disabled" : ""}>
+              <input id="${idBase}-name" data-action="name" type="text" maxlength="40" value="${escapeHtml(state.draftNames.has(item.id) ? state.draftNames.get(item.id) : job.name)}" ${state.busy ? "disabled" : ""}>
               <button type="button" class="printed-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
             </div>
           </div>
@@ -596,9 +773,9 @@ export function createPrintedBatchWorkspace(deps) {
   }
 
   function renderOrderRows(list) {
-    const query = state.search.trim().toLowerCase();
-    const shown = list.filter((group) => matchesSearch(group, query));
+    const shown = visibleGroups(list);
     if (list.length && !shown.length) return `<p class="printed-batch-count">No orders match "${escapeHtml(state.search.trim())}".</p>`;
+    const disabled = state.busy || state.loading;
     return shown.map((group) => {
       const issues = group.items.filter(itemIssue).length;
       const status = issues
@@ -609,18 +786,26 @@ export function createPrintedBatchWorkspace(deps) {
         const design = job.designKey ? KEYCHAIN_DESIGNS[job.designKey].label : "No design";
         return `<span class="printed-row-item">${escapeHtml(design)} · ${escapeHtml(job.name || "?")}${job.copies > 1 ? ` <b>×${job.copies}</b>` : ""}</span>`;
       }).join("");
-      return `<button type="button" class="printed-order-row${group.id === state.selectedId ? " is-selected" : ""}" data-action="select" data-order-id="${escapeHtml(group.id)}" aria-pressed="${group.id === state.selectedId}">
-        <span class="printed-row-top"><strong>${escapeHtml(group.orderNumber || "No order number")}</strong>${status}</span>
-        <span class="printed-row-buyer">${escapeHtml(group.buyerName)}</span>
-        ${lines}
-      </button>`;
+      const isSelected = group.id === state.selectedId;
+      const isChecked = state.checkedOrderIds.has(group.id);
+      const orderLabel = group.orderNumber ? `order ${group.orderNumber}` : "order without order number";
+      return `<div class="printed-order-row${isSelected ? " is-selected" : ""}" role="listitem">
+        <input type="checkbox" class="batch-item-checkbox" data-action="toggle-order" data-order-id="${escapeHtml(group.id)}" aria-label="Select ${escapeHtml(orderLabel)}" ${isChecked ? "checked" : ""} ${disabled ? "disabled" : ""}>
+        <button type="button" class="printed-order-button" data-action="select" data-order-id="${escapeHtml(group.id)}" aria-pressed="${isSelected}">
+          <span class="printed-row-top"><strong>${escapeHtml(group.orderNumber || "No order number")}</strong>${status}</span>
+          <span class="printed-row-buyer">${escapeHtml(group.buyerName)}</span>
+          ${lines}
+        </button>
+      </div>`;
     }).join("");
   }
 
   function render() {
     const list = groups();
+    pruneState(list);
     const selected = list.find((group) => group.id === state.selectedId) || null;
     const disabled = state.busy || state.loading;
+    const selectedCount = state.checkedOrderIds.size;
     root.innerHTML = `
       <section class="printed-batch-workspace">
         <aside class="printed-batch-queue" aria-label="3D printed batch orders">
@@ -630,10 +815,19 @@ export function createPrintedBatchWorkspace(deps) {
               <summary class="batch-tools-toggle" aria-label="3D batch tools"></summary>
               <div class="batch-tools-popover">
                 <div class="batch-tools-actions" role="menu" aria-label="3D batch actions">
-                  <div class="batch-tools-group">
+                  <div class="batch-tools-group" aria-label="Batch output actions">
                     <p class="batch-tools-heading">Batch</p>
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="download-batch-step" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Download Batch STEP Files</span></button>
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="tag-shipstation" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Tag Batch in ShipStation</span></button>
+                  </div>
+                  <div class="batch-tools-group" aria-label="Selected Orders">
+                    <p class="batch-tools-heading">Selected Orders</p>
+                    <button type="button" class="batch-tool-button" role="menuitem" data-action="complete-selected" ${disabled || !selectedCount ? "disabled" : ""}><span class="batch-tool-label">Mark as Complete</span></button>
+                    <button type="button" class="batch-tool-button" role="menuitem" data-action="skip-selected" ${disabled || !selectedCount ? "disabled" : ""}><span class="batch-tool-label">Skip</span></button>
+                    <button type="button" class="batch-tool-button" role="menuitem" data-action="remove-selected" ${disabled || !selectedCount ? "disabled" : ""}><span class="batch-tool-label">Remove from Batch</span></button>
+                  </div>
+                  <div class="batch-tools-group batch-tools-group-danger" aria-label="Danger zone">
+                    <p class="batch-tools-heading">Danger Zone</p>
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Complete Batch</span></button>
                   </div>
                 </div>
@@ -647,7 +841,11 @@ export function createPrintedBatchWorkspace(deps) {
             <span class="visually-hidden">Search 3D batch orders</span>
             <input type="search" data-action="search" placeholder="Search orders..." value="${escapeHtml(state.search)}">
           </label>
-          <div class="printed-order-list">
+          <div class="batch-selection-bar">
+            <label><input type="checkbox" data-action="select-all"> Select All</label>
+            <output class="printed-selected-count" aria-live="polite">${selectedCount} selected</output>
+          </div>
+          <div class="printed-order-list" role="list">
             ${renderOrderRows(list)}
             ${!state.loading && !list.length && !state.loadError ? `<p class="printed-empty">No orders yet. On the Orders page, check 3D printed orders and choose Add Checked to 3D Printed Batch.</p>` : ""}
           </div>
@@ -682,6 +880,7 @@ export function createPrintedBatchWorkspace(deps) {
           ` : `<div class="printed-empty"><h2>No order selected</h2><p>Select an order on the left.</p></div>`}
         </section>
       </section>`;
+    syncSelectionUi(list);
   }
 
   root.addEventListener("click", (event) => {
@@ -703,6 +902,12 @@ export function createPrintedBatchWorkspace(deps) {
       void download(items(), { title: "Building Batch STEP Files", label: "batch", zipName: `3d-printed-batch-${zipStamp()}.zip` });
     } else if (action === "tag-shipstation") {
       void tagInShipStation();
+    } else if (action === "complete-selected") {
+      void actOnSelectedOrders("complete");
+    } else if (action === "skip-selected") {
+      void actOnSelectedOrders("skip");
+    } else if (action === "remove-selected") {
+      void actOnSelectedOrders("remove");
     } else if (action === "complete-batch") {
       void completeBatch();
     } else if (selected && action === "download-order-3mf") {
@@ -733,16 +938,40 @@ export function createPrintedBatchWorkspace(deps) {
   });
 
   root.addEventListener("input", (event) => {
-    if (event.target.dataset?.action !== "search") return;
-    state.search = event.target.value;
-    const listEl = root.querySelector(".printed-order-list");
-    // Redraw only the rows so the search box keeps focus.
-    if (listEl) listEl.innerHTML = renderOrderRows(groups()) + (groups().length ? "" : listEl.querySelector(".printed-empty")?.outerHTML || "");
+    const action = event.target.dataset?.action;
+    if (action === "search") {
+      state.search = event.target.value;
+      const list = groups();
+      const listEl = root.querySelector(".printed-order-list");
+      // Redraw only the rows so the search box keeps focus.
+      if (listEl) listEl.innerHTML = renderOrderRows(list) + (list.length ? "" : listEl.querySelector(".printed-empty")?.outerHTML || "");
+      syncSelectionUi(list);
+    } else if (action === "name") {
+      const card = event.target.closest("[data-item-id]");
+      if (card?.dataset.itemId) state.draftNames.set(card.dataset.itemId, event.target.value);
+    }
   });
 
   root.addEventListener("change", (event) => {
     const target = event.target;
-    if (target.dataset?.action !== "design") return;
+    const action = target.dataset?.action;
+    if (action === "toggle-order") {
+      const orderId = target.dataset.orderId;
+      if (!orderId) return;
+      if (target.checked) state.checkedOrderIds.add(orderId);
+      else state.checkedOrderIds.delete(orderId);
+      syncSelectionUi();
+      return;
+    }
+    if (action === "select-all") {
+      for (const group of visibleGroups()) {
+        if (target.checked) state.checkedOrderIds.add(group.id);
+        else state.checkedOrderIds.delete(group.id);
+      }
+      syncSelectionUi();
+      return;
+    }
+    if (action !== "design") return;
     const card = target.closest("[data-item-id]");
     const item = items().find((candidate) => candidate.id === card?.dataset.itemId);
     if (item) void saveDesign(item, target.value);
@@ -778,10 +1007,14 @@ export function createPrintedBatchWorkspace(deps) {
       void load();
     },
     reset() {
+      state.batchId = null;
       state.snapshot = null;
       state.methods = new Map();
       state.selectedId = null;
+      state.checkedOrderIds.clear();
+      state.draftNames.clear();
       state.buildIssues.clear();
+      state.search = "";
       root.innerHTML = "";
     },
   };

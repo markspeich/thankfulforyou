@@ -2084,7 +2084,7 @@ button {
   font-weight: 700;
 }
 
-button:hover:not(:disabled):not(.order-item):not(.database-order-row-button):not(.printed-order-row):not(.printed-button):not(.printed-file-link):not(.batch-tool-button):not(.confirmation-dialog-button):not(.confirmation-dialog-close) {
+button:hover:not(:disabled):not(.order-item):not(.database-order-row-button):not(.printed-order-row):not(.printed-order-button):not(.printed-button):not(.printed-file-link):not(.batch-tool-button):not(.confirmation-dialog-button):not(.confirmation-dialog-close) {
   background: var(--button-enabled-hover);
 }
 
@@ -4596,10 +4596,12 @@ button:disabled {
 .printed-search input { width: 100%; min-height: 38px; padding: 8px 10px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 12px; font: inherit; }
 .printed-batch-count { margin: 0; color: var(--muted); font-size: .86rem; }
 .printed-order-list { display: grid; gap: 8px; }
-.printed-order-row { display: grid; gap: 3px; width: 100%; padding: 10px 12px; text-align: left; color: var(--ink); border: 1px solid var(--line); border-radius: 9px; background: #fff; cursor: pointer; }
-.printed-order-row:hover { color: var(--ink); background: #f3f8f9; border-color: #b9d3da; }
-.printed-order-row.is-selected, .printed-order-row.is-selected:hover { color: var(--ink); border-color: #00807c; background: #eaf7f6; box-shadow: inset 3px 0 0 #00807c; }
-.printed-order-row:focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; }
+.printed-order-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; gap: 8px; padding: 0 0 0 10px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.printed-order-row:hover { background: #f3f8f9; border-color: #b9d3da; }
+.printed-order-row.is-selected, .printed-order-row.is-selected:hover { border-color: #00807c; background: #eaf7f6; box-shadow: inset 3px 0 0 #00807c; }
+.printed-order-button { display: grid; gap: 3px; width: 100%; min-height: 0; padding: 10px 12px 10px 2px; text-align: left; color: var(--ink); background: transparent; border: 0; border-radius: 0 8px 8px 0; cursor: pointer; font-weight: 400; }
+.printed-order-button:hover, .printed-order-button:focus-visible { color: var(--ink); background: transparent; }
+.printed-order-button:focus-visible { outline: 2px solid var(--button-focus); outline-offset: -2px; }
 .printed-row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .printed-row-buyer { color: var(--muted); font-size: .8rem; }
 .printed-row-item { font-size: .82rem; font-weight: 400; overflow-wrap: anywhere; }

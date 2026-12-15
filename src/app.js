@@ -717,6 +717,11 @@ const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBat
     close: () => closeWorkingOperationDialog(),
     error: (error, fallback) => showActionOperationError(error, fallback),
     confirm: (options) => showConfirmationDialog(options),
+    onClose: (handler) => {
+      if (pasteSummaryDialog instanceof HTMLDialogElement && typeof handler === "function") {
+        pasteSummaryDialog.addEventListener("close", handler, { once: true });
+      }
+    },
   },
 }) : null;
 
@@ -6668,7 +6673,7 @@ function ensureOperationMetricSlots(count) {
   }
   return slots;
 }
-function completeOperationDialog({ title, description, metrics = [], marketplaceRows = [] }) {
+function completeOperationDialog({ title, description, metrics = [], marketplaceRows = [], isError = false }) {
   if (!(pasteSummaryDialog instanceof HTMLDialogElement)) return;
   pasteSummaryTitle.textContent = title; pasteSummaryDescription.textContent = description;
   const slots = ensureOperationMetricSlots(Math.max(3, metrics.length));
@@ -6694,7 +6699,7 @@ function completeOperationDialog({ title, description, metrics = [], marketplace
     return tableRow;
   }));
   marketplaceImportSummary.hidden = marketplaceRows.length === 0;
-  pasteSummaryDialog.querySelector(".batch-summary-card").dataset.operationState = "complete";
+  pasteSummaryDialog.querySelector(".batch-summary-card").dataset.operationState = isError ? "error" : "complete";
   if (!pasteSummaryDialog.open) pasteSummaryDialog.showModal();
 }
 function getPasteFailurePresentation(error, fallbackMessage) {
