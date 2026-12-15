@@ -3,6 +3,9 @@ import { readLocalSupabaseEnv, spawnCommand } from "../supabase_env.mjs";
 
 const PRODUCTION_PROJECT_REF = "oezjskcygvfyezvoulzw";
 const PRODUCTION_SUPABASE_URL = `https://${PRODUCTION_PROJECT_REF}.supabase.co`;
+// Etsy receipt ids are digits; Amazon order ids are 3-7-7 digit groups. Workspace ids are uuids or simple slugs.
+const ORDER_NUMBER_PATTERN = /^(?:\d{4,20}|\d{3}-\d{7}-\d{7})$/;
+const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
 export function parseArgs(argv) {
   const args = { workspaceId: "", orderNumber: "", target: "" };
@@ -14,6 +17,8 @@ export function parseArgs(argv) {
   }
   if (!args.orderNumber) throw new Error("--order-number is required.");
   if (!args.workspaceId) throw new Error("--workspace-id is required.");
+  if (!ORDER_NUMBER_PATTERN.test(args.orderNumber)) throw new Error("--order-number must be an Etsy receipt id or an Amazon order id.");
+  if (!WORKSPACE_ID_PATTERN.test(args.workspaceId)) throw new Error("--workspace-id may only contain letters, digits and dashes.");
   if (!["local", "production"].includes(args.target)) throw new Error("--target must be local or production.");
   return args;
 }
@@ -40,7 +45,9 @@ function ensureProductionLink() {
   }
 }
 
+// Both identifiers are validated by parseArgs, so they cannot carry SQL; quotes are escaped as a second guard.
 export function buildProductionQuery({ workspaceId, orderNumber }) {
+  if (!ORDER_NUMBER_PATTERN.test(orderNumber) || !WORKSPACE_ID_PATTERN.test(workspaceId)) throw new Error("Invalid identifiers.");
   const escapedWorkspaceId = workspaceId.replace(/'/g, "''");
   const escapedOrderNumber = orderNumber.replace(/'/g, "''");
   return `select row_to_json(attempt) from (select * from public.etsy_import_attempts where workspace_id = '${escapedWorkspaceId}' and order_number = '${escapedOrderNumber}' order by attempted_at desc, id desc) attempt;`;
@@ -48,7 +55,8 @@ export function buildProductionQuery({ workspaceId, orderNumber }) {
 
 function runProductionQuery({ workspaceId, orderNumber }) {
   const sql = buildProductionQuery({ workspaceId, orderNumber });
-  const result = spawnCommand("npx", ["supabase", "db", "query", "--linked", "--output", "json", sql], { encoding: "utf8" });
+  // Read-only transaction: the database rejects any write this query might attempt.
+  const result = spawnCommand("npx", ["supabase", "db", "query", "--remote", "--read-only", "--output-format", "json", sql], { encoding: "utf8" });
   if (result.status !== 0) {
     process.stderr.write(result.stderr || result.stdout);
     throw new Error("Production SQL query failed.");

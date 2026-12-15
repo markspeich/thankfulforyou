@@ -16,3 +16,15 @@ describe("Etsy import attempts admin CLI", () => {
       .toContain("where workspace_id = 'workspace-1' and order_number = '1001'");
   });
 });
+
+describe("Etsy import attempts admin CLI input checks", () => {
+  it("rejects identifiers that could carry SQL", () => {
+    expect(() => parseArgs(["--workspace-id=workspace-1", "--order-number=1001'; delete from x; --", "--target=production"])).toThrow("--order-number");
+    expect(() => parseArgs(["--workspace-id=w' or '1'='1", "--order-number=1001", "--target=production"])).toThrow("--workspace-id");
+    expect(() => buildProductionQuery({ workspaceId: "workspace-1", orderNumber: "x" })).toThrow("Invalid");
+  });
+
+  it("accepts Amazon order ids", () => {
+    expect(parseArgs(["--workspace-id=workspace-1", "--order-number=111-2222222-3333333", "--target=local"]).orderNumber).toBe("111-2222222-3333333");
+  });
+});
