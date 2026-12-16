@@ -22,7 +22,7 @@
       "destination": "/api/layout_analyze"
     },
     {
-      "source": "/(orders|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings)(/.*)?",
+      "source": "/(orders|dashboard|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings)(/.*)?",
       "destination": "/index.html"
     }
   ],
@@ -30,10 +30,17 @@
     {
       "path": "/api/cron/import-orders",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/sync-sales-metrics",
+      "schedule": "0 * * * *"
     }
   ],
   "functions": {
     "api/cron/import-orders.js": {
+      "maxDuration": 300
+    },
+    "api/cron/sync-sales-metrics.js": {
       "maxDuration": 300
     },
     "api/etsy-connection.js": {

@@ -194,6 +194,7 @@ import {
 } from "./app-routes.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
+import { createDashboardWorkspace } from "./dashboard-workspace.js";
 import { buildMarketplaceOrderUrlForSource, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
 import { buildKeychainMesh, buildKeychainPrintMesh, buildKeychainStep } from "./keychains/keychain-client.js";
 
@@ -276,9 +277,11 @@ const fontsWorkspace = document.querySelector("#fontsWorkspace");
 const fixedDesignsWorkspace = document.querySelector("#fixedDesignsWorkspace");
 const sizeGuideWorkspace = document.querySelector("#sizeGuideWorkspace");
 const listingsWorkspace = document.querySelector("#listingsWorkspace");
+const dashboardWorkspace = document.querySelector("#dashboardWorkspace");
 const printedBatchWorkspace = document.querySelector("#printedBatchWorkspace");
 const orderWorkspaceButton = document.querySelector("#orderWorkspaceButton");
 const databaseOrdersWorkspaceButton = document.querySelector("#databaseOrdersWorkspaceButton");
+const dashboardWorkspaceButton = document.querySelector("#dashboardWorkspaceButton");
 const presetWorkspaceButton = document.querySelector("#presetWorkspaceButton");
 const fontWorkspaceButton = document.querySelector("#fontWorkspaceButton");
 const fixedDesignsWorkspaceButton = document.querySelector("#fixedDesignsWorkspaceButton");
@@ -719,6 +722,22 @@ const listingsWorkspaceController = listingsWorkspace ? createListingsWorkspace(
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
   onSelect(id) { writeAppRoute({ workspace: "listings", itemId: id }); },
 }) : null;
+const dashboardWorkspaceController = dashboardWorkspace ? createDashboardWorkspace({
+  root: dashboardWorkspace,
+  getAccessToken: () => productionBatchAccessToken,
+  onAccessToken(token) { productionBatchAccessToken = token; },
+  onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
+  dialogs: {
+    start: (options) => startOperationDialog(options),
+    close: () => closeWorkingOperationDialog(),
+    error: (error, fallback) => showActionOperationError(error, fallback),
+    onClose: (handler) => {
+      if (pasteSummaryDialog instanceof HTMLDialogElement && typeof handler === "function") {
+        pasteSummaryDialog.addEventListener("close", handler, { once: true });
+      }
+    },
+  },
+}) : null;
 const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBatchWorkspace({
   root: printedBatchWorkspace,
   getAccessToken: () => productionBatchAccessToken,
@@ -1028,6 +1047,7 @@ function handleProductionBatchAuthenticationRequired(detail = "Production batch 
   resetEtsySessionRequest(null);
   resetAmazonSessionRequest(null);
   listingsWorkspaceController?.reset();
+  dashboardWorkspaceController?.reset();
   printedBatchWorkspaceController?.reset();
   disableProductionBatchSync(detail);
   showProductionBatchSignIn(detail);
@@ -1183,6 +1203,7 @@ async function handleProductionBatchSignOut() {
   resetEtsySessionRequest(null);
   resetAmazonSessionRequest(null);
   listingsWorkspaceController?.reset();
+  dashboardWorkspaceController?.reset();
   printedBatchWorkspaceController?.reset();
 
   try {
@@ -12731,10 +12752,11 @@ async function deleteSelectedFixedDesign() {
 function setActiveWorkspace(workspace, options = {}) {
   const { updateRoute = true, replaceRoute = false } = options;
   const hasRouteItemId = Object.prototype.hasOwnProperty.call(options, "routeItemId");
-  activeWorkspace = ["orders", "databaseOrders", "printedBatch", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
+  activeWorkspace = ["orders", "databaseOrders", "dashboard", "printedBatch", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
   appShell.dataset.workspace = activeWorkspace;
   ordersWorkspace.hidden = activeWorkspace !== "orders";
   databaseOrdersWorkspace.hidden = activeWorkspace !== "databaseOrders";
+  if (dashboardWorkspace) dashboardWorkspace.hidden = activeWorkspace !== "dashboard";
   presetsWorkspace.hidden = activeWorkspace !== "presets";
   fontsWorkspace.hidden = activeWorkspace !== "fonts";
   fixedDesignsWorkspace.hidden = activeWorkspace !== "fixedDesigns";
@@ -12746,6 +12768,7 @@ function setActiveWorkspace(workspace, options = {}) {
   }
   orderWorkspaceButton.classList.toggle("is-active", activeWorkspace === "orders");
   databaseOrdersWorkspaceButton.classList.toggle("is-active", activeWorkspace === "databaseOrders");
+  dashboardWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "dashboard");
   presetWorkspaceButton.classList.toggle("is-active", activeWorkspace === "presets");
   fontWorkspaceButton.classList.toggle("is-active", activeWorkspace === "fonts");
   fixedDesignsWorkspaceButton.classList.toggle("is-active", activeWorkspace === "fixedDesigns");
@@ -12755,6 +12778,7 @@ function setActiveWorkspace(workspace, options = {}) {
   printedBatchWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "printedBatch"));
   orderWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "orders"));
   databaseOrdersWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "databaseOrders"));
+  dashboardWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "dashboard"));
   presetWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "presets"));
   fontWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "fonts"));
   fixedDesignsWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "fixedDesigns"));
@@ -12788,6 +12812,9 @@ function setActiveWorkspace(workspace, options = {}) {
   }
   if (activeWorkspace === "listings" && productionBatchAccessToken) {
     void listingsWorkspaceController?.open(options.routeItemId || null);
+  }
+  if (activeWorkspace === "dashboard" && productionBatchAccessToken) {
+    void dashboardWorkspaceController?.open();
   }
   if (activeWorkspace === "printedBatch" && productionBatchAccessToken) {
     printedBatchWorkspaceController?.open(options.routeItemId || null);
@@ -15712,6 +15739,9 @@ orderWorkspaceButton.addEventListener("click", () => {
 databaseOrdersWorkspaceButton.addEventListener("click", () => {
   setActiveWorkspace("databaseOrders", { routeItemId: null });
 });
+dashboardWorkspaceButton?.addEventListener("click", () => {
+  setActiveWorkspace("dashboard", { routeItemId: null });
+});
 pasteOrdersButton?.addEventListener("click", () => {
   ordersToolsMenu?.removeAttribute("open");
   void importOrdersFromClipboard();
@@ -16377,6 +16407,8 @@ if (appRouteWriteCount === 0) {
     replaceRoute: window.location.pathname === "/",
     route: initialAppRoute,
   });
+} else if (activeWorkspace === "dashboard" && productionBatchAccessToken) {
+  void dashboardWorkspaceController?.open();
 }
 completeOperationDialog({ title: "Workspace Ready", description: "The production workspace finished loading.", metrics: [{ label: "Batch designs", value: orders.length }, { label: "Orders loaded", value: databaseOrders.length }] });
 const workspaceReadyDialogVersion = operationDialogVersion;

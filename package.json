@@ -18,6 +18,7 @@
     "db:prod:order:inspect": "node tools/db_admin/order_inspect.mjs",
     "db:etsy:attempts": "node tools/db_admin/etsy_import_attempts.mjs",
     "db:prod:migrations:check": "node tools/check_migration_drift.mjs",
+    "sales:backfill:2026": "node tools/run_with_supabase_env.mjs --env remote -- node tools/backfill_sales_metrics.mjs --since=2026-01-01",
     "supabase:start:local": "node tools/supabase_start_local.mjs",
     "supabase:status:local": "node tools/supabase_status_local.mjs",
     "supabase:stop:local": "node tools/supabase_stop_local.mjs",

@@ -1,0 +1,182 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  aggregateDashboardMetrics,
+  aggregateOpenQueue,
+  computeDashboardWindows,
+} from "../../api/_lib/dashboard-metrics.js";
+import { createDashboardMetricsHandler } from "../../api/dashboard-metrics.js";
+
+function createResponse() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: undefined,
+    status(code) { this.statusCode = code; return this; },
+    setHeader(k, v) { this.headers[k] = v; },
+    json(payload) { this.body = payload; },
+  };
+}
+
+describe("Dashboard metrics aggregation & API", () => {
+  it("computes Item Subtotal KPIs, prior-period deltas, channel mix, production lines, top products, and refunds", () => {
+    const now = new Date("2026-12-16T18:00:00.000Z");
+    const windows = computeDashboardWindows({ range: "7d", now, timeZone: "America/Chicago" });
+
+    const currentOrders = [
+      {
+        id: "o1",
+        marketplace: "etsy",
+        order_date: "2026-12-15T16:00:00.000Z",
+        status: "shipped",
+        subtotal_cents: 3000,
+        shipping_cents: 500,
+        discount_cents: 0,
+        tax_cents: 250,
+        grand_total_cents: 3750,
+        refunded_cents: 0,
+        item_count: 1,
+        unit_count: 2,
+      },
+      {
+        id: "o2",
+        marketplace: "amazon",
+        order_date: "2026-12-16T15:00:00.000Z",
+        status: "paid",
+        subtotal_cents: 2000,
+        shipping_cents: 0,
+        discount_cents: 200,
+        tax_cents: 160,
+        grand_total_cents: 2160,
+        refunded_cents: 0,
+        item_count: 1,
+        unit_count: 1,
+      },
+      {
+        id: "o3",
+        marketplace: "etsy",
+        order_date: "2026-12-14T15:00:00.000Z",
+        status: "canceled",
+        subtotal_cents: 1800,
+        shipping_cents: 400,
+        discount_cents: 0,
+        tax_cents: 0,
+        grand_total_cents: 2200,
+        refunded_cents: 1800,
+        item_count: 1,
+        unit_count: 1,
+      },
+    ];
+
+    const previousOrders = [
+      {
+        id: "p1",
+        marketplace: "etsy",
+        order_date: "2026-12-08T16:00:00.000Z",
+        status: "shipped",
+        subtotal_cents: 2500,
+        shipping_cents: 500,
+        discount_cents: 0,
+        tax_cents: 200,
+        grand_total_cents: 3200,
+        refunded_cents: 0,
+        item_count: 1,
+        unit_count: 2,
+      },
+    ];
+
+    const currentItems = [
+      {
+        sales_order_id: "o1",
+        marketplace: "etsy",
+        listing_id: "123",
+        sku: "ACRYLIC-1",
+        listing_key: "sku:ACRYLIC-1",
+        title: "Custom Acrylic Reel",
+        production_method: "acrylic",
+        quantity: 2,
+        unit_price_cents: 1500,
+        line_total_cents: 3000,
+      },
+      {
+        sales_order_id: "o2",
+        marketplace: "amazon",
+        listing_id: "456",
+        sku: "PRINT-1",
+        listing_key: "sku:PRINT-1",
+        title: "3D Nurse Reel",
+        production_method: "printed",
+        quantity: 1,
+        unit_price_cents: 2200,
+        line_total_cents: 2200,
+      },
+    ];
+
+    const openQueue = aggregateOpenQueue({
+      openOrderItems: [
+        { id: "i1", order_number: "9001", quantity: 2, ship_by_date: "2026-12-15", production_tags: ["Laser Cut Acrylic"] },
+        { id: "i2", order_number: "9002", quantity: 1, ship_by_date: "2026-12-16", production_tags: ["3d Printed"] },
+        { id: "i3", order_number: "9003", quantity: 1, ship_by_date: "2026-12-17", production_tags: [] },
+      ],
+      listingMethods: new Map(),
+      todayKey: windows.localTodayKey,
+      tomorrowKey: windows.localTomorrowKey,
+    });
+
+    const metrics = aggregateDashboardMetrics({
+      windows,
+      channel: "all",
+      currentOrders,
+      previousOrders,
+      currentItems,
+      openQueue,
+    });
+
+    // Item subtotal excludes shipping/tax and excludes canceled order o3.
+    expect(metrics.revenueDefinition).toBe("item_subtotal");
+    expect(metrics.kpis.revenueCents).toBe(5000);
+    expect(metrics.kpis.orders).toBe(2);
+    expect(metrics.kpis.units).toBe(3);
+    expect(metrics.kpis.aovCents).toBe(2500);
+    expect(metrics.kpis.deltas.revenuePct).toBe(100);
+    expect(metrics.refunds).toEqual({ count: 1, amountCents: 1800, ratePct: 33.3 });
+    expect(metrics.channels.etsy.revenueCents).toBe(3000);
+    expect(metrics.channels.amazon.revenueCents).toBe(2000);
+    expect(metrics.productionLines.acrylic).toEqual({ revenueCents: 3000, units: 2 });
+    expect(metrics.productionLines.printed).toEqual({ revenueCents: 2000, units: 1 });
+    expect(metrics.topProducts[0]).toMatchObject({ title: "Custom Acrylic Reel", revenueCents: 3000, units: 2 });
+    expect(metrics.queue).toEqual({
+      openOrders: 3,
+      openUnits: 4,
+      acrylicOrders: 1,
+      printedOrders: 1,
+      needsTagOrders: 1,
+      shipBy: { overdue: 1, dueToday: 1, dueTomorrow: 1, later: 0, unscheduled: 0 },
+    });
+  });
+
+  it("validates HTTP method, range, channel, and auth in /api/dashboard-metrics", async () => {
+    const loadMetrics = vi.fn().mockResolvedValue({ range: "30d", channel: "etsy", kpis: { revenueCents: 1000 } });
+    const handler = createDashboardMetricsHandler({
+      resolveAuth: vi.fn().mockResolvedValue({ workspaceId: "ws-1", userId: "u-1" }),
+      loadMetrics,
+    });
+
+    const badMethod = createResponse();
+    await handler({ method: "POST", query: {} }, badMethod);
+    expect(badMethod.statusCode).toBe(405);
+
+    const badRange = createResponse();
+    await handler({ method: "GET", query: { range: "999d" } }, badRange);
+    expect(badRange.statusCode).toBe(400);
+
+    const ok = createResponse();
+    await handler({ method: "GET", query: { range: "30d", channel: "etsy" } }, ok);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers["Cache-Control"]).toBe("no-store");
+    expect(loadMetrics).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: "ws-1",
+      range: "30d",
+      channel: "etsy",
+    }));
+  });
+});

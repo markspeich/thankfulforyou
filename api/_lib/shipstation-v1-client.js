@@ -211,6 +211,48 @@ export function createShipStationV1Client({
       }));
   }
 
+  async function* iterateOrders({
+    storeId = null,
+    orderDateStart = null,
+    orderDateEnd = null,
+    modifyDateStart = null,
+    modifyDateEnd = null,
+    orderStatus = null,
+    pageSize = 500,
+    maxPages = 500,
+    signal,
+  } = {}) {
+    const normalizedPageSize = Math.min(Math.max(Math.trunc(Number(pageSize) || 500), 1), 500);
+    for (let page = 1; page <= maxPages; page += 1) {
+      const params = new URLSearchParams({
+        pageSize: String(normalizedPageSize),
+        page: String(page),
+      });
+      if (storeId != null && String(storeId).trim()) params.set("storeId", String(storeId).trim());
+      if (typeof orderDateStart === "string" && orderDateStart.trim()) params.set("orderDateStart", orderDateStart.trim());
+      if (typeof orderDateEnd === "string" && orderDateEnd.trim()) params.set("orderDateEnd", orderDateEnd.trim());
+      if (typeof modifyDateStart === "string" && modifyDateStart.trim()) params.set("modifyDateStart", modifyDateStart.trim());
+      if (typeof modifyDateEnd === "string" && modifyDateEnd.trim()) params.set("modifyDateEnd", modifyDateEnd.trim());
+      if (typeof orderStatus === "string" && orderStatus.trim()) params.set("orderStatus", orderStatus.trim());
+
+      const payload = await request({
+        path: `/orders?${params.toString()}`,
+        method: "GET",
+        signal,
+      });
+      if (!payload || typeof payload !== "object" || !Array.isArray(payload.orders)) {
+        throw new ShipStationV1Error("invalid_response");
+      }
+      for (const order of payload.orders) {
+        if (order && typeof order === "object") yield order;
+      }
+      const totalPages = Number(payload.pages);
+      if (!payload.orders.length || (Number.isInteger(totalPages) && page >= totalPages) || payload.orders.length < normalizedPageSize) {
+        return;
+      }
+    }
+  }
+
   async function refreshStore({ storeId = null, refreshDate = null, signal } = {}) {
     const params = new URLSearchParams();
     if (storeId != null && String(storeId).trim()) {
@@ -261,10 +303,29 @@ export function createShipStationV1Client({
 
   return Object.freeze({
     listActiveStores,
+    iterateOrders,
     refreshStore,
     getRefreshStatus,
     wait,
   });
+}
+
+export function findAmazonStoreIds(stores = [], env = process.env) {
+  const explicitRaw = typeof env?.SHIPSTATION_V1_AMAZON_STORE_IDS === "string"
+    ? env.SHIPSTATION_V1_AMAZON_STORE_IDS.trim()
+    : "";
+  if (explicitRaw) {
+    const ids = [...new Set(explicitRaw.split(",").map((part) => part.trim()).filter(Boolean))];
+    if (ids.some((id) => !/^\d+$/.test(id))) {
+      throw new ShipStationV1Error("configuration");
+    }
+    return ids;
+  }
+
+  return (Array.isArray(stores) ? stores : [])
+    .filter((store) => /amazon/i.test(`${store?.marketplaceName || ""} ${store?.storeName || ""}`))
+    .map((store) => String(store.storeId))
+    .filter(Boolean);
 }
 
 export async function triggerShipStationStoreRefresh({

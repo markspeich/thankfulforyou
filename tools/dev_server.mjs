@@ -38,7 +38,7 @@ const contentTypes = {
   ".wasm": "application/wasm",
 };
 const presetSnapshots = new Map();
-const appRouteRoots = new Set(["orders", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings"]);
+const appRouteRoots = new Set(["orders", "dashboard", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings"]);
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
@@ -191,6 +191,8 @@ const server = createServer(async (request, response) => {
     || requestUrl.pathname === "/api/etsy-connection"
     || requestUrl.pathname === "/api/etsy-callback"
     || requestUrl.pathname === "/api/cron/import-orders"
+    || requestUrl.pathname === "/api/cron/sync-sales-metrics"
+    || requestUrl.pathname === "/api/dashboard-metrics"
   ) {
     const requestId = randomUUID();
     const startedAt = Date.now();
@@ -222,6 +224,8 @@ const server = createServer(async (request, response) => {
         "/api/etsy-connection": "../api/etsy-connection.js",
         "/api/etsy-callback": "../api/etsy-callback.js",
         "/api/cron/import-orders": "../api/cron/import-orders.js",
+        "/api/cron/sync-sales-metrics": "../api/cron/sync-sales-metrics.js",
+        "/api/dashboard-metrics": "../api/dashboard-metrics.js",
       };
       const modulePath = modulePathByPathname[requestUrl.pathname];
       const { default: handler } = await import(modulePath);

@@ -1,0 +1,766 @@
+import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
+import { fetchDashboardMetrics } from "./dashboard-api.js";
+
+const RANGE_OPTIONS = [
+  { id: "today", label: "Today" },
+  { id: "7d", label: "7D" },
+  { id: "30d", label: "30D" },
+  { id: "mtd", label: "This Month" },
+  { id: "ytd", label: "YTD" },
+];
+
+const CHANNEL_OPTIONS = [
+  { id: "all", label: "All" },
+  { id: "etsy", label: "Etsy" },
+  { id: "amazon", label: "Amazon" },
+];
+
+const METRIC_OPTIONS = [
+  { id: "revenue", label: "Revenue" },
+  { id: "orders", label: "Orders" },
+  { id: "units", label: "Units" },
+];
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatMoney(cents) {
+  const dollars = Number(cents || 0) / 100;
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: Math.abs(dollars) >= 1000 ? 0 : 2,
+    maximumFractionDigits: Math.abs(dollars) >= 1000 ? 0 : 2,
+  }).format(dollars);
+}
+
+function formatExactMoney(cents) {
+  const dollars = Number(cents || 0) / 100;
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(dollars);
+}
+
+function formatInteger(value) {
+  return new Intl.NumberFormat("en-US").format(Math.round(Number(value || 0)));
+}
+
+function formatRelativeTime(isoString, nowMs = Date.now()) {
+  if (!isoString) return "Not run yet";
+  const ts = Date.parse(isoString);
+  if (!Number.isFinite(ts)) return "Not run yet";
+  const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 48) return `${diffHr}h ago`;
+  const diffDays = Math.round(diffHr / 24);
+  return `${diffDays}d ago`;
+}
+
+function renderDeltaBadge(pct) {
+  if (pct == null || !Number.isFinite(Number(pct))) {
+    return `<span class="dashboard-delta is-neutral">—</span>`;
+  }
+  const num = Number(pct);
+  const cls = num >= 0 ? "is-positive" : "is-negative";
+  return `<span class="dashboard-delta ${cls}">${num >= 0 ? "+" : ""}${num.toFixed(1)}%</span>`;
+}
+
+function renderJobPill(job) {
+  if (!job) {
+    return `<span class="dashboard-job-pill is-idle">Not run yet</span>`;
+  }
+  if (job.status === "completed") {
+    return `<span class="dashboard-job-pill is-healthy">Healthy</span>`;
+  }
+  if (job.status === "completed_with_issues") {
+    return `<span class="dashboard-job-pill is-warning">Issues</span>`;
+  }
+  return `<span class="dashboard-job-pill is-error">Failed</span>`;
+}
+
+function describeOrderImportJob(job) {
+  if (!job) return "Waiting for first scheduled run";
+  const when = formatRelativeTime(job.finishedAt || job.startedAt);
+  const etsyCount = Number(job.summary?.etsy?.imported || 0);
+  const amazonCount = Number(job.summary?.amazon?.importedItems || 0);
+  const parts = [`Last run ${when}`];
+  if (etsyCount || amazonCount) {
+    parts.push(`+${amazonCount} Amazon, +${etsyCount} Etsy`);
+  }
+  return parts.join(" · ");
+}
+
+function describeSalesSyncJob(job, syncState) {
+  if (!job) {
+    return syncState?.backfillCompletedThrough
+      ? `Backfilled through ${syncState.backfillCompletedThrough.slice(0, 10)}`
+      : "Waiting for first hourly sync";
+  }
+  const when = formatRelativeTime(job.finishedAt || job.startedAt);
+  const etsyOrders = Number(job.summary?.etsy?.ordersUpserted || 0);
+  const amazonOrders = Number(job.summary?.amazon?.ordersUpserted || 0);
+  const modeLabel = job.summary?.mode === "backfill" ? "backfill" : "14d rolling";
+  return `Last run ${when} · ${modeLabel} (${etsyOrders + amazonOrders} synced)`;
+}
+
+function buildTrendSvg({ series = [], metric = "revenue", channel = "all" }) {
+  const key = metric === "revenue" ? "revenueCents" : metric === "orders" ? "orders" : "units";
+  const points = series.map((pt) => {
+    const etsy = channel === "amazon" ? 0 : Number(pt.etsy?.[key] || 0);
+    const amazon = channel === "etsy" ? 0 : Number(pt.amazon?.[key] || 0);
+    return { label: pt.label, etsy, amazon, total: etsy + amazon };
+  });
+
+  if (!points.length) {
+    return `<p class="dashboard-empty-note">No sales recorded in this period yet.</p>`;
+  }
+
+  const maxVal = Math.max(...points.map((p) => p.total), 1);
+  const niceMax = metric === "revenue"
+    ? Math.max(1000, Math.ceil((maxVal * 1.12) / 1000) * 1000)
+    : Math.max(4, Math.ceil(maxVal * 1.15));
+
+  const slotWidth = points.length > 16 ? 26 : 56;
+  const padL = 62;
+  const padR = 16;
+  const padT = 16;
+  const padB = 34;
+  const width = Math.max(580, padL + padR + points.length * slotWidth);
+  const height = 236;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const actualSlotW = plotW / points.length;
+  const barW = Math.min(34, Math.max(10, actualSlotW * 0.62));
+  const yFor = (val) => padT + plotH - (val / niceMax) * plotH;
+  const labelStep = points.length > 18 ? Math.ceil(points.length / 10) : 1;
+
+  const formatAxis = (val) => {
+    if (metric !== "revenue") return formatInteger(val);
+    const dollars = val / 100;
+    if (dollars >= 1000) return `$${(dollars / 1000).toFixed(1)}k`;
+    return `$${Math.round(dollars)}`;
+  };
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+    const val = niceMax * frac;
+    const y = yFor(val);
+    return `
+      <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" class="dashboard-chart-grid" ${frac === 0 ? "" : 'stroke-dasharray="3 3"'} />
+      <text x="${padL - 8}" y="${y + 4}" text-anchor="end" class="dashboard-chart-axis">${escapeHtml(formatAxis(val))}</text>
+    `;
+  }).join("");
+
+  const bars = points.map((pt, idx) => {
+    const xCenter = padL + actualSlotW * idx + actualSlotW / 2;
+    const x = xCenter - barW / 2;
+    const etsyH = (pt.etsy / niceMax) * plotH;
+    const amzH = (pt.amazon / niceMax) * plotH;
+    const yEtsy = padT + plotH - etsyH;
+    const yAmz = yEtsy - amzH;
+    const showLabel = idx % labelStep === 0 || idx === points.length - 1;
+    return `
+      <g class="dashboard-bar-group" data-point-index="${idx}" tabindex="0" role="group" aria-label="${escapeHtml(pt.label)}">
+        <rect class="dashboard-bar-hit" x="${padL + actualSlotW * idx}" y="${padT}" width="${actualSlotW}" height="${plotH}" rx="4" />
+        ${pt.etsy > 0 ? `<rect class="dashboard-bar-etsy" x="${x}" y="${yEtsy}" width="${barW}" height="${etsyH}" rx="${pt.amazon === 0 ? 3 : 0}" />` : ""}
+        ${pt.amazon > 0 ? `<rect class="dashboard-bar-amazon" x="${x}" y="${yAmz}" width="${barW}" height="${amzH}" rx="3" />` : ""}
+        ${showLabel ? `<text x="${xCenter}" y="${height - 10}" text-anchor="middle" class="dashboard-chart-axis">${escapeHtml(pt.label)}</text>` : ""}
+      </g>
+    `;
+  }).join("");
+
+  return `
+    <svg viewBox="0 0 ${width} ${height}" class="dashboard-trend-svg" role="img" aria-label="Sales performance over time">
+      ${gridLines}
+      ${bars}
+    </svg>
+  `;
+}
+
+export function createDashboardWorkspace({
+  root,
+  getAccessToken,
+  onAccessToken,
+  onAuthenticationRequired,
+  dialogs = {},
+  fetchMetrics = fetchDashboardMetrics,
+} = {}) {
+  const state = {
+    range: "30d",
+    channel: "all",
+    metric: "revenue",
+    productSort: "revenue",
+    loading: false,
+    refreshing: false,
+    error: null,
+    data: null,
+    loadedKey: null,
+    requestId: 0,
+    controller: null,
+  };
+
+  function currentKey() {
+    return `${state.range}:${state.channel}`;
+  }
+
+  function render() {
+    if (!root) return;
+    const data = state.data;
+    const isBusy = state.loading || state.refreshing;
+    const lastOrderImport = data?.jobs?.orderImport;
+    const lastSalesSync = data?.jobs?.salesSync;
+    const subtitleParts = [
+      `Order import: ${lastOrderImport ? formatRelativeTime(lastOrderImport.finishedAt || lastOrderImport.startedAt) : "not run yet"}`,
+      `Metrics sync: ${lastSalesSync ? formatRelativeTime(lastSalesSync.finishedAt || lastSalesSync.startedAt) : "not run yet"}`,
+    ];
+
+    const kpis = data?.kpis || {
+      revenueCents: 0,
+      shippingCents: 0,
+      discountCents: 0,
+      taxCents: 0,
+      grandTotalCents: 0,
+      orders: 0,
+      units: 0,
+      aovCents: 0,
+      deltas: { revenuePct: null, ordersPct: null, unitsPct: null, aovPct: null },
+    };
+    const refunds = data?.refunds || { count: 0, amountCents: 0, ratePct: 0 };
+    const queue = data?.queue || {
+      openOrders: 0,
+      openUnits: 0,
+      acrylicOrders: 0,
+      printedOrders: 0,
+      needsTagOrders: 0,
+      shipBy: { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0 },
+    };
+    const channels = data?.channels || {
+      etsy: { revenueCents: 0, orders: 0, units: 0 },
+      amazon: { revenueCents: 0, orders: 0, units: 0 },
+    };
+    const productionLines = data?.productionLines || {
+      acrylic: { revenueCents: 0, units: 0 },
+      printed: { revenueCents: 0, units: 0 },
+      other: { revenueCents: 0, units: 0 },
+    };
+
+    const totalChannelRev = (channels.etsy?.revenueCents || 0) + (channels.amazon?.revenueCents || 0);
+    const etsyPct = totalChannelRev > 0 ? (channels.etsy.revenueCents / totalChannelRev) * 100 : 0;
+    const amazonPct = totalChannelRev > 0 ? (channels.amazon.revenueCents / totalChannelRev) * 100 : 0;
+
+    const totalLineRev = (productionLines.acrylic?.revenueCents || 0)
+      + (productionLines.printed?.revenueCents || 0)
+      + (productionLines.other?.revenueCents || 0);
+    const acrylicPct = totalLineRev > 0 ? (productionLines.acrylic.revenueCents / totalLineRev) * 100 : 0;
+    const printedPct = totalLineRev > 0 ? (productionLines.printed.revenueCents / totalLineRev) * 100 : 0;
+    const otherPct = totalLineRev > 0 ? (productionLines.other.revenueCents / totalLineRev) * 100 : 0;
+
+    const sortedProducts = [...(data?.topProducts || [])].sort((a, b) => {
+      if (state.productSort === "units") return b.units - a.units || b.revenueCents - a.revenueCents;
+      if (state.productSort === "orders") return b.orders - a.orders || b.revenueCents - a.revenueCents;
+      return b.revenueCents - a.revenueCents || b.units - a.units;
+    });
+
+    const comparisonLabel = data?.period?.comparisonLabel || "vs. prior period";
+    const urgentCount = (queue.shipBy?.overdue || 0) + (queue.shipBy?.dueToday || 0);
+    const urgentLabel = queue.shipBy?.overdue > 0
+      ? `${queue.shipBy.overdue} overdue`
+      : `${queue.shipBy?.dueToday || 0} due today`;
+    const urgentClass = queue.shipBy?.overdue > 0 ? "is-negative" : urgentCount > 0 ? "is-warning" : "is-neutral";
+    const unitsPerOrder = kpis.orders > 0 ? (kpis.units / kpis.orders).toFixed(2) : "0.00";
+
+    const noSalesSyncedYet = Boolean(
+      data
+      && kpis.orders === 0
+      && totalChannelRev === 0
+      && !data.syncState?.etsyLastSyncedAt
+      && !data.syncState?.amazonLastSyncedAt,
+    );
+
+    root.innerHTML = `
+      <div class="dashboard-shell">
+        <header class="dashboard-header">
+          <div class="dashboard-title-block">
+            <div class="database-orders-heading-group">
+              <h1>Dashboard</h1>
+              <button
+                id="dashboardRefreshButton"
+                class="orders-refresh-button"
+                type="button"
+                aria-label="Refresh dashboard"
+                title="${isBusy ? "Refreshing dashboard..." : "Refresh dashboard"}"
+                aria-busy="${String(isBusy)}"
+                ${isBusy || !getAccessToken?.() ? "disabled" : ""}
+              >
+                <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+                  <path d="M20 11a8 8 0 1 0 2 5.5" />
+                  <path d="M20 4v7h-7" />
+                </svg>
+              </button>
+            </div>
+            <p class="dashboard-subtitle">${escapeHtml(subtitleParts.join(" · "))}</p>
+          </div>
+          <div class="dashboard-controls">
+            <div class="dashboard-segmented" role="group" aria-label="Date range">
+              ${RANGE_OPTIONS.map((opt) => `
+                <button
+                  type="button"
+                  class="dashboard-seg-btn"
+                  data-dashboard-range="${opt.id}"
+                  aria-pressed="${String(state.range === opt.id)}"
+                  ${isBusy ? "disabled" : ""}
+                >${escapeHtml(opt.label)}</button>
+              `).join("")}
+            </div>
+            <div class="dashboard-segmented" role="group" aria-label="Marketplace channel">
+              ${CHANNEL_OPTIONS.map((opt) => `
+                <button
+                  type="button"
+                  class="dashboard-seg-btn"
+                  data-dashboard-channel="${opt.id}"
+                  aria-pressed="${String(state.channel === opt.id)}"
+                  ${isBusy ? "disabled" : ""}
+                >${escapeHtml(opt.label)}</button>
+              `).join("")}
+            </div>
+          </div>
+        </header>
+
+        ${state.error ? `
+          <div id="dashboardErrorBanner" class="dashboard-error-banner" role="alert">
+            <p class="dashboard-error-text">Error: ${escapeHtml(state.error)}</p>
+            <button id="dashboardRetryButton" class="batch-tool-button dashboard-retry-btn" type="button">
+              <span class="batch-tool-label">Retry</span>
+            </button>
+          </div>
+        ` : ""}
+
+        ${noSalesSyncedYet && !state.error ? `
+          <div class="dashboard-info-banner" role="status">
+            No historical sales have been synced yet. The hourly sales sync (or the 2026 backfill) will populate Item Revenue, Orders, Units, and Top Products automatically.
+          </div>
+        ` : ""}
+
+        <section class="dashboard-kpi-grid" aria-label="Key business metrics">
+          <article class="dashboard-card dashboard-kpi-card">
+            <div class="dashboard-kpi-head">
+              <span class="dashboard-kpi-label">Item Revenue</span>
+              ${renderDeltaBadge(kpis.deltas?.revenuePct)}
+            </div>
+            <div id="dashboardKpiRevenue" class="dashboard-kpi-value">${escapeHtml(formatMoney(kpis.revenueCents))}</div>
+            <p class="dashboard-kpi-sub">${escapeHtml(comparisonLabel)} · Item subtotal (${escapeHtml(formatMoney(kpis.shippingCents))} shipping)</p>
+          </article>
+
+          <article class="dashboard-card dashboard-kpi-card">
+            <div class="dashboard-kpi-head">
+              <span class="dashboard-kpi-label">Orders</span>
+              ${renderDeltaBadge(kpis.deltas?.ordersPct)}
+            </div>
+            <div id="dashboardKpiOrders" class="dashboard-kpi-value">${escapeHtml(formatInteger(kpis.orders))}</div>
+            <p class="dashboard-kpi-sub">${escapeHtml(comparisonLabel)} · ${escapeHtml(unitsPerOrder)} units/order</p>
+          </article>
+
+          <article class="dashboard-card dashboard-kpi-card">
+            <div class="dashboard-kpi-head">
+              <span class="dashboard-kpi-label">Units Sold</span>
+              ${renderDeltaBadge(kpis.deltas?.unitsPct)}
+            </div>
+            <div id="dashboardKpiUnits" class="dashboard-kpi-value">${escapeHtml(formatInteger(kpis.units))}</div>
+            <p class="dashboard-kpi-sub">${escapeHtml(comparisonLabel)} · Total pieces ordered</p>
+          </article>
+
+          <article class="dashboard-card dashboard-kpi-card">
+            <div class="dashboard-kpi-head">
+              <span class="dashboard-kpi-label">Avg Order Value</span>
+              ${renderDeltaBadge(kpis.deltas?.aovPct)}
+            </div>
+            <div id="dashboardKpiAov" class="dashboard-kpi-value">${escapeHtml(formatExactMoney(kpis.aovCents))}</div>
+            <p class="dashboard-kpi-sub">${escapeHtml(comparisonLabel)} · Item subtotal per order</p>
+          </article>
+
+          <article class="dashboard-card dashboard-kpi-card">
+            <div class="dashboard-kpi-head">
+              <span class="dashboard-kpi-label">Open Queue</span>
+              <span class="dashboard-delta ${urgentClass}">${escapeHtml(urgentLabel)}</span>
+            </div>
+            <div id="dashboardKpiQueue" class="dashboard-kpi-value">${escapeHtml(formatInteger(queue.openOrders))} orders</div>
+            <p class="dashboard-kpi-sub">${escapeHtml(formatInteger(queue.acrylicOrders))} Acrylic · ${escapeHtml(formatInteger(queue.printedOrders))} 3D Printed · ${escapeHtml(formatInteger(queue.needsTagOrders))} Needs Tag</p>
+          </article>
+        </section>
+
+        <section class="dashboard-main-grid">
+          <article class="dashboard-card dashboard-trend-card">
+            <div class="dashboard-card-head">
+              <div>
+                <h2>Sales Performance Over Time</h2>
+                <p class="dashboard-card-sub">${escapeHtml(data?.period?.chartSubtitle || "Item subtotal by marketplace")}</p>
+              </div>
+              <div class="dashboard-segmented" role="group" aria-label="Chart metric">
+                ${METRIC_OPTIONS.map((opt) => `
+                  <button
+                    type="button"
+                    class="dashboard-seg-btn"
+                    data-dashboard-metric="${opt.id}"
+                    aria-pressed="${String(state.metric === opt.id)}"
+                  >${escapeHtml(opt.label)}</button>
+                `).join("")}
+              </div>
+            </div>
+            <div class="dashboard-chart-meta">
+              <div class="dashboard-chart-legend">
+                <span class="dashboard-legend-item ${state.channel === "amazon" ? "is-dimmed" : ""}">
+                  <span class="dashboard-swatch is-etsy"></span> Etsy
+                </span>
+                <span class="dashboard-legend-item ${state.channel === "etsy" ? "is-dimmed" : ""}">
+                  <span class="dashboard-swatch is-amazon"></span> Amazon
+                </span>
+              </div>
+              <span id="dashboardChartTooltip" class="dashboard-chart-tooltip">Hover a bar for exact breakdown</span>
+            </div>
+            <div id="dashboardTrendChart" class="dashboard-chart-scroll">
+              ${buildTrendSvg({ series: data?.series || [], metric: state.metric, channel: state.channel })}
+            </div>
+          </article>
+
+          <div class="dashboard-side-stack">
+            <article class="dashboard-card">
+              <div class="dashboard-card-head">
+                <h2>Channel Mix</h2>
+                <span class="dashboard-mono-muted">${escapeHtml(formatMoney(totalChannelRev))}</span>
+              </div>
+              <div class="dashboard-split-bar" aria-hidden="true">
+                <div class="dashboard-split-segment is-etsy" style="width: ${etsyPct.toFixed(1)}%"></div>
+                <div class="dashboard-split-segment is-amazon" style="width: ${amazonPct.toFixed(1)}%"></div>
+              </div>
+              <div class="dashboard-split-list">
+                <div class="dashboard-split-row">
+                  <span class="dashboard-legend-item"><span class="dashboard-swatch is-etsy"></span> <strong>Etsy</strong> <span class="dashboard-muted">${Math.round(etsyPct)}%</span></span>
+                  <span class="dashboard-mono">${escapeHtml(formatMoney(channels.etsy.revenueCents))} <span class="dashboard-muted">(${escapeHtml(formatInteger(channels.etsy.orders))})</span></span>
+                </div>
+                <div class="dashboard-split-row">
+                  <span class="dashboard-legend-item"><span class="dashboard-swatch is-amazon"></span> <strong>Amazon</strong> <span class="dashboard-muted">${Math.round(amazonPct)}%</span></span>
+                  <span class="dashboard-mono">${escapeHtml(formatMoney(channels.amazon.revenueCents))} <span class="dashboard-muted">(${escapeHtml(formatInteger(channels.amazon.orders))})</span></span>
+                </div>
+              </div>
+            </article>
+
+            <article class="dashboard-card">
+              <div class="dashboard-card-head">
+                <h2>By Production Line</h2>
+                <span class="dashboard-muted">Share of item revenue</span>
+              </div>
+              <div class="dashboard-split-bar" aria-hidden="true">
+                <div class="dashboard-split-segment is-acrylic" style="width: ${acrylicPct.toFixed(1)}%"></div>
+                <div class="dashboard-split-segment is-printed" style="width: ${printedPct.toFixed(1)}%"></div>
+                <div class="dashboard-split-segment is-other" style="width: ${otherPct.toFixed(1)}%"></div>
+              </div>
+              <div class="dashboard-split-list">
+                <div class="dashboard-split-row">
+                  <span class="dashboard-legend-item"><span class="dashboard-swatch is-acrylic"></span> <strong>Laser Cut Acrylic</strong></span>
+                  <span class="dashboard-mono">${escapeHtml(formatMoney(productionLines.acrylic.revenueCents))} <span class="dashboard-muted">(${Math.round(acrylicPct)}%)</span></span>
+                </div>
+                <div class="dashboard-split-row">
+                  <span class="dashboard-legend-item"><span class="dashboard-swatch is-printed"></span> <strong>3D Printed</strong></span>
+                  <span class="dashboard-mono">${escapeHtml(formatMoney(productionLines.printed.revenueCents))} <span class="dashboard-muted">(${Math.round(printedPct)}%)</span></span>
+                </div>
+                <div class="dashboard-split-row">
+                  <span class="dashboard-legend-item"><span class="dashboard-swatch is-other"></span> <strong>Unclassified / Other</strong></span>
+                  <span class="dashboard-mono">${escapeHtml(formatMoney(productionLines.other.revenueCents))} <span class="dashboard-muted">(${Math.round(otherPct)}%)</span></span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="dashboard-main-grid">
+          <article class="dashboard-card dashboard-products-card">
+            <div class="dashboard-card-head">
+              <div>
+                <h2>Top Products &amp; Listings</h2>
+                <p class="dashboard-card-sub">Grouped by listing / SKU across the selected period</p>
+              </div>
+              <label class="dashboard-sort-field">
+                <span>Sort</span>
+                <select id="dashboardProductSort">
+                  <option value="revenue" ${state.productSort === "revenue" ? "selected" : ""}>Revenue</option>
+                  <option value="units" ${state.productSort === "units" ? "selected" : ""}>Units Sold</option>
+                  <option value="orders" ${state.productSort === "orders" ? "selected" : ""}>Orders</option>
+                </select>
+              </label>
+            </div>
+            <div class="dashboard-table-wrap">
+              ${sortedProducts.length ? `
+                <table class="dashboard-table">
+                  <thead>
+                    <tr>
+                      <th>Product / Listing</th>
+                      <th>Channel</th>
+                      <th>Line</th>
+                      <th class="is-num">Orders</th>
+                      <th class="is-num">Units</th>
+                      <th class="is-num">Revenue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${sortedProducts.map((product) => `
+                      <tr>
+                        <td class="dashboard-product-title">${escapeHtml(product.title)}</td>
+                        <td>
+                          <span class="dashboard-legend-item">
+                            <span class="dashboard-swatch ${product.marketplace === "amazon" ? "is-amazon" : "is-etsy"}"></span>
+                            ${product.marketplace === "amazon" ? "Amazon" : "Etsy"}
+                          </span>
+                        </td>
+                        <td>
+                          <span class="dashboard-line-pill">${product.productionMethod === "acrylic" ? "Acrylic" : product.productionMethod === "printed" ? "3D Printed" : "Other"}</span>
+                        </td>
+                        <td class="is-num dashboard-mono">${escapeHtml(formatInteger(product.orders))}</td>
+                        <td class="is-num dashboard-mono">${escapeHtml(formatInteger(product.units))}</td>
+                        <td class="is-num dashboard-mono is-strong">${escapeHtml(formatMoney(product.revenueCents))}</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              ` : `<p class="dashboard-empty-note">No product sales found for the selected period and channel.</p>`}
+            </div>
+          </article>
+
+          <article class="dashboard-card dashboard-health-card">
+            <div class="dashboard-card-head">
+              <div>
+                <h2>Fulfillment &amp; Sync Health</h2>
+                <p class="dashboard-card-sub">Live open-order deadlines &amp; automated jobs</p>
+              </div>
+            </div>
+
+            <div class="dashboard-health-section">
+              <p class="dashboard-health-label">Ship-By Urgency (Open Orders)</p>
+              <div class="dashboard-urgency-grid">
+                <div class="dashboard-urgency-tile">
+                  <span>Overdue</span>
+                  <strong class="${queue.shipBy.overdue > 0 ? "is-error" : ""}">${escapeHtml(formatInteger(queue.shipBy.overdue))}</strong>
+                </div>
+                <div class="dashboard-urgency-tile">
+                  <span>Due Today</span>
+                  <strong class="${queue.shipBy.dueToday > 0 ? "is-warning" : ""}">${escapeHtml(formatInteger(queue.shipBy.dueToday))}</strong>
+                </div>
+                <div class="dashboard-urgency-tile">
+                  <span>Due Tomorrow</span>
+                  <strong>${escapeHtml(formatInteger(queue.shipBy.dueTomorrow))}</strong>
+                </div>
+                <div class="dashboard-urgency-tile">
+                  <span>Later</span>
+                  <strong>${escapeHtml(formatInteger(queue.shipBy.later))}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="dashboard-refund-box">
+              <div>
+                <div class="dashboard-refund-title">Cancellations &amp; Refunds</div>
+                <div class="dashboard-muted">${escapeHtml(formatInteger(refunds.count))} orders · ${escapeHtml(formatMoney(refunds.amountCents))}</div>
+              </div>
+              <strong class="dashboard-mono">${escapeHtml(refunds.ratePct.toFixed(1))}%</strong>
+            </div>
+
+            <div class="dashboard-health-section">
+              <p class="dashboard-health-label">Scheduled Background Jobs</p>
+              <div class="dashboard-job-row">
+                <div>
+                  <div class="dashboard-refund-title">Order Import (Every 10m)</div>
+                  <div class="dashboard-muted">${escapeHtml(describeOrderImportJob(lastOrderImport))}</div>
+                </div>
+                ${renderJobPill(lastOrderImport)}
+              </div>
+              <div class="dashboard-job-row">
+                <div>
+                  <div class="dashboard-refund-title">Sales Metrics Sync (Hourly)</div>
+                  <div class="dashboard-muted">${escapeHtml(describeSalesSyncJob(lastSalesSync, data?.syncState))}</div>
+                </div>
+                ${renderJobPill(lastSalesSync)}
+              </div>
+            </div>
+          </article>
+        </section>
+      </div>
+    `;
+
+    bindEvents();
+  }
+
+  function bindEvents() {
+    if (!root) return;
+    const refreshBtn = root.querySelector("#dashboardRefreshButton");
+    refreshBtn?.addEventListener("click", () => {
+      void load({ force: true, showWorkingDialog: true, restoreFocusSelector: "#dashboardRefreshButton" });
+    });
+
+    root.querySelector("#dashboardRetryButton")?.addEventListener("click", () => {
+      void load({ force: true, showWorkingDialog: true, restoreFocusSelector: "#dashboardRefreshButton" });
+    });
+
+    root.querySelectorAll("[data-dashboard-range]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextRange = btn.dataset.dashboardRange;
+        if (!nextRange || nextRange === state.range || state.refreshing) return;
+        state.range = nextRange;
+        void load({ force: true });
+      });
+    });
+
+    root.querySelectorAll("[data-dashboard-channel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextChannel = btn.dataset.dashboardChannel;
+        if (!nextChannel || nextChannel === state.channel || state.refreshing) return;
+        state.channel = nextChannel;
+        void load({ force: true });
+      });
+    });
+
+    root.querySelectorAll("[data-dashboard-metric]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMetric = btn.dataset.dashboardMetric;
+        if (!nextMetric || nextMetric === state.metric) return;
+        state.metric = nextMetric;
+        render();
+      });
+    });
+
+    const sortSelect = root.querySelector("#dashboardProductSort");
+    sortSelect?.addEventListener("change", () => {
+      state.productSort = sortSelect.value || "revenue";
+      render();
+    });
+
+    const tooltip = root.querySelector("#dashboardChartTooltip");
+    const series = state.data?.series || [];
+    const metricKey = state.metric === "revenue" ? "revenueCents" : state.metric === "orders" ? "orders" : "units";
+    const fmt = (v) => (state.metric === "revenue" ? formatExactMoney(v) : formatInteger(v));
+    root.querySelectorAll(".dashboard-bar-group").forEach((group) => {
+      const updateTooltip = () => {
+        const pt = series[Number(group.dataset.pointIndex)];
+        if (!pt || !tooltip) return;
+        const e = state.channel === "amazon" ? 0 : Number(pt.etsy?.[metricKey] || 0);
+        const a = state.channel === "etsy" ? 0 : Number(pt.amazon?.[metricKey] || 0);
+        tooltip.textContent = state.channel === "all"
+          ? `${pt.label}: ${fmt(e + a)} (Etsy ${fmt(e)} · Amazon ${fmt(a)})`
+          : `${pt.label}: ${fmt(e + a)}`;
+      };
+      group.addEventListener("mouseenter", updateTooltip);
+      group.addEventListener("focus", updateTooltip);
+    });
+  }
+
+  async function load({ force = false, showWorkingDialog = false, restoreFocusSelector = null } = {}) {
+    const token = getAccessToken?.();
+    if (!token) return;
+    if (!force && state.data && state.loadedKey === currentKey()) {
+      render();
+      return;
+    }
+    if (showWorkingDialog && state.refreshing) {
+      return;
+    }
+
+    state.controller?.abort();
+    const controller = new AbortController();
+    state.controller = controller;
+    const requestId = ++state.requestId;
+    state.loading = true;
+    state.refreshing = Boolean(showWorkingDialog);
+    state.error = null;
+    render();
+
+    if (showWorkingDialog) {
+      dialogs.start?.({
+        title: "Refreshing Dashboard",
+        description: "Loading the latest business metrics from the database.",
+        progressLabel: "Loading sales and fulfillment metrics...",
+      });
+    }
+
+    let failed = false;
+    try {
+      const payload = await runAuthenticatedRequest(
+        (activeToken) => fetchMetrics({
+          range: state.range,
+          channel: state.channel,
+          accessToken: activeToken,
+          signal: controller.signal,
+        }),
+        {
+          accessToken: token,
+          onAccessToken,
+        },
+      );
+      if (requestId !== state.requestId) return;
+      state.data = payload;
+      state.loadedKey = currentKey();
+      state.error = null;
+      if (showWorkingDialog) {
+        dialogs.close?.();
+      }
+    } catch (error) {
+      if (requestId !== state.requestId || error?.name === "AbortError") return;
+      failed = true;
+      if (isAuthenticationError(error)) {
+        if (showWorkingDialog) dialogs.close?.();
+        onAuthenticationRequired?.();
+        return;
+      }
+      const message = error instanceof Error && error.message
+        ? error.message
+        : "Unable to load dashboard metrics. Please try again.";
+      state.error = message;
+      if (showWorkingDialog) {
+        if (restoreFocusSelector) {
+          dialogs.onClose?.(() => root?.querySelector(restoreFocusSelector)?.focus());
+        }
+        dialogs.error?.(
+          new Error(`${message} Click Refresh or Retry to try again.`),
+          "Unable to load dashboard metrics. Click Refresh or Retry to try again.",
+        );
+      }
+    } finally {
+      if (requestId === state.requestId) {
+        state.loading = false;
+        state.refreshing = false;
+        if (state.controller === controller) state.controller = null;
+        render();
+        if (!failed && showWorkingDialog && restoreFocusSelector) {
+          root?.querySelector(restoreFocusSelector)?.focus();
+        }
+      }
+    }
+  }
+
+  function open() {
+    render();
+    return load({ force: false });
+  }
+
+  function reset() {
+    state.controller?.abort();
+    state.controller = null;
+    state.requestId += 1;
+    state.loading = false;
+    state.refreshing = false;
+    state.error = null;
+    state.data = null;
+    state.loadedKey = null;
+    if (root) root.innerHTML = "";
+  }
+
+  return { open, load, reset };
+}
