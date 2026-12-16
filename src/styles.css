@@ -638,7 +638,7 @@ select {
   width: 100%;
 }
 
-.batch-quick-action {
+.batch-tool-button.batch-quick-action {
   justify-content: center;
   padding: 10px 12px;
   text-align: center;
@@ -656,7 +656,7 @@ select {
 }
 
 @container (max-width: 340px) {
-  .batch-quick-action {
+  .batch-tool-button.batch-quick-action {
     gap: 6px;
     padding-inline: 8px;
   }
@@ -666,7 +666,7 @@ select {
   }
 }
 
-.batch-quick-action-primary {
+.batch-tool-button.batch-quick-action-primary {
   --button-current-text: #f7fbfd;
   --button-current-enabled: #2f7589;
   --button-current-enabled-hover: #286578;
@@ -4679,7 +4679,6 @@ button:disabled {
 .printed-tools-menu { position: relative; }
 .printed-tools-menu .batch-tools-popover { right: 0; left: auto; }
 .printed-stats div.has-attention strong { color: #a15c00; }
-.printed-download-batch { justify-content: center; width: 100%; }
 .printed-search input { width: 100%; min-height: 38px; padding: 8px 10px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 12px; font: inherit; }
 .printed-batch-count { margin: 0; color: var(--muted); font-size: .86rem; }
 .printed-order-list { display: grid; gap: 8px; }
