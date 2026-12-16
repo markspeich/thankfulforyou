@@ -390,12 +390,17 @@ async function handleAddOrdersToProductionBatch({ res, auth, body }) {
 async function handleAutoBatch({ res, auth, body, execute }) {
   const acrylicBatchId = normalizeString(body.acrylicBatchId);
   const printedBatchId = normalizeString(body.printedBatchId);
+  const orderIds = normalizeStringArray(body.orderIds);
   if (!acrylicBatchId && !printedBatchId) {
     sendBadRequest(res, "acrylicBatchId or printedBatchId is required.");
     return;
   }
+  if (!orderIds.length) {
+    sendBadRequest(res, "orderIds must include at least one order id.");
+    return;
+  }
   if (!execute) {
-    res.status(200).json(await handleAutoBatchPreview({ workspaceId: auth.workspaceId, acrylicBatchId, printedBatchId }));
+    res.status(200).json(await handleAutoBatchPreview({ workspaceId: auth.workspaceId, acrylicBatchId, printedBatchId, orderIds }));
     return;
   }
   const { batchIds, added, ...summary } = await runAutoBatch({
@@ -403,6 +408,7 @@ async function handleAutoBatch({ res, auth, body, execute }) {
     userId: auth.userId,
     acrylicBatchId,
     printedBatchId,
+    orderIds,
   });
   // Membership is saved; tag each batch that gained items. Tag failures are
   // reported in the summary and never undo the additions.

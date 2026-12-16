@@ -7911,10 +7911,6 @@ function renderDatabaseOrdersWorkspace() {
   if (pasteOrdersButton) {
     pasteOrdersButton.disabled = databaseOrdersImporting || !productionBatchAccessToken;
   }
-  if (autoBatchOrdersButton) {
-    autoBatchOrdersButton.disabled = autoBatchInFlight || ordersDatabaseMutationInFlight || !productionBatchAccessToken
-      || (!getActiveProductionBatchId() && !getPrintedProductionBatchId());
-  }
   const visibleOrders = getVisibleDatabaseOrders();
   const visibleOrderIds = new Set(visibleOrders.map((order) => order.id));
   const selectionState = getVisibleOrderSelectionState(visibleOrders, checkedDatabaseOrderIds);
@@ -7926,6 +7922,14 @@ function renderDatabaseOrdersWorkspace() {
   const visibleCheckedOrderCount = [...checkedDatabaseOrderIds]
     .filter((orderId) => visibleOrderIds.has(orderId) && batchEligibleOrderIds.has(orderId)).length;
   const checkedVisibleOrders = visibleOrders.filter((order) => checkedDatabaseOrderIds.has(order.id));
+  if (autoBatchOrdersButton) {
+    autoBatchOrdersButton.disabled = autoBatchInFlight || ordersDatabaseMutationInFlight || !productionBatchAccessToken
+      || (!getActiveProductionBatchId() && !getPrintedProductionBatchId())
+      || !checkedVisibleOrders.some(canSkipDatabaseOrder);
+    autoBatchOrdersButton.title = checkedVisibleOrders.length
+      ? "Add the checked orders to the batch for their production type"
+      : "Check one or more open orders to auto batch them";
+  }
   const allCheckedOnlyPrinted = checkedVisibleOrders.length > 0
     && checkedVisibleOrders.every((order) => isDatabaseOrderOnlyProductionMethod(order, "printed"));
   const allCheckedOnlyAcrylic = checkedVisibleOrders.length > 0
@@ -9014,8 +9018,8 @@ function mergeAutoBatchTagging(tagging) {
 }
 
 /**
- * Auto Batch: adds every open order item that is not in a batch to the batch
- * for its production type. Plans first (read only), warns when a target batch
+ * Auto Batch: adds the open items of the checked orders that are not in a
+ * batch to the batch for their production type. Plans first (read only), warns when a target batch
  * already holds items, then adds and shows a summary.
  */
 async function autoBatchDatabaseOrders() {
@@ -9027,17 +9031,22 @@ async function autoBatchDatabaseOrders() {
     updateWorkflowAlert("Error: no production batch is open. Reload the page and try again.", "error");
     return;
   }
+  const orderIds = getVisibleCheckedDatabaseOrders().filter(canSkipDatabaseOrder).map((order) => order.id);
+  if (!orderIds.length) {
+    updateWorkflowAlert("Error: check one or more open orders before using Auto Batch.", "error");
+    return;
+  }
 
   autoBatchInFlight = true;
   ordersDatabaseMutationInFlight = true;
   setBatchActionLabel(autoBatchOrdersButton, "Auto Batching...");
   renderDatabaseOrdersWorkspace();
-  startOperationDialog({ title: "Auto Batch", description: "Finding open orders that are not in a batch.", progressLabel: "Checking orders and production batches..." });
+  startOperationDialog({ title: "Auto Batch", description: `Checking ${orderIds.length} checked order${orderIds.length === 1 ? "" : "s"} for items that are not in a batch.`, progressLabel: "Checking orders and production batches..." });
   try {
     await persistPendingProductionBatchEdits();
     const accessToken = await resolveProductionBatchMutationAccessToken();
     const plan = await runProductionBatchRequestWithSessionRefresh((requestToken) => autoBatchOrders({
-      acrylicBatchId, printedBatchId, execute: false, accessToken: requestToken,
+      acrylicBatchId, printedBatchId, orderIds, execute: false, accessToken: requestToken,
     }), accessToken);
 
     const methods = ["acrylic", "printed"].filter((method) => plan?.[method]?.itemCount > 0);
@@ -9045,7 +9054,7 @@ async function autoBatchDatabaseOrders() {
       const skips = describeAutoBatchSkips(plan);
       completeOperationDialog({
         title: "Auto Batch: Nothing to Add",
-        description: `There are no open orders with a production type that are not already in a batch.${skips ? ` ${skips}` : ""}`,
+        description: `None of the checked orders have open items with a production type that are not already in a batch.${skips ? ` ${skips}` : ""}`,
         metrics: [
           { label: "Skipped, no production type", value: plan?.skippedUnknown?.orderCount },
           { label: "Skipped, batch not open", value: plan?.skippedNoBatch?.orderCount },
@@ -9071,14 +9080,14 @@ async function autoBatchDatabaseOrders() {
 
     updateOperationProgress("Adding orders to their production batches and updating ShipStation tags...");
     const result = await runProductionBatchRequestWithSessionRefresh((requestToken) => autoBatchOrders({
-      acrylicBatchId, printedBatchId, execute: true, accessToken: requestToken,
+      acrylicBatchId, printedBatchId, orderIds, execute: true, accessToken: requestToken,
     }), accessToken);
 
     const acrylicAdded = countFromPayload(result, "addedAcrylicItemCount");
     const printedAdded = countFromPayload(result, "addedPrintedItemCount");
     if (acrylicAdded) await refreshProductionBatchSnapshot(accessToken);
     invalidateDatabaseOrders();
-    checkedDatabaseOrderIds = new Set();
+    checkedDatabaseOrderIds = new Set([...checkedDatabaseOrderIds].filter((orderId) => !orderIds.includes(orderId)));
     await loadDatabaseOrders({ force: true });
 
     const added = [

@@ -1121,7 +1121,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 
 ## Orders page Auto Batch — December 16, 2026
 
-- The Orders page header has an `Auto Batch` button. It adds every open order item that is not already in the acrylic batch or the 3D Printed batch to the batch for its production method (ShipStation tag first, then the listing's saved method, as in "Production method" above). It considers all open orders in the database, not only the loaded or filtered rows.
+- The Orders page header has an `Auto Batch` button. It works on the checked orders only (changed the same day from all open orders, at the operator's request): each open item of a checked order that is not already in the acrylic batch or the 3D Printed batch goes to the batch for its production method (ShipStation tag first, then the listing's saved method, as in "Production method" above). The button is disabled until at least one open order is checked, and the checks are cleared from the orders it handled.
 - Items are sorted per item, so an order with acrylic and 3D printed items lands in both batches.
 - Items with no production method (no tag, or both tags with no listing method) are skipped and listed by order number in the summary so the operator can fix them and run Auto Batch again.
 - Before adding anything, Auto Batch checks whether either batch it would add to already holds items. If so it shows a warning naming the batch and its item count, and continues only after confirmation. A batch that would get nothing added is not checked.

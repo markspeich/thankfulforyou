@@ -1,5 +1,5 @@
-// Auto Batch: adds every open order item that is not in the acrylic or the
-// 3D printed batch to the batch for its production method. Items whose
+// Auto Batch: adds the open items of the checked orders that are not in the
+// acrylic or the 3D printed batch to the batch for its production method. Items whose
 // production method is unknown (no ShipStation tag and no saved listing
 // method) are skipped. See docs/requirements.md, "Auto Batch".
 import { createSupabaseAdminClient } from "./supabase-admin.js";
@@ -57,14 +57,34 @@ async function queryAllPages(buildQuery) {
   }
 }
 
-async function loadOpenItems({ supabase, workspaceId }) {
-  const rows = await queryAllPages(() => supabase
+/** Order group ids as the Orders page uses them: "order:<number>" or "item:<id>". */
+function splitOrderIds(orderIds) {
+  const ids = [...new Set((orderIds || []).filter((id) => typeof id === "string" && id))];
+  return {
+    orderNumbers: ids.filter((id) => id.startsWith("order:")).map((id) => id.slice(6)).filter(Boolean),
+    itemIds: ids.filter((id) => id.startsWith("item:")).map((id) => id.slice(5)).filter(Boolean),
+  };
+}
+
+async function loadOpenItems({ supabase, workspaceId, orderIds }) {
+  const { orderNumbers, itemIds } = splitOrderIds(orderIds);
+  const select = () => supabase
     .from("order_items")
     .select("id, order_number, listing_id, production_tags, sku:source_json->>sku")
     .eq("workspace_id", workspaceId)
-    .eq("status", "open")
-    .order("id", { ascending: true }));
-  return rows.map((row) => ({
+    .eq("status", "open");
+  const chunks = (values) => {
+    const out = [];
+    for (let i = 0; i < values.length; i += 200) out.push(values.slice(i, i + 200));
+    return out;
+  };
+  const results = await Promise.all([
+    ...chunks(orderNumbers).map((numbers) => queryAllPages(() => select().in("order_number", numbers).order("id", { ascending: true }))),
+    ...chunks(itemIds).map((ids) => queryAllPages(() => select().in("id", ids).order("id", { ascending: true }))),
+  ]);
+  const byId = new Map();
+  for (const row of results.flat()) byId.set(row.id, row);
+  return [...byId.values()].map((row) => ({
     id: row.id,
     orderNumber: row.order_number ?? null,
     productionTags: Array.isArray(row.production_tags) ? row.production_tags : null,
@@ -103,12 +123,12 @@ async function loadActiveMemberships({ supabase, workspaceId, batchIds }) {
 
 /** Plan plus how many items each target batch already holds. Reads only. */
 export async function previewAutoBatch({
-  workspaceId, acrylicBatchId = "", printedBatchId = "",
+  workspaceId, acrylicBatchId = "", printedBatchId = "", orderIds = [],
   supabase = createSupabaseAdminClient(),
 }) {
   const batchIds = await resolveBatchIds({ supabase, workspaceId, acrylicBatchId, printedBatchId });
   const [items, methods, memberships] = await Promise.all([
-    loadOpenItems({ supabase, workspaceId }),
+    loadOpenItems({ supabase, workspaceId, orderIds }),
     listListingProductionMethods({ workspaceId, supabase }),
     loadActiveMemberships({ supabase, workspaceId, batchIds }),
   ]);
@@ -144,8 +164,8 @@ function publicPlan({ batchIds, existing, plan }) {
   };
 }
 
-export async function handleAutoBatchPreview({ workspaceId, acrylicBatchId, printedBatchId, supabase }) {
-  return publicPlan(await previewAutoBatch({ workspaceId, acrylicBatchId, printedBatchId, supabase }));
+export async function handleAutoBatchPreview({ workspaceId, acrylicBatchId, printedBatchId, orderIds, supabase }) {
+  return publicPlan(await previewAutoBatch({ workspaceId, acrylicBatchId, printedBatchId, orderIds, supabase }));
 }
 
 /**
@@ -153,11 +173,11 @@ export async function handleAutoBatchPreview({ workspaceId, acrylicBatchId, prin
  * method's items to its batch. Tagging is left to the caller.
  */
 export async function runAutoBatch({
-  workspaceId, userId, acrylicBatchId, printedBatchId,
+  workspaceId, userId, acrylicBatchId, printedBatchId, orderIds,
   supabase = createSupabaseAdminClient(),
   addItems = addOrderItemsToProductionBatch,
 }) {
-  const preview = await previewAutoBatch({ workspaceId, acrylicBatchId, printedBatchId, supabase });
+  const preview = await previewAutoBatch({ workspaceId, acrylicBatchId, printedBatchId, orderIds, supabase });
   const added = { acrylic: [], printed: [] };
   for (const method of ["acrylic", "printed"]) {
     const itemIds = preview.plan[method].itemIds;

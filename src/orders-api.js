@@ -218,7 +218,7 @@ export async function addOrdersToProductionBatch({
 }
 
 /** Auto Batch. execute=false only plans (reads); execute=true adds the items. */
-export async function autoBatchOrders({ acrylicBatchId = "", printedBatchId = "", execute = false, accessToken = null } = {}) {
+export async function autoBatchOrders({ acrylicBatchId = "", printedBatchId = "", orderIds = [], execute = false, accessToken = null } = {}) {
   const response = await fetch("/api/orders", {
     method: "POST",
     headers: buildAuthHeaders(accessToken, {
@@ -229,6 +229,7 @@ export async function autoBatchOrders({ acrylicBatchId = "", printedBatchId = ""
       action: execute ? "autoBatch" : "autoBatchPreview",
       acrylicBatchId: normalizeString(acrylicBatchId),
       printedBatchId: normalizeString(printedBatchId),
+      orderIds,
     }),
   });
 

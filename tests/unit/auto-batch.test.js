@@ -76,6 +76,8 @@ describe("runAutoBatch", () => {
         { id: "2", workspace_id: "w", status: "open", order_number: "101", production_tags: ["3d Printed"], listing_id: null, sku: null },
         { id: "3", workspace_id: "w", status: "open", order_number: "102", production_tags: [], listing_id: "9", sku: null },
         { id: "4", workspace_id: "w", status: "open", order_number: "103", production_tags: ["Laser Cut Acrylic"], listing_id: null, sku: null },
+        { id: "5", workspace_id: "w", status: "open", order_number: "104", production_tags: ["Laser Cut Acrylic"], listing_id: null, sku: null },
+        { id: "6", workspace_id: "w", status: "open", order_number: "", production_tags: ["3d Printed"], listing_id: null, sku: null },
       ],
       batches: [
         { id: "batch-a", workspace_id: "w", kind: "acrylic" },
@@ -86,13 +88,15 @@ describe("runAutoBatch", () => {
     const addItems = vi.fn(async ({ orderItemIds }) => ({ addedOrderItemIds: orderItemIds }));
     const result = await runAutoBatch({
       workspaceId: "w", userId: "u", acrylicBatchId: "batch-a", printedBatchId: "batch-p", supabase, addItems,
+      orderIds: ["order:100", "order:101", "order:102", "order:103", "item:6"],
     });
+    // Order 104 was not checked, so it is left alone.
     expect(addItems).toHaveBeenCalledWith(expect.objectContaining({ batchId: "batch-a", orderItemIds: ["1"] }));
-    expect(addItems).toHaveBeenCalledWith(expect.objectContaining({ batchId: "batch-p", orderItemIds: ["2"] }));
+    expect(addItems).toHaveBeenCalledWith(expect.objectContaining({ batchId: "batch-p", orderItemIds: ["2", "6"] }));
     expect(result.acrylic).toMatchObject({ existingItemCount: 1, itemCount: 1, orderCount: 1 });
-    expect(result.printed).toMatchObject({ existingItemCount: 0, itemCount: 1 });
+    expect(result.printed).toMatchObject({ existingItemCount: 0, itemCount: 2 });
     expect(result.skippedUnknown).toMatchObject({ itemCount: 1, orders: ["102"] });
-    expect(result.added).toEqual({ acrylic: ["1"], printed: ["2"] });
+    expect(result.added).toEqual({ acrylic: ["1"], printed: ["2", "6"] });
   });
 
   it("ignores a batch id that is not this workspace's batch of that kind", async () => {
@@ -102,7 +106,7 @@ describe("runAutoBatch", () => {
       memberships: [],
     });
     const addItems = vi.fn();
-    const result = await runAutoBatch({ workspaceId: "w", acrylicBatchId: "batch-a", printedBatchId: "batch-a", supabase, addItems });
+    const result = await runAutoBatch({ workspaceId: "w", acrylicBatchId: "batch-a", printedBatchId: "batch-a", orderIds: ["order:100"], supabase, addItems });
     expect(addItems).not.toHaveBeenCalled();
     expect(result.skippedNoBatch.orders).toEqual(["100"]);
   });
