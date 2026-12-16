@@ -40,6 +40,21 @@
               </button>
             </div>
           </form>
+          <form id="productionBatchSetPasswordForm" class="shared-auth-form" novalidate hidden>
+            <label class="field compact-field">
+              <span>New password</span>
+              <input id="productionBatchNewPassword" type="password" autocomplete="new-password" minlength="8" required>
+            </label>
+            <label class="field compact-field">
+              <span>Confirm password</span>
+              <input id="productionBatchConfirmPassword" type="password" autocomplete="new-password" minlength="8" required>
+            </label>
+            <div class="shared-auth-actions">
+              <button id="productionBatchSetPasswordButton" class="editor-action-button" type="submit">
+                <span class="editor-action-label">Save Password</span>
+              </button>
+            </div>
+          </form>
           <p id="productionBatchAuthError" class="shared-auth-error" role="alert" hidden></p>
         </div>
       </section>

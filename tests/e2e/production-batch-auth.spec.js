@@ -464,3 +464,86 @@ test("shows a loading skeleton while the initial production batch loads", async 
 
   await expect(page.locator("#initialBatchLoading")).toBeHidden();
 });
+
+function installInviteLinkClient(page, { verifyError = null } = {}) {
+  return page.addInitScript(({ failVerify }) => {
+    window.__APP_CONFIG__ = {
+      supabaseUrl: "https://example.supabase.co",
+      supabaseAnonKey: "anon-key",
+    };
+    const invitedSession = { access_token: "invite-token", user: { id: "user-9", email: "new.operator@example.com" } };
+    window.__TFU_AUTH_CALLS__ = [];
+    window.__TFU_TEST_SUPABASE_CLIENT__ = {
+      auth: {
+        getSession: async () => ({ data: { session: null }, error: null }),
+        verifyOtp: async (params) => {
+          window.__TFU_AUTH_CALLS__.push({ verifyOtp: params });
+          return failVerify
+            ? { data: { session: null }, error: new Error(failVerify) }
+            : { data: { session: invitedSession }, error: null };
+        },
+        setSession: async (params) => {
+          window.__TFU_AUTH_CALLS__.push({ setSession: params });
+          return { data: { session: invitedSession }, error: null };
+        },
+        updateUser: async (params) => {
+          window.__TFU_AUTH_CALLS__.push({ updateUser: params });
+          window.sessionStorage.setItem("__TFU_UPDATED_PASSWORD__", params.password);
+          return { data: { user: invitedSession.user }, error: null };
+        },
+        signOut: async () => ({ error: null }),
+        onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      },
+    };
+  }, { failVerify: verifyError });
+}
+
+test("lets an invited operator choose a password from the invite link", async ({ page }) => {
+  await installInviteLinkClient(page);
+
+  await page.goto("/?token_hash=abc123&type=invite");
+
+  await expect(page.getByRole("heading", { name: "Welcome to Thankful For You" })).toBeVisible();
+  await expect(page.locator("#productionBatchAuthMessage")).toContainText("new.operator@example.com");
+  await expect(page.locator("#productionBatchSignInForm")).toBeHidden();
+  expect(new URL(page.url()).search).toBe("");
+
+  await page.locator("#productionBatchNewPassword").fill("short");
+  await page.locator("#productionBatchConfirmPassword").fill("short");
+  await page.locator("#productionBatchSetPasswordButton").click();
+  await expect(page.locator("#productionBatchAuthError")).toContainText("at least 8 characters");
+
+  await page.locator("#productionBatchNewPassword").fill("long-enough-1");
+  await page.locator("#productionBatchConfirmPassword").fill("long-enough-2");
+  await page.locator("#productionBatchSetPasswordButton").click();
+  await expect(page.locator("#productionBatchAuthError")).toContainText("don't match");
+
+  expect(await page.evaluate(() => window.__TFU_AUTH_CALLS__)).toContainEqual({
+    verifyOtp: { token_hash: "abc123", type: "invite" },
+  });
+
+  await page.locator("#productionBatchConfirmPassword").fill("long-enough-1");
+  await page.locator("#productionBatchSetPasswordButton").click();
+  await expect.poll(() => page.evaluate(() => window.sessionStorage.getItem("__TFU_UPDATED_PASSWORD__"))).toBe("long-enough-1");
+});
+
+test("accepts the default Supabase invite link format with tokens in the hash", async ({ page }) => {
+  await installInviteLinkClient(page);
+
+  await page.goto("/#access_token=at-1&refresh_token=rt-1&expires_in=3600&token_type=bearer&type=invite");
+
+  await expect(page.getByRole("heading", { name: "Welcome to Thankful For You" })).toBeVisible();
+  await expect(page.locator("#productionBatchSetPasswordForm")).toBeVisible();
+  expect(await page.evaluate(() => window.__TFU_AUTH_CALLS__)).toContainEqual({
+    setSession: { access_token: "at-1", refresh_token: "rt-1" },
+  });
+});
+
+test("explains an expired invite link instead of showing a blank sign-in", async ({ page }) => {
+  await installInviteLinkClient(page);
+
+  await page.goto("/#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired");
+
+  await expect(page.locator("#productionBatchAuthError")).toContainText("expired or was already used");
+  await expect(page.locator("#productionBatchSignInForm")).toBeVisible();
+});

@@ -130,10 +130,15 @@ import {
   findBadgeReelTypeCandidate,
 } from "./badge-reel-types.js";
 import {
+  authEmailLinkNeedsPassword,
+  completeAuthEmailLink,
   getAccessToken,
   getSignedInSession,
+  readAuthEmailLinkFromUrl,
   signOutBrowserSession,
   signInWithPassword as signInOperatorWithPassword,
+  stripAuthEmailLinkFromUrl,
+  updateSignedInPassword,
 } from "./auth-session.js";
 import {
   buildImportedBatchIdentity,
@@ -256,6 +261,11 @@ const productionBatchEmailInput = document.querySelector("#productionBatchEmail"
 const productionBatchPasswordInput = document.querySelector("#productionBatchPassword");
 const productionBatchSignInButton = document.querySelector("#productionBatchSignInButton");
 const productionBatchAuthError = document.querySelector("#productionBatchAuthError");
+const productionBatchSetPasswordForm = document.querySelector("#productionBatchSetPasswordForm");
+const productionBatchNewPasswordInput = document.querySelector("#productionBatchNewPassword");
+const productionBatchConfirmPasswordInput = document.querySelector("#productionBatchConfirmPassword");
+const productionBatchSetPasswordButton = document.querySelector("#productionBatchSetPasswordButton");
+const MIN_OPERATOR_PASSWORD_LENGTH = 8;
 const ordersWorkspace = document.querySelector("#ordersWorkspace");
 const databaseOrdersWorkspace = document.querySelector("#databaseOrdersWorkspace");
 const presetsWorkspace = document.querySelector("#presetsWorkspace");
@@ -943,6 +953,9 @@ function showProductionBatchAuthGate({ title, message, error = "", allowSignIn =
   if (productionBatchSignInButton) {
     productionBatchSignInButton.disabled = !allowSignIn;
   }
+  if (productionBatchSetPasswordForm) {
+    productionBatchSetPasswordForm.hidden = true;
+  }
   if (workspaceStage) {
     workspaceStage.hidden = true;
   }
@@ -1024,9 +1037,30 @@ async function bootstrapProductionBatchAccess() {
   }
 
   let session = null;
+  const emailLink = readAuthEmailLinkFromUrl(window.location.href);
+
+  if (emailLink) {
+    window.history.replaceState(window.history.state, "", stripAuthEmailLinkFromUrl(window.location.href));
+    if (emailLink.kind === "error") {
+      showProductionBatchSignIn(emailLink.message);
+      return null;
+    }
+    try {
+      session = await completeAuthEmailLink(emailLink);
+    } catch (error) {
+      showProductionBatchSignIn(
+        "This invite link has expired or was already used. Ask your admin to send a new invite.",
+      );
+      return null;
+    }
+    if (session?.access_token && authEmailLinkNeedsPassword(emailLink)) {
+      showProductionBatchSetPassword(emailLink.type, session.user?.email ?? "");
+      return null;
+    }
+  }
 
   try {
-    session = await getSignedInSession();
+    session = session?.access_token ? session : await getSignedInSession();
   } catch (error) {
     showProductionBatchConfigError(error);
     return null;
@@ -1040,6 +1074,57 @@ async function bootstrapProductionBatchAccess() {
   productionBatchAccessToken = session.access_token;
   hideProductionBatchAuthGate();
   return productionBatchAccessToken;
+}
+
+function showProductionBatchSetPassword(linkType, email = "") {
+  const isInvite = linkType === "invite";
+  showProductionBatchAuthGate({
+    title: isInvite ? "Welcome to Thankful For You" : "Choose a new password",
+    message: isInvite
+      ? `Your invite is accepted${email ? ` for ${email}` : ""}. Choose a password to finish setting up your account.`
+      : `Choose a new password${email ? ` for ${email}` : ""} to continue.`,
+    allowSignIn: false,
+  });
+  if (productionBatchSetPasswordForm) {
+    productionBatchSetPasswordForm.hidden = false;
+  }
+  if (productionBatchSetPasswordButton) {
+    productionBatchSetPasswordButton.disabled = false;
+  }
+  productionBatchNewPasswordInput?.focus();
+}
+
+async function handleProductionBatchSetPasswordSubmit(event) {
+  event.preventDefault();
+
+  const password = productionBatchNewPasswordInput?.value ?? "";
+  const confirmation = productionBatchConfirmPasswordInput?.value ?? "";
+
+  if (password.length < MIN_OPERATOR_PASSWORD_LENGTH) {
+    setProductionBatchAuthError(`Use at least ${MIN_OPERATOR_PASSWORD_LENGTH} characters.`);
+    return;
+  }
+  if (password !== confirmation) {
+    setProductionBatchAuthError("The two passwords don't match.");
+    return;
+  }
+
+  if (productionBatchSetPasswordButton) {
+    productionBatchSetPasswordButton.disabled = true;
+  }
+  setProductionBatchAuthError("");
+
+  try {
+    await updateSignedInPassword(password);
+    window.location.reload();
+  } catch (error) {
+    setProductionBatchAuthError(
+      error instanceof Error && error.message ? error.message : "Unable to save your password.",
+    );
+    if (productionBatchSetPasswordButton) {
+      productionBatchSetPasswordButton.disabled = false;
+    }
+  }
 }
 
 async function handleProductionBatchSignInSubmit(event) {
@@ -15838,6 +15923,9 @@ workflowAlertActionButton?.addEventListener("click", () => {
 });
 productionBatchSignInForm?.addEventListener("submit", (event) => {
   void handleProductionBatchSignInSubmit(event);
+});
+productionBatchSetPasswordForm?.addEventListener("submit", (event) => {
+  void handleProductionBatchSetPasswordSubmit(event);
 });
 previewPanel.addEventListener("mousedown", startPreviewMiddlePan);
 previewPanel.addEventListener("pointerdown", handlePreviewPointerDown);
