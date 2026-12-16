@@ -2404,7 +2404,8 @@ button:disabled {
   display: block;
   width: 84px;
   height: 84px;
-  object-fit: cover;
+  /* Amazon product photos are not square; show the whole photo. */
+  object-fit: contain;
   border: 0;
   border-radius: 10px;
   background: #fff;
