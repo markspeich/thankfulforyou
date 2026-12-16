@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createShipStationV1Client,
+  isRefreshStatusError,
+  isRefreshStatusInProgress,
   readShipStationV1Config,
   ShipStationV1Error,
   triggerShipStationStoreRefresh,
@@ -140,5 +142,65 @@ describe("ShipStation v1 store refresh client", () => {
       timedOut: true,
       waitedMs: 10_000,
     });
+  });
+
+  it("polls through ShipStation v1 phrases like 'Updating orders' and 'Waiting to update' until Ready", async () => {
+    expect(isRefreshStatusInProgress("Updating orders")).toBe(true);
+    expect(isRefreshStatusInProgress("Waiting to update")).toBe(true);
+    expect(isRefreshStatusInProgress("Getting orders")).toBe(true);
+    expect(isRefreshStatusInProgress(null, 2)).toBe(true);
+    expect(isRefreshStatusInProgress("Ready")).toBe(false);
+    expect(isRefreshStatusInProgress("Completed")).toBe(false);
+    expect(isRefreshStatusInProgress("unknown")).toBe(false);
+    expect(isRefreshStatusError("Error")).toBe(true);
+    expect(isRefreshStatusError(null, 4)).toBe(true);
+
+    let time = 0;
+    const callsByStore = new Map();
+    const client = {
+      refreshStore: vi.fn().mockResolvedValue({ success: true, message: "Refresh initiated" }),
+      listActiveStores: vi.fn().mockResolvedValue([
+        { storeId: "4461867", active: true },
+        { storeId: "5010932", active: true },
+        { storeId: "3625694", active: true },
+      ]),
+      getRefreshStatus: vi.fn(async ({ storeId }) => {
+        const count = (callsByStore.get(storeId) || 0) + 1;
+        callsByStore.set(storeId, count);
+        if (storeId === "3625694") throw new ShipStationV1Error("request_failed", { statusCode: 400 });
+        if (storeId === "4461867") {
+          return count === 1
+            ? { storeId, refreshStatusId: 2, refreshStatus: "Updating orders" }
+            : { storeId, refreshStatusId: 3, refreshStatus: "Ready" };
+        }
+        return count <= 2
+          ? { storeId, refreshStatusId: 2, refreshStatus: count === 1 ? "Waiting to update" : "Updating orders" }
+          : { storeId, refreshStatusId: 3, refreshStatus: "Ready" };
+      }),
+      wait: vi.fn(async (ms) => { time += ms; }),
+    };
+
+    const handle = await triggerShipStationStoreRefresh({
+      env: {},
+      client,
+      now: () => time,
+      pollIntervalMs: 5_000,
+      maxWaitMs: 45_000,
+    });
+    const settled = await handle.waitForSettlement();
+
+    expect(settled).toEqual({
+      status: "completed",
+      refreshedAllStores: true,
+      storeStatuses: [
+        { storeId: "4461867", refreshStatus: "Ready" },
+        { storeId: "5010932", refreshStatus: "Ready" },
+        { storeId: "3625694", refreshStatus: "unknown" },
+      ],
+      waitedMs: 10_000,
+    });
+    expect(callsByStore.get("3625694")).toBe(1);
+    expect(callsByStore.get("4461867")).toBe(2);
+    expect(callsByStore.get("5010932")).toBe(3);
   });
 });

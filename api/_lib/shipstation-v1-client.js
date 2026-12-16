@@ -7,21 +7,9 @@ const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_MAX_WAIT_MS = 45_000;
 const DEFAULT_FALLBACK_WAIT_MS = 10_000;
 
-const IN_PROGRESS_STATUSES = new Set([
-  "pending",
-  "inprogress",
-  "in_progress",
-  "in progress",
-  "queued",
-  "started",
-  "running",
-]);
+const IN_PROGRESS_STATUS_PATTERN = /\b(?:updating|waiting|getting|loading|refreshing|pending|in[_\s-]?progress|queued|started|running)\b/i;
 
-const ERROR_STATUSES = new Set([
-  "error",
-  "failed",
-  "failure",
-]);
+const ERROR_STATUS_PATTERN = /\b(?:error|failed|failure)\b/i;
 
 export class ShipStationV1Error extends Error {
   constructor(code, { statusCode = null, retryable = false } = {}) {
@@ -103,12 +91,20 @@ function normalizeRefreshStatus(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
-export function isRefreshStatusInProgress(status) {
-  return IN_PROGRESS_STATUSES.has(normalizeRefreshStatus(status));
+export function isRefreshStatusInProgress(status, refreshStatusId = null) {
+  const normalized = normalizeRefreshStatus(status);
+  if (normalized) {
+    return IN_PROGRESS_STATUS_PATTERN.test(normalized);
+  }
+  return refreshStatusId === 2;
 }
 
-export function isRefreshStatusError(status) {
-  return ERROR_STATUSES.has(normalizeRefreshStatus(status));
+export function isRefreshStatusError(status, refreshStatusId = null) {
+  const normalized = normalizeRefreshStatus(status);
+  if (normalized) {
+    return ERROR_STATUS_PATTERN.test(normalized);
+  }
+  return refreshStatusId === 4;
 }
 
 export function createShipStationV1Client({
@@ -256,6 +252,7 @@ export function createShipStationV1Client({
     }
     return {
       storeId: String(payload.storeId ?? storeId),
+      refreshStatusId: Number.isInteger(payload.refreshStatusId) ? payload.refreshStatusId : null,
       refreshStatus: typeof payload.refreshStatus === "string" ? payload.refreshStatus : null,
       lastRefreshAttempt: typeof payload.lastRefreshAttempt === "string" ? payload.lastRefreshAttempt : null,
       refreshDate: typeof payload.refreshDate === "string" ? payload.refreshDate : null,
@@ -335,19 +332,19 @@ export async function triggerShipStationStoreRefresh({
     for (;;) {
       for (const storeId of polledStoreIds) {
         const previous = latestByStore.get(storeId);
-        if (previous && !isRefreshStatusInProgress(previous.refreshStatus)) continue;
+        if (previous && !isRefreshStatusInProgress(previous.refreshStatus, previous.refreshStatusId)) continue;
         try {
           const status = await activeClient.getRefreshStatus({ storeId, signal });
           latestByStore.set(storeId, status);
         } catch (error) {
           if (error instanceof ShipStationV1Error && error.code === "aborted") throw error;
-          latestByStore.set(storeId, { storeId, refreshStatus: "unknown" });
+          latestByStore.set(storeId, { storeId, refreshStatusId: null, refreshStatus: "unknown" });
         }
       }
 
       const pending = polledStoreIds.filter((storeId) => {
-        const status = latestByStore.get(storeId)?.refreshStatus;
-        return isRefreshStatusInProgress(status);
+        const entry = latestByStore.get(storeId);
+        return isRefreshStatusInProgress(entry?.refreshStatus, entry?.refreshStatusId);
       });
       if (!pending.length) {
         break;
@@ -364,8 +361,14 @@ export async function triggerShipStationStoreRefresh({
       storeId,
       refreshStatus: latestByStore.get(storeId)?.refreshStatus ?? "unknown",
     }));
-    const hasError = storeStatuses.some((entry) => isRefreshStatusError(entry.refreshStatus));
-    const timedOut = storeStatuses.some((entry) => isRefreshStatusInProgress(entry.refreshStatus));
+    const hasError = polledStoreIds.some((storeId) => {
+      const entry = latestByStore.get(storeId);
+      return isRefreshStatusError(entry?.refreshStatus, entry?.refreshStatusId);
+    });
+    const timedOut = polledStoreIds.some((storeId) => {
+      const entry = latestByStore.get(storeId);
+      return isRefreshStatusInProgress(entry?.refreshStatus, entry?.refreshStatusId);
+    });
 
     return {
       status: hasError ? "completed_with_issues" : "completed",
