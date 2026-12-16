@@ -689,15 +689,15 @@
             <aside class="orders-panel database-orders-list-panel" aria-label="Orders navigation">
               <div class="batch-header">
                 <h1>Orders</h1>
-                <div class="batch-header-actions">
+                <div id="databaseOrdersHeaderActions" class="batch-header-actions">
                   <button
-                    id="pasteOrdersButton"
+                    id="autoBatchOrdersButton"
                     class="batch-primary-action"
                     type="button"
-                    aria-label="Paste orders"
+                    title="Add every open order that is not in a batch to the batch for its production type"
                     disabled
                   >
-                    <span class="batch-tool-label">Paste</span>
+                    <span class="batch-tool-label">Auto Batch</span>
                   </button>
                   <details id="ordersToolsMenu" class="workspace-tools-menu orders-tools-menu">
                     <summary class="workspace-tools-toggle orders-tools-toggle" aria-label="Orders tools"></summary>
@@ -705,6 +705,15 @@
                       <div class="workspace-tools-actions batch-tools-actions" role="menu" aria-label="Orders actions">
                         <div id="ordersImportActions" class="workspace-tools-group batch-tools-group" aria-label="Import actions">
                           <p class="workspace-tools-heading batch-tools-heading">Import</p>
+                          <button
+                            id="pasteOrdersButton"
+                            class="batch-tool-button"
+                            type="button"
+                            aria-label="Paste orders"
+                            disabled
+                          >
+                            <span class="batch-tool-label">Paste</span>
+                          </button>
                         </div>
                         <div class="workspace-tools-group batch-tools-group" aria-label="Orders batch actions">
                           <p class="workspace-tools-heading batch-tools-heading">Orders</p>

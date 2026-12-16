@@ -217,6 +217,24 @@ export async function addOrdersToProductionBatch({
   return readOrdersResponse(response, "Unable to add orders to the production batch.");
 }
 
+/** Auto Batch. execute=false only plans (reads); execute=true adds the items. */
+export async function autoBatchOrders({ acrylicBatchId = "", printedBatchId = "", execute = false, accessToken = null } = {}) {
+  const response = await fetch("/api/orders", {
+    method: "POST",
+    headers: buildAuthHeaders(accessToken, {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    }),
+    body: JSON.stringify({
+      action: execute ? "autoBatch" : "autoBatchPreview",
+      acrylicBatchId: normalizeString(acrylicBatchId),
+      printedBatchId: normalizeString(printedBatchId),
+    }),
+  });
+
+  return readOrdersResponse(response, execute ? "Unable to auto batch orders." : "Unable to check orders for Auto Batch.");
+}
+
 export async function updateOrderItemLifecycleStatus({
   action,
   batchId = null,

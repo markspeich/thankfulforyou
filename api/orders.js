@@ -8,6 +8,7 @@ import {
 import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
 import { getAmazonCustomizationPreviewUrl } from "./_lib/amazon-customization-preview-store.js";
 import { autoTagProductionBatchAdditions, autoTagProductionBatchRemovals } from "./_lib/production-batch-auto-tag.js";
+import { handleAutoBatchPreview, runAutoBatch } from "./_lib/auto-batch.js";
 import {
   addOrderGroupsToProductionBatch,
   addOrderItemsToProductionBatch,
@@ -386,6 +387,41 @@ async function handleAddOrdersToProductionBatch({ res, auth, body }) {
   });
 }
 
+async function handleAutoBatch({ res, auth, body, execute }) {
+  const acrylicBatchId = normalizeString(body.acrylicBatchId);
+  const printedBatchId = normalizeString(body.printedBatchId);
+  if (!acrylicBatchId && !printedBatchId) {
+    sendBadRequest(res, "acrylicBatchId or printedBatchId is required.");
+    return;
+  }
+  if (!execute) {
+    res.status(200).json(await handleAutoBatchPreview({ workspaceId: auth.workspaceId, acrylicBatchId, printedBatchId }));
+    return;
+  }
+  const { batchIds, added, ...summary } = await runAutoBatch({
+    workspaceId: auth.workspaceId,
+    userId: auth.userId,
+    acrylicBatchId,
+    printedBatchId,
+  });
+  // Membership is saved; tag each batch that gained items. Tag failures are
+  // reported in the summary and never undo the additions.
+  const shipStationTagging = {};
+  for (const method of ["acrylic", "printed"]) {
+    if (added[method].length) {
+      shipStationTagging[method] = await autoTagProductionBatchAdditions({ batchId: batchIds[method], workspaceId: auth.workspaceId });
+    }
+  }
+  res.status(200).json({
+    ...summary,
+    addedOrderItemCount: added.acrylic.length + added.printed.length,
+    addedAcrylicItemCount: added.acrylic.length,
+    addedPrintedItemCount: added.printed.length,
+    addedOrderItemIds: [...added.acrylic, ...added.printed],
+    shipStationTagging,
+  });
+}
+
 async function handleUpdateOrderItemStatus({ res, auth, body, status, responseStatusFilter }) {
   const batchId = normalizeString(body.batchId);
   const orderItemId = normalizeString(body.orderItemId);
@@ -569,6 +605,11 @@ export default async function handler(req, res) {
 
       if (action === "addOrdersToProductionBatch") {
         await handleAddOrdersToProductionBatch({ res, auth, body });
+        return;
+      }
+
+      if (action === "autoBatchPreview" || action === "autoBatch") {
+        await handleAutoBatch({ res, auth, body, execute: action === "autoBatch" });
         return;
       }
 

@@ -1118,3 +1118,13 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Letters must be fused with each letter as its own tool (OpenCascade `BRepAlgoAPI_Fuse` with a tool list), like Python's `blank.fuse(*letters)`. Fusing a compound of letters leaves overlapping letters unmerged (3 solids, less volume), and fusing one letter at a time is about 3x slower.
 - Warm build times on the operator's PC: 0.4–3.6 s per bat keychain (Python on Vercel: 9.4–10 s). First load: the engine is 21.9 MB (7.0 MB gzipped), cached after the first download, and starts in about 0.25 s; loading the bat template and working out its region takes about 0.3–0.4 s once per session.
 - The browser's OpenCascade 8.0 writes STEP AP242; Python's OpenCascade 7.9 writes AP214. Both are single-solid millimetre files. The operator imported a browser-made file into Bambu Studio without problems.
+
+## Orders page Auto Batch — December 16, 2026
+
+- The Orders page header has an `Auto Batch` button. It adds every open order item that is not already in the acrylic batch or the 3D Printed batch to the batch for its production method (ShipStation tag first, then the listing's saved method, as in "Production method" above). It considers all open orders in the database, not only the loaded or filtered rows.
+- Items are sorted per item, so an order with acrylic and 3D printed items lands in both batches.
+- Items with no production method (no tag, or both tags with no listing method) are skipped and listed by order number in the summary so the operator can fix them and run Auto Batch again.
+- Before adding anything, Auto Batch checks whether either batch it would add to already holds items. If so it shows a warning naming the batch and its item count, and continues only after confirmation. A batch that would get nothing added is not checked.
+- When done, a summary dialog shows the orders and items added to each batch, the skipped orders, and the ShipStation tagging result (both batches are tagged with `Current Production Batch`, as for manual additions).
+- The server re-plans when it runs, so an item added elsewhere between the check and the run is not added twice.
+- The Orders header shows `Import` as the visible button and `Paste` in the Orders tools (ellipsis) menu under Import (swapped December 16, 2026).

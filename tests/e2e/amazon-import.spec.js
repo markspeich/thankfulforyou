@@ -163,12 +163,14 @@ test("one Import action runs Etsy then Amazon and reports marketplace totals", a
   await open(page);
 
   const actions = page.locator("#databaseOrdersWorkspace .batch-header-actions");
-  await expect(actions.locator(":scope > *")).toHaveCount(2);
-  await expect(actions.locator(":scope > *").nth(0)).toHaveAttribute("id", "pasteOrdersButton");
-  await expect(actions.locator(":scope > *").nth(1)).toHaveAttribute("id", "ordersToolsMenu");
+  await expect(actions.locator(":scope > *")).toHaveCount(3);
+  await expect(actions.locator(":scope > *").nth(0)).toHaveClass(/etsy-import-button/);
+  await expect(actions.locator(":scope > *").nth(1)).toHaveAttribute("id", "autoBatchOrdersButton");
+  await expect(actions.locator(":scope > *").nth(2)).toHaveAttribute("id", "ordersToolsMenu");
   const importActions = page.locator("#ordersImportActions");
   await expect(importActions.locator(":scope > button")).toHaveCount(1);
-  const importButton = importActions.locator(".etsy-import-button");
+  await expect(importActions.locator(":scope > button")).toHaveAttribute("id", "pasteOrdersButton");
+  const importButton = actions.locator(".etsy-import-button");
   await expect(importButton).toHaveText("Import");
   await importButton.click();
   await expect(importButton).toBeDisabled();

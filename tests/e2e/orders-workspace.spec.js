@@ -1747,7 +1747,7 @@ test("loads database orders on initial app startup", async ({ page }) => {
 
   await gotoAfterBatchLoads(page);
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
-  const pasteOrdersButton = ordersWorkspace.getByRole("button", { name: "Paste orders" });
+  const pasteOrdersButton = page.locator("#pasteOrdersButton");
 
   await expect(ordersWorkspace.getByText("Loading orders...")).toBeVisible();
   await expect(pasteOrdersButton).toBeEnabled();
@@ -1795,6 +1795,7 @@ test("pastes imported Etsy items into the Orders workspace without adding them t
   await gotoAfterBatchLoads(page);
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   await page.getByRole("button", { name: "Orders", exact: true }).click();
+  await page.locator("#ordersToolsMenu summary").click();
   await ordersWorkspace.getByRole("button", { name: "Paste orders" }).click();
 
   await expect.poll(() => orderPosts).toHaveLength(1);
@@ -1855,6 +1856,7 @@ test("shows an Orders paste summary with imported and duplicate counts", async (
   await gotoAfterBatchLoads(page);
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   await page.getByRole("button", { name: "Orders", exact: true }).click();
+  await page.locator("#ordersToolsMenu summary").click();
   await ordersWorkspace.getByRole("button", { name: "Paste orders" }).click();
 
   const dialog = page.locator("#pasteSummaryDialog");
@@ -1888,9 +1890,10 @@ test("keeps Orders paste available while workspace orders are loading", async ({
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   await page.getByRole("button", { name: "Orders", exact: true }).click();
 
-  const pasteOrdersButton = ordersWorkspace.getByRole("button", { name: "Paste orders" });
+  const pasteOrdersButton = page.locator("#pasteOrdersButton");
   await expect(ordersWorkspace.getByText("Loading orders...")).toBeVisible();
   await expect(pasteOrdersButton).toBeEnabled();
+  await page.locator("#ordersToolsMenu summary").click();
   await pasteOrdersButton.click();
 
   await expect.poll(() => orderPosts).toHaveLength(1);
@@ -2020,6 +2023,7 @@ test("imports Orders clipboard items with blank personalization text", async ({ 
   await gotoAfterBatchLoads(page);
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   await page.getByRole("button", { name: "Orders", exact: true }).click();
+  await page.locator("#ordersToolsMenu summary").click();
   await ordersWorkspace.getByRole("button", { name: "Paste orders" }).click();
 
   await expect.poll(() => orderPosts).toHaveLength(1);
