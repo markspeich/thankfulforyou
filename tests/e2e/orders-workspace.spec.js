@@ -1927,7 +1927,7 @@ test("pastes imported Etsy items into the active production batch", async ({ pag
     batchId: "batch-1",
   });
   await expect.poll(() => productionBatchGetCount).toBe(1);
-  await expect(page.getByRole("button", { name: "Paste", exact: true })).toBeEnabled();
+  await expect(page.locator("#importClipboardButton")).toBeEnabled();
 });
 
 test("explains invalid clipboard data without showing import counts", async ({ page }) => {

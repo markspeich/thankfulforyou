@@ -17,8 +17,7 @@ for (const cleanupFails of [false, true]) {
         ? { error: "Unable to remove all Current Production Batch tags. The batch is still open. Some tags may already be removed. Retry completing the batch." }
         : { batch: { id: "batch-1", workspaceId: "workspace-1" }, orderItems: [], shipStationCleanup: { removedTags: 2 } } });
     });
-    await page.locator(".batch-tools-toggle").first().click();
-    await page.getByRole("button", { name: "Complete Acrylic Batch", exact: true }).click();
+    await page.getByRole("button", { name: "Complete Batch", exact: true }).click();
     await expect(page.locator("#confirmationDialogDescription")).toContainText("Current Production Batch");
     await page.locator("#confirmationDialogConfirmButton").click();
     await expect.poll(() => requests.length).toBe(1);
