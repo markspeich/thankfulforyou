@@ -367,6 +367,7 @@ const checkedBatchItemIds = new Set();
 const removedBatchDrafts = new Map();
 let selectedBatchActionBusy = false;
 const ordersToolsMenu = document.querySelector("#ordersToolsMenu");
+const refreshOrdersButton = document.querySelector("#refreshOrdersButton");
 const pasteOrdersButton = document.querySelector("#pasteOrdersButton");
 const databaseOrdersSearchInput = document.querySelector("#databaseOrdersSearchInput");
 const databaseOrdersStatusFilter = document.querySelector("#databaseOrdersStatusFilter");
@@ -658,6 +659,7 @@ let amazonImportError = null;
 let marketplaceImporting = false;
 let amazonSessionRequest = null;
 let databaseOrdersImporting = false;
+let databaseOrdersRefreshing = false;
 let ordersDatabaseMutationInFlight = false;
 let autoBatchInFlight = false;
 let databaseOrdersMutationVersion = 0;
@@ -7214,6 +7216,7 @@ function renderEtsyImportUi() {
   etsyImportFeedback.dataset.state = state;
   etsyImportFeedback.hidden = !message;
   renderAmazonImportUi();
+  renderRefreshOrdersButton();
 }
 function consumeEtsyOAuthReturnStatus() {
   const url = new URL(window.location.href);
@@ -7612,7 +7615,114 @@ function retryDatabaseOrdersLoad() {
   }));
 }
 
-function loadDatabaseOrders({ force = false, reset = false, append = false } = {}) {
+function renderRefreshOrdersButton() {
+  if (!refreshOrdersButton) {
+    return;
+  }
+  const busy = Boolean(databaseOrdersRefreshing);
+  refreshOrdersButton.disabled = !productionBatchAccessToken
+    || busy
+    || databaseOrdersLoading
+    || marketplaceImporting
+    || databaseOrdersImporting
+    || autoBatchInFlight
+    || ordersDatabaseMutationInFlight;
+  refreshOrdersButton.setAttribute("aria-busy", String(busy));
+  refreshOrdersButton.title = busy ? "Refreshing orders..." : "Refresh orders";
+}
+
+async function refreshDatabaseOrders() {
+  if (
+    !productionBatchAccessToken
+    || databaseOrdersRefreshing
+    || databaseOrdersLoading
+    || marketplaceImporting
+    || databaseOrdersImporting
+    || autoBatchInFlight
+    || ordersDatabaseMutationInFlight
+  ) {
+    return;
+  }
+
+  databaseOrdersRefreshing = true;
+  renderRefreshOrdersButton();
+  startOperationDialog({
+    title: "Refreshing Orders",
+    description: "Loading the latest orders from the database.",
+    progressLabel: "Refreshing orders...",
+  });
+
+  let failed = false;
+  try {
+    invalidateDatabaseOrders();
+    await loadDatabaseOrders({ force: true, awaitDetail: true });
+
+    if (databaseOrdersLoadError) {
+      failed = true;
+      if (isProductionBatchAuthenticationError(databaseOrdersLoadError)) {
+        closeWorkingOperationDialog();
+        return;
+      }
+      if (pasteSummaryDialog instanceof HTMLDialogElement) {
+        pasteSummaryDialog.addEventListener(
+          "close",
+          () => (refreshOrdersButton?.isConnected && !refreshOrdersButton.disabled
+            ? refreshOrdersButton
+            : databaseOrdersSearchInput)?.focus(),
+          { once: true },
+        );
+      }
+      const cause = databaseOrdersLoadError.message?.trim() || "Unable to refresh orders.";
+      const normalizedCause = /[.!?]$/.test(cause) ? cause : `${cause}.`;
+      const nextStep = /try again|retry/i.test(normalizedCause)
+        ? ""
+        : " Click Refresh or Retry loading orders to try again.";
+      showActionOperationError(
+        new Error(`${normalizedCause}${nextStep}`),
+        "Unable to refresh orders. Check your connection and try again.",
+      );
+      return;
+    }
+
+    closeWorkingOperationDialog();
+    if (databaseOrders.length > 0) {
+      updateWorkflowAlert("Orders refreshed.", "success", { autoHideMs: 3000 });
+    }
+  } catch (error) {
+    failed = true;
+    if (isProductionBatchAuthenticationError(error)) {
+      closeWorkingOperationDialog();
+      return;
+    }
+    if (pasteSummaryDialog instanceof HTMLDialogElement) {
+      pasteSummaryDialog.addEventListener(
+        "close",
+        () => (refreshOrdersButton?.isConnected && !refreshOrdersButton.disabled
+          ? refreshOrdersButton
+          : databaseOrdersSearchInput)?.focus(),
+        { once: true },
+      );
+    }
+    showActionOperationError(
+      error,
+      "Unable to refresh orders. Check your connection and try again.",
+    );
+  } finally {
+    databaseOrdersRefreshing = false;
+    renderDatabaseOrdersWorkspace();
+    if (
+      !failed
+      && activeWorkspace === "databaseOrders"
+      && !(pasteSummaryDialog instanceof HTMLDialogElement && pasteSummaryDialog.open)
+      && refreshOrdersButton?.isConnected
+      && !refreshOrdersButton.disabled
+    ) {
+      refreshOrdersButton.focus();
+    }
+  }
+}
+
+function loadDatabaseOrders({ force = false, reset = false, append = false, awaitDetail = false } = {}) {
   const shouldReset = Boolean(force || reset || (!append && loadedDatabaseOrdersKey !== getDatabaseOrdersQueryKey()));
   const shouldAppend = Boolean(append && !shouldReset);
   if (!productionBatchAccessToken) {
@@ -7630,7 +7740,7 @@ function loadDatabaseOrders({ force = false, reset = false, append = false } = {
     return databaseOrdersLoadPromise || Promise.resolve();
   }
 
-  const loadPromise = performDatabaseOrdersLoad({ reset: shouldReset, append: shouldAppend });
+  const loadPromise = performDatabaseOrdersLoad({ reset: shouldReset, append: shouldAppend, awaitDetail });
   const trackedLoadPromise = loadPromise.finally(() => {
     if (databaseOrdersLoadPromise === trackedLoadPromise) {
       databaseOrdersLoadPromise = null;
@@ -7640,7 +7750,7 @@ function loadDatabaseOrders({ force = false, reset = false, append = false } = {
   return trackedLoadPromise;
 }
 
-async function performDatabaseOrdersLoad({ reset, append }) {
+async function performDatabaseOrdersLoad({ reset, append, awaitDetail = false }) {
   if (!productionBatchAccessToken) {
     return;
   }
@@ -7700,7 +7810,11 @@ async function performDatabaseOrdersLoad({ reset, append }) {
       updateWorkflowAlert("", "pending", { autoHideMs: 0 });
     }
     if (selectedDatabaseOrderId) {
-      void hydrateSelectedDatabaseOrderDetail(selectedDatabaseOrderId);
+      if (awaitDetail) {
+        await hydrateSelectedDatabaseOrderDetail(selectedDatabaseOrderId);
+      } else {
+        void hydrateSelectedDatabaseOrderDetail(selectedDatabaseOrderId);
+      }
     }
   } catch (error) {
     if (requestGeneration === databaseOrdersRequestGeneration && error?.name !== "AbortError") {
@@ -7911,6 +8025,7 @@ function renderDatabaseOrdersWorkspace() {
   if (pasteOrdersButton) {
     pasteOrdersButton.disabled = databaseOrdersImporting || !productionBatchAccessToken;
   }
+  renderRefreshOrdersButton();
   const visibleOrders = getVisibleDatabaseOrders();
   const visibleOrderIds = new Set(visibleOrders.map((order) => order.id));
   const selectionState = getVisibleOrderSelectionState(visibleOrders, checkedDatabaseOrderIds);
@@ -15600,6 +15715,9 @@ databaseOrdersWorkspaceButton.addEventListener("click", () => {
 pasteOrdersButton?.addEventListener("click", () => {
   ordersToolsMenu?.removeAttribute("open");
   void importOrdersFromClipboard();
+});
+refreshOrdersButton?.addEventListener("click", () => {
+  void refreshDatabaseOrders();
 });
 etsyImportButton.addEventListener("click", () => {
   ordersToolsMenu?.removeAttribute("open");

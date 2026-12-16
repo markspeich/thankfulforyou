@@ -2510,3 +2510,155 @@ for (const terminal of ["complete", "skipped"]) {
     await expect(menu.getByRole("button", { name: "Reopen Order", exact: true })).toBeEnabled();
   });
 }
+
+test("refreshes Orders list and selected order detail from the header button with pending, success, and error feedback", async ({ page }) => {
+  const ordersPayload = buildOrdersPayload();
+  let compactRequestCount = 0;
+  let detailRequestCount = 0;
+  let releasePendingRefresh = null;
+  let failNextCompactLoad = false;
+
+  await installSupabaseSession(page);
+  await installProductionBatchRoutes(page);
+  await page.route("**/api/orders**", async (route) => {
+    const request = route.request();
+    if (request.method() !== "GET") {
+      await route.fulfill({ status: 405, contentType: "application/json", body: JSON.stringify({ error: "Method not allowed." }) });
+      return;
+    }
+    const url = new URL(request.url());
+    const view = url.searchParams.get("view");
+    if (view === "detail") {
+      detailRequestCount += 1;
+      const orderId = url.searchParams.get("orderId");
+      const order = ordersPayload.orders.find((entry) => entry.id === orderId) || null;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ order }),
+      });
+      return;
+    }
+
+    compactRequestCount += 1;
+    if (compactRequestCount === 2) {
+      await new Promise((resolve) => {
+        releasePendingRefresh = resolve;
+      });
+    }
+    if (failNextCompactLoad) {
+      failNextCompactLoad = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Unable to load orders from Supabase." }),
+      });
+      return;
+    }
+
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        orders: ordersPayload.orders,
+        nextCursor: null,
+        hasMore: false,
+        listingMethods: [],
+      }),
+    });
+  });
+
+  await gotoAfterBatchLoads(page);
+  const workspace = page.locator("#databaseOrdersWorkspace");
+  const headingGroup = workspace.locator(".database-orders-heading-group");
+  const refreshButton = workspace.locator("#refreshOrdersButton");
+
+  await expect(headingGroup.locator(":scope > *")).toHaveCount(2);
+  await expect(headingGroup.locator(":scope > *").nth(0)).toHaveText("Orders");
+  await expect(headingGroup.locator(":scope > *").nth(1)).toHaveAttribute("id", "refreshOrdersButton");
+  await expect(refreshButton).toBeEnabled();
+  await expect(workspace.locator(".database-order-row")).toHaveCount(2);
+
+  // Check an order and keep order:1001 selected before refreshing.
+  await workspace.getByLabel("Select order 1001").check();
+  await expect(workspace.getByLabel("Select order 1001")).toBeChecked();
+
+  // Mutate backend data to simulate newly imported background orders and an updated selected order.
+  ordersPayload.orders[0].items[0].design.text = "Ada Updated\nRN";
+  ordersPayload.orders.push({
+    id: "order:1003",
+    orderNumber: "1003",
+    buyerName: "Katherine Johnson",
+    status: "open",
+    isInActiveBatch: false,
+    shipByDate: "2026-07-24",
+    itemCount: 1,
+    totalQuantity: 1,
+    items: [
+      {
+        id: "item-1003",
+        orderNumber: "1003",
+        buyerName: "Katherine Johnson",
+        listingId: "listing-3",
+        transactionId: "tx-3",
+        importedColor: "Navy",
+        quantity: 1,
+        status: "open",
+        isInActiveBatch: false,
+        source: { listingTitle: "Navy Badge Reel", quantity: "1" },
+        design: { id: "design-3", text: "Katherine\nNASA", lines: [{ text: "Katherine" }, { text: "NASA" }] },
+      },
+    ],
+  });
+
+  const detailCountBeforeRefresh = detailRequestCount;
+  try {
+    await refreshButton.click();
+
+    // Pending state: working dialog opens, button disables with aria-busy, duplicate clicks ignored.
+    const summaryCard = page.locator("#pasteSummaryDialog .batch-summary-card");
+    await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+    await expect(summaryCard).toHaveAttribute("data-operation-state", "progress");
+    await expect(page.locator("#pasteSummaryTitle")).toHaveText("Refreshing Orders");
+    await expect(refreshButton).toBeDisabled();
+    await expect(refreshButton).toHaveAttribute("aria-busy", "true");
+    await refreshButton.evaluate((el) => el.click());
+    expect(compactRequestCount).toBe(2);
+  } finally {
+    releasePendingRefresh?.();
+  }
+
+  // Success state: dialog closes, list and selected detail update, selection & check persist, focus returns.
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeEnabled();
+  await expect(refreshButton).toHaveAttribute("aria-busy", "false");
+  await expect(refreshButton).toBeFocused();
+  await expect(workspace.locator(".database-order-row")).toHaveCount(3);
+  await expect(workspace.locator(".database-order-row").filter({ hasText: "Katherine Johnson" })).toHaveCount(1);
+  await expect(workspace.getByLabel("Select order 1001")).toBeChecked();
+  expect(detailRequestCount).toBeGreaterThan(detailCountBeforeRefresh);
+  await expect(workspace.locator(".database-order-item-card").first()).toContainText("Ada Updated");
+
+  // Failure state: transitions to red dismissible error dialog, retains inline error + retry, restores focus.
+  failNextCompactLoad = true;
+  await refreshButton.click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+  const errorCard = page.locator("#pasteSummaryDialog .batch-summary-card");
+  await expect(errorCard).toHaveAttribute("data-operation-state", "error");
+  await expect(page.locator("#pasteSummaryTitle")).toHaveText("Operation Failed");
+  await expect(page.locator("#pasteSummaryDescription")).toContainText("Unable to load orders from Supabase.");
+  await expect(refreshButton).toBeEnabled();
+  await expect(refreshButton).toHaveAttribute("aria-busy", "false");
+
+  await page.locator("#pasteSummaryDoneButton").click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeFocused();
+  await expect(workspace.locator("#databaseOrdersListStatus")).toContainText("Unable to load orders");
+  await expect(workspace.locator("#databaseOrdersRetryButton")).toBeVisible();
+
+  // Recovery: clicking Refresh again recovers cleanly.
+  await refreshButton.click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(workspace.locator(".database-order-row")).toHaveCount(3);
+  await expect(refreshButton).toBeFocused();
+});

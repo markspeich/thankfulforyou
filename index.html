@@ -688,7 +688,22 @@
           <section class="production-workspace database-orders-workspace">
             <aside class="orders-panel database-orders-list-panel" aria-label="Orders navigation">
               <div class="batch-header">
-                <h1>Orders</h1>
+                <div class="database-orders-heading-group">
+                  <h1>Orders</h1>
+                  <button
+                    id="refreshOrdersButton"
+                    class="orders-refresh-button"
+                    type="button"
+                    aria-label="Refresh orders"
+                    title="Refresh orders"
+                    disabled
+                  >
+                    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+                      <path d="M20 11a8 8 0 1 0 2 5.5" />
+                      <path d="M20 4v7h-7" />
+                    </svg>
+                  </button>
+                </div>
                 <div id="databaseOrdersHeaderActions" class="batch-header-actions">
                   <button
                     id="autoBatchOrdersButton"

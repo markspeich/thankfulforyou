@@ -1128,6 +1128,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - When done, a summary dialog shows the orders and items added to each batch, the skipped orders, and the ShipStation tagging result (both batches are tagged with `Current Production Batch`, as for manual additions).
 - The server re-plans when it runs, so an item added elsewhere between the check and the run is not added twice.
 - The Orders header shows `Import` as the visible button and `Paste` in the Orders tools (ellipsis) menu under Import (swapped December 16, 2026).
+- The Orders header includes a compact icon-only `Refresh` button (`aria-label="Refresh orders"`) directly after the `Orders` heading so operators can pull the latest order list and selected order detail from the database without refreshing the entire app. Clicking Refresh immediately shows the shared working dialog (`Refreshing Orders`), disables the button to prevent duplicate clicks while pending, preserves active search/filters/sort/selection/checked orders, closes the working dialog on success, and transitions to the red dismissible error dialog with inline error/retry context and focus restoration to the Refresh button on failure (added December 16, 2026).
 
 ## Scheduled Background Jobs
 
