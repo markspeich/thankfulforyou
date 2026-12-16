@@ -706,7 +706,6 @@ export function createPrintedBatchWorkspace(deps) {
             : `<span class="listing-reference-image printed-media-placeholder">No listing image</span>`}
           <div class="printed-item-heading">
             <h3>${escapeHtml(listingTitle)}</h3>
-            ${job.title ? `<p class="printed-item-title">Title: <strong>${escapeHtml(job.title)}</strong></p>` : ""}
           </div>
           <span class="printed-copies">${job.copies} cop${job.copies === 1 ? "y" : "ies"}</span>
         </header>
@@ -727,6 +726,7 @@ export function createPrintedBatchWorkspace(deps) {
               <input id="${idBase}-name" data-action="name" type="text" maxlength="40" value="${escapeHtml(state.draftNames.has(item.id) ? state.draftNames.get(item.id) : job.name)}" ${state.busy ? "disabled" : ""}>
               <button type="button" class="printed-button" data-action="save-name" ${state.busy ? "disabled" : ""}>Save Name</button>
             </div>
+            ${job.title ? `<p class="printed-item-title">Title: <strong>${escapeHtml(job.title)}</strong></p>` : ""}
           </div>
           <dl class="printed-colors">
             <div><dt>Name color</dt><dd>${escapeHtml(job.nameColor)} <span class="printed-field-hint">(${escapeHtml(nameHint)})</span></dd></div>

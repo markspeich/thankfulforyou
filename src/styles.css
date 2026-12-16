@@ -4627,7 +4627,7 @@ button:disabled {
 .printed-item-header { display: flex; align-items: center; gap: 14px; }
 .printed-item-heading { flex: 1; min-width: 0; }
 .printed-item h3 { margin: 0; font-size: 1.05rem; font-weight: 800; line-height: 1.35; }
-.printed-item-title { margin: 4px 0 0; color: var(--ink); font-size: .9rem; }
+.printed-item-title { margin: 6px 0 0; color: var(--ink); font-size: .9rem; }
 .printed-listing-image, .printed-item-header .printed-media-placeholder { flex: none; border: 1px solid var(--line); }
 .printed-item-header .printed-copies { align-self: start; }
 .printed-item-title strong { color: #1f5668; }
