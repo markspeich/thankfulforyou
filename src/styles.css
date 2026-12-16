@@ -4724,3 +4724,18 @@ button:disabled {
 .keychain-viewer-error[hidden] { display: none; }
 .keychain-viewer-hint { margin: 0; color: var(--muted); font-size: 0.85rem; }
 .keychain-viewer-size { margin-right: auto; color: var(--muted); font-size: 0.9rem; align-self: center; }
+
+/* Order numbers linked to their marketplace order page */
+.marketplace-order-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.marketplace-order-link:hover,
+.marketplace-order-link:focus-visible {
+  color: var(--button-enabled, #2563eb);
+  text-decoration-thickness: 2px;
+}

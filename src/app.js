@@ -192,6 +192,7 @@ import {
 } from "./app-routes.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
+import { buildMarketplaceOrderUrlForSource, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
 import { buildKeychainMesh, buildKeychainPrintMesh, buildKeychainStep } from "./keychains/keychain-client.js";
 
 let orderColorEditIntentOrderId = null;
@@ -3616,6 +3617,49 @@ function buildActiveMeta(order) {
 function buildBatchOrderNumber(order) {
   const orderNumber = order?.source?.orderNumber;
   return orderNumber ? `#${orderNumber}` : buildManualDesignName(order);
+}
+
+function openMarketplaceOrderLink(event) {
+  const url = event.currentTarget?.dataset?.href;
+  event.preventDefault();
+  event.stopPropagation();
+  if (url) {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+// Shows the batch order number, linked to the order on its marketplace when there is one.
+// inButton: the element sits inside a <button>, where a real <a> is not allowed.
+function renderBatchOrderNumberInto(element, order, { inButton = false, fallback = "" } = {}) {
+  element.replaceChildren();
+  if (!order) {
+    element.textContent = fallback;
+    return;
+  }
+  const label = buildBatchOrderNumber(order);
+  const url = buildMarketplaceOrderUrlForSource(order.source);
+  if (!url) {
+    element.textContent = label;
+    return;
+  }
+  const marketplaceName = marketplaceDisplayName(getSourceMarketplace(order.source), order.source?.orderNumber);
+  const title = `Open order ${order.source.orderNumber} on ${marketplaceName}`;
+  let link;
+  if (inButton) {
+    link = document.createElement("span");
+    link.setAttribute("role", "link");
+    link.dataset.href = url;
+    link.addEventListener("click", openMarketplaceOrderLink);
+  } else {
+    link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+  link.className = "marketplace-order-link";
+  link.title = title;
+  link.textContent = label;
+  element.append(link);
 }
 
 function buildBatchRecipient(order) {
@@ -11322,7 +11366,7 @@ function renderOrderList() {
 
     const title = document.createElement("div");
     title.className = "order-item-title";
-    title.textContent = buildBatchOrderNumber(order);
+    renderBatchOrderNumberInto(title, order, { inButton: true });
 
     const analysisSummary = getBatchAnalysisSummary(order);
     const analysisIndicator = document.createElement("span");
@@ -11381,7 +11425,7 @@ function renderOrderList() {
   renderImportedColor(activeOrder);
   renderPresetListingIndicator(activeOrder);
   renderCustomerFontSelections(activeOrder);
-  activeOrderName.textContent = activeOrder ? buildBatchOrderNumber(activeOrder) : "No design selected";
+  renderBatchOrderNumberInto(activeOrderName, activeOrder, { fallback: "No design selected" });
   activeOrderMeta.textContent = buildActiveMeta(activeOrder);
   renderProductionBatchToast(activeOrder);
   updateCaptureButtonState(activeOrder);

@@ -16,6 +16,7 @@ import { KEYCHAIN_DESIGNS, KEYCHAIN_DESIGN_KEYS } from "./keychains/keychain-des
 import { keychainJobFor } from "./keychains/keychain-orders.js";
 import { amsSlotsForColors, buildBambu3mf } from "./keychains/bambu-3mf.js";
 import { createZip } from "./zip-writer.js";
+import { buildMarketplaceOrderUrl, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
 
 let bambuSettingsPromise = null;
 function loadBambuProjectSettings() {
@@ -38,10 +39,24 @@ function groupByOrder(items) {
   for (const item of items) {
     const number = String(item.source?.orderNumber || "").trim();
     const key = number ? `order:${number}` : `item:${item.id}`;
-    if (!groups.has(key)) groups.set(key, { id: key, orderNumber: number, buyerName: item.source?.buyerName || "", items: [] });
-    groups.get(key).items.push(item);
+    if (!groups.has(key)) groups.set(key, { id: key, orderNumber: number, marketplace: "", buyerName: item.source?.buyerName || "", items: [] });
+    const group = groups.get(key);
+    if (!group.marketplace) group.marketplace = getSourceMarketplace(item.source);
+    group.items.push(item);
   }
   return [...groups.values()];
+}
+
+// Order number markup, linked to the marketplace order page when possible.
+// inButton: inside a <button>, so use a span the click handler opens instead of an <a>.
+function orderNumberHtml(group, fallback, { inButton = false } = {}) {
+  const label = escapeHtml(group.orderNumber || fallback);
+  const url = buildMarketplaceOrderUrl(group.orderNumber, group.marketplace);
+  if (!url) return label;
+  const title = escapeHtml(`Open order ${group.orderNumber} on ${marketplaceDisplayName(group.marketplace, group.orderNumber)}`);
+  return inButton
+    ? `<span class="marketplace-order-link" role="link" data-action="open-order-link" data-href="${escapeHtml(url)}" title="${title}">${label}</span>`
+    : `<a class="marketplace-order-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${title}">${label}</a>`;
 }
 
 function downloadBlob(blob, fileName) {
@@ -792,7 +807,7 @@ export function createPrintedBatchWorkspace(deps) {
       return `<div class="printed-order-row${isSelected ? " is-selected" : ""}" role="listitem">
         <input type="checkbox" class="batch-item-checkbox" data-action="toggle-order" data-order-id="${escapeHtml(group.id)}" aria-label="Select ${escapeHtml(orderLabel)}" ${isChecked ? "checked" : ""} ${disabled ? "disabled" : ""}>
         <button type="button" class="printed-order-button" data-action="select" data-order-id="${escapeHtml(group.id)}" aria-pressed="${isSelected}">
-          <span class="printed-row-top"><strong>${escapeHtml(group.orderNumber || "No order number")}</strong>${status}</span>
+          <span class="printed-row-top"><strong>${orderNumberHtml(group, "No order number", { inButton: true })}</strong>${status}</span>
           <span class="printed-row-buyer">${escapeHtml(group.buyerName)}</span>
           ${lines}
         </button>
@@ -854,7 +869,7 @@ export function createPrintedBatchWorkspace(deps) {
           ${selected ? `
             <header class="printed-editor-header">
               <div>
-                <h2>Order ${escapeHtml(selected.orderNumber || "")}</h2>
+                <h2>Order ${orderNumberHtml(selected, "")}</h2>
                 <p>${escapeHtml(selected.buyerName)}</p>
               </div>
               <div class="printed-editor-actions">
@@ -886,6 +901,11 @@ export function createPrintedBatchWorkspace(deps) {
   root.addEventListener("click", (event) => {
     const target = event.target.closest("[data-action]");
     if (!target || target.tagName === "SELECT" || target.tagName === "INPUT") return;
+    if (target.dataset.action === "open-order-link") {
+      event.preventDefault();
+      if (target.dataset.href) window.open(target.dataset.href, "_blank", "noopener");
+      return;
+    }
     const list = groups();
     const selected = list.find((group) => group.id === state.selectedId);
     const action = target.dataset.action;
