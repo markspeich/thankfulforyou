@@ -626,6 +626,57 @@ select {
   position: static;
 }
 
+.batch-header {
+  flex-wrap: wrap;
+  row-gap: 12px;
+}
+
+.batch-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.batch-tool-button.batch-quick-action {
+  justify-content: center;
+  padding: 10px 12px;
+  text-align: center;
+}
+
+.batch-quick-action .batch-tool-label {
+  flex: 0 1 auto;
+  white-space: normal;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.batch-quick-actions {
+  container-type: inline-size;
+}
+
+@container (max-width: 340px) {
+  .batch-tool-button.batch-quick-action {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .batch-quick-action .batch-tool-icon {
+    display: none;
+  }
+}
+
+.batch-tool-button.batch-quick-action-primary {
+  --button-current-text: #f7fbfd;
+  --button-current-enabled: #2f7589;
+  --button-current-enabled-hover: #286578;
+  --button-current-enabled-active: #1f5668;
+  --button-current-border: #1f5668;
+  --button-current-border-hover: #1d5161;
+  --button-current-border-active: #174452;
+  --button-current-shadow-active: inset 0 2px 0 rgba(16, 52, 63, 0.28);
+}
+
 .batch-header .batch-tools-popover {
   max-width: min(100%, calc(100vw - 32px));
 }
@@ -4628,7 +4679,6 @@ button:disabled {
 .printed-tools-menu { position: relative; }
 .printed-tools-menu .batch-tools-popover { right: 0; left: auto; }
 .printed-stats div.has-attention strong { color: #a15c00; }
-.printed-download-batch { justify-content: center; width: 100%; }
 .printed-search input { width: 100%; min-height: 38px; padding: 8px 10px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 12px; font: inherit; }
 .printed-batch-count { margin: 0; color: var(--muted); font-size: .86rem; }
 .printed-order-list { display: grid; gap: 8px; }

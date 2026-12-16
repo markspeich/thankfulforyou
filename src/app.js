@@ -89,6 +89,7 @@ import {
 import {
   addOrderItemToProductionBatch,
   addOrdersToProductionBatch,
+  autoBatchOrders,
   fetchAmazonCustomizationPreviewUrl,
   fetchWorkspaceOrderDetail,
   fetchWorkspaceOrderSummaries,
@@ -340,7 +341,6 @@ let tagBatchInShipStationBusy = false;
 let deleteOrderBusy = false;
 const workflowAlert = document.querySelector("#importStatus");
 const workflowAlertText = document.querySelector("#workflowAlertText");
-const ordersImportActions = document.querySelector("#ordersImportActions");
 const etsyImportButton = document.createElement("button");
 const etsyImportButtonSpinner = document.createElement("span");
 const etsyImportButtonLabel = document.createElement("span");
@@ -392,12 +392,13 @@ const skipSelectedOrderButton = document.querySelector("#skipSelectedOrderButton
 const reopenSelectedOrderButton = document.querySelector("#reopenSelectedOrderButton");
 const addCheckedOrdersToBatchButton = document.querySelector("#addCheckedOrdersToBatchButton");
 const addCheckedOrdersToPrintedBatchButton = document.querySelector("#addCheckedOrdersToPrintedBatchButton");
+const autoBatchOrdersButton = document.querySelector("#autoBatchOrdersButton");
 const skipCheckedOrdersButton = document.querySelector("#skipCheckedOrdersButton");
 const reopenCheckedOrdersButton = document.querySelector("#reopenCheckedOrdersButton");
 const editorToolsMenu = document.querySelector(".editor-tools-menu");
 const presetToolsMenu = document.querySelector(".preset-tools-menu");
 const batchActionLabelByButton = new Map(
-  [addOrderButton, importClipboardButton, clearBatchButton, showColorCountsButton, exportCompletedButton, copyCompletedButton, pasteOrdersButton, addCheckedOrdersToBatchButton, addCheckedOrdersToPrintedBatchButton, addSelectedOrderToBatchButton, skipCheckedOrdersButton, reopenCheckedOrdersButton, skipSelectedOrderButton, reopenSelectedOrderButton]
+  [addOrderButton, importClipboardButton, clearBatchButton, showColorCountsButton, exportCompletedButton, copyCompletedButton, pasteOrdersButton, autoBatchOrdersButton, addCheckedOrdersToBatchButton, addCheckedOrdersToPrintedBatchButton, addSelectedOrderToBatchButton, skipCheckedOrdersButton, reopenCheckedOrdersButton, skipSelectedOrderButton, reopenSelectedOrderButton]
     .filter(Boolean)
     .map((button) => [button, button.querySelector(".batch-tool-label")]),
 );
@@ -658,6 +659,7 @@ let marketplaceImporting = false;
 let amazonSessionRequest = null;
 let databaseOrdersImporting = false;
 let ordersDatabaseMutationInFlight = false;
+let autoBatchInFlight = false;
 let databaseOrdersMutationVersion = 0;
 let loadedDatabaseOrdersKey = null;
 let databaseOrdersSearchTerm = "";
@@ -7159,9 +7161,10 @@ async function refreshOrdersAndProductionBatch({ payload = null, accessToken, re
   await loadDatabaseOrders({ force: true });
 }
 function initializeEtsyImportUi() {
-  if (!ordersImportActions) return;
+  const headerActions = document.querySelector("#databaseOrdersHeaderActions");
+  if (!headerActions) return;
   etsyImportButton.type = "button";
-  etsyImportButton.className = "batch-tool-button etsy-import-button";
+  etsyImportButton.className = "batch-primary-action etsy-import-button";
   etsyImportButton.setAttribute("aria-controls", "etsyImportFeedback");
   etsyImportFeedback.id = "etsyImportFeedback";
   etsyImportButtonSpinner.className = "etsy-import-button-spinner";
@@ -7179,7 +7182,8 @@ function initializeEtsyImportUi() {
   etsyImportDismissButton.textContent = "\u00d7";
   etsyImportDismissButton.hidden = true;
   etsyImportFeedback.append(etsyImportStatus, etsyImportDismissButton);
-  ordersImportActions.append(etsyImportButton);
+  // Import is the visible header action; Paste lives in the Orders tools menu.
+  headerActions.prepend(etsyImportButton);
   databaseOrdersWorkspace?.querySelector(".database-orders-filters")?.before(etsyImportFeedback);
 }
 
@@ -7918,6 +7922,14 @@ function renderDatabaseOrdersWorkspace() {
   const visibleCheckedOrderCount = [...checkedDatabaseOrderIds]
     .filter((orderId) => visibleOrderIds.has(orderId) && batchEligibleOrderIds.has(orderId)).length;
   const checkedVisibleOrders = visibleOrders.filter((order) => checkedDatabaseOrderIds.has(order.id));
+  if (autoBatchOrdersButton) {
+    autoBatchOrdersButton.disabled = autoBatchInFlight || ordersDatabaseMutationInFlight || !productionBatchAccessToken
+      || (!getActiveProductionBatchId() && !getPrintedProductionBatchId())
+      || !checkedVisibleOrders.some(canSkipDatabaseOrder);
+    autoBatchOrdersButton.title = checkedVisibleOrders.length
+      ? "Add the checked orders to the batch for their production type"
+      : "Check one or more open orders to auto batch them";
+  }
   const allCheckedOnlyPrinted = checkedVisibleOrders.length > 0
     && checkedVisibleOrders.every((order) => isDatabaseOrderOnlyProductionMethod(order, "printed"));
   const allCheckedOnlyAcrylic = checkedVisibleOrders.length > 0
@@ -8968,6 +8980,143 @@ async function addCheckedDatabaseOrdersToPrintedBatch() {
   } finally {
     ordersDatabaseMutationInFlight = false;
     setBatchActionLabel(addCheckedOrdersToPrintedBatchButton, "Add Checked to 3D Printed Batch");
+    renderDatabaseOrdersWorkspace();
+  }
+}
+
+const AUTO_BATCH_LABELS = { acrylic: "Acrylic Batch", printed: "3D Printed Batch" };
+
+function listAutoBatchOrders(entry) {
+  const shown = Array.isArray(entry?.orders) ? entry.orders : [];
+  const more = Math.max(0, (Number(entry?.orderCount) || 0) - shown.length);
+  return `${shown.join(", ")}${more ? `, and ${more} more` : ""}`;
+}
+
+function describeAutoBatchSkips(result) {
+  const parts = [];
+  if (result?.skippedUnknown?.orderCount) {
+    parts.push(`Skipped ${result.skippedUnknown.orderCount} order${result.skippedUnknown.orderCount === 1 ? "" : "s"} with no production type (${listAutoBatchOrders(result.skippedUnknown)}). Add a ShipStation production tag or set the listing's production method, then run Auto Batch again.`);
+  }
+  if (result?.skippedNoBatch?.orderCount) {
+    parts.push(`Skipped ${result.skippedNoBatch.orderCount} order${result.skippedNoBatch.orderCount === 1 ? "" : "s"} because their production batch is not open (${listAutoBatchOrders(result.skippedNoBatch)}).`);
+  }
+  return parts.join(" ");
+}
+
+/** Combines the acrylic and 3D printed tagging results into one for the summary. */
+function mergeAutoBatchTagging(tagging) {
+  const results = ["acrylic", "printed"].map((method) => tagging?.[method]).filter(Boolean);
+  if (!results.length) return null;
+  return {
+    status: results.every((result) => result.status === "success") ? "success" : "warning",
+    message: results.map((result) => result.message).filter(Boolean).join(" "),
+    taggedOrders: results.reduce((sum, result) => sum + (Number(result.taggedOrders) || 0), 0),
+    removedTags: results.reduce((sum, result) => sum + (Number(result.removedTags) || 0), 0),
+    unmatchedOrders: [...new Set(results.flatMap((result) => result.unmatchedOrders || []))],
+    failures: results.flatMap((result) => result.failures || []),
+  };
+}
+
+/**
+ * Auto Batch: adds the open items of the checked orders that are not in a
+ * batch to the batch for their production type. Plans first (read only), warns when a target batch
+ * already holds items, then adds and shows a summary.
+ */
+async function autoBatchDatabaseOrders() {
+  if (autoBatchInFlight || ordersDatabaseMutationInFlight) return;
+  ordersToolsMenu?.removeAttribute("open");
+  const acrylicBatchId = getActiveProductionBatchId();
+  const printedBatchId = getPrintedProductionBatchId();
+  if (!acrylicBatchId && !printedBatchId) {
+    updateWorkflowAlert("Error: no production batch is open. Reload the page and try again.", "error");
+    return;
+  }
+  const orderIds = getVisibleCheckedDatabaseOrders().filter(canSkipDatabaseOrder).map((order) => order.id);
+  if (!orderIds.length) {
+    updateWorkflowAlert("Error: check one or more open orders before using Auto Batch.", "error");
+    return;
+  }
+
+  autoBatchInFlight = true;
+  ordersDatabaseMutationInFlight = true;
+  setBatchActionLabel(autoBatchOrdersButton, "Auto Batching...");
+  renderDatabaseOrdersWorkspace();
+  startOperationDialog({ title: "Auto Batch", description: `Checking ${orderIds.length} checked order${orderIds.length === 1 ? "" : "s"} for items that are not in a batch.`, progressLabel: "Checking orders and production batches..." });
+  try {
+    await persistPendingProductionBatchEdits();
+    const accessToken = await resolveProductionBatchMutationAccessToken();
+    const plan = await runProductionBatchRequestWithSessionRefresh((requestToken) => autoBatchOrders({
+      acrylicBatchId, printedBatchId, orderIds, execute: false, accessToken: requestToken,
+    }), accessToken);
+
+    const methods = ["acrylic", "printed"].filter((method) => plan?.[method]?.itemCount > 0);
+    if (!methods.length) {
+      const skips = describeAutoBatchSkips(plan);
+      completeOperationDialog({
+        title: "Auto Batch: Nothing to Add",
+        description: `None of the checked orders have open items with a production type that are not already in a batch.${skips ? ` ${skips}` : ""}`,
+        metrics: [
+          { label: "Skipped, no production type", value: plan?.skippedUnknown?.orderCount },
+          { label: "Skipped, batch not open", value: plan?.skippedNoBatch?.orderCount },
+        ].filter((metric) => metric.value),
+      });
+      return;
+    }
+
+    const occupied = methods.filter((method) => plan[method].existingItemCount > 0);
+    if (occupied.length) {
+      closeWorkingOperationDialog();
+      const details = occupied
+        .map((method) => `the ${AUTO_BATCH_LABELS[method]} already has ${plan[method].existingItemCount} item${plan[method].existingItemCount === 1 ? "" : "s"}`)
+        .join(" and ");
+      const confirmed = await showConfirmationDialog({
+        title: "Batch Not Empty",
+        description: `Warning: ${details.charAt(0).toUpperCase()}${details.slice(1)}. Auto Batch will add the new orders alongside ${occupied.length === 1 ? "them" : "those items"}. Continue?`,
+        confirmLabel: "Continue Auto Batch",
+      });
+      if (!confirmed) return;
+      startOperationDialog({ title: "Auto Batch", description: "Adding orders to their production batches.", progressLabel: "Saving batch items..." });
+    }
+
+    updateOperationProgress("Adding orders to their production batches and updating ShipStation tags...");
+    const result = await runProductionBatchRequestWithSessionRefresh((requestToken) => autoBatchOrders({
+      acrylicBatchId, printedBatchId, orderIds, execute: true, accessToken: requestToken,
+    }), accessToken);
+
+    const acrylicAdded = countFromPayload(result, "addedAcrylicItemCount");
+    const printedAdded = countFromPayload(result, "addedPrintedItemCount");
+    if (acrylicAdded) await refreshProductionBatchSnapshot(accessToken);
+    invalidateDatabaseOrders();
+    checkedDatabaseOrderIds = new Set([...checkedDatabaseOrderIds].filter((orderId) => !orderIds.includes(orderId)));
+    await loadDatabaseOrders({ force: true });
+
+    const added = [
+      acrylicAdded ? `${result.acrylic.orderCount} order${result.acrylic.orderCount === 1 ? "" : "s"} (${acrylicAdded} item${acrylicAdded === 1 ? "" : "s"}) to the Acrylic Batch` : "",
+      printedAdded ? `${result.printed.orderCount} order${result.printed.orderCount === 1 ? "" : "s"} (${printedAdded} item${printedAdded === 1 ? "" : "s"}) to the 3D Printed Batch` : "",
+    ].filter(Boolean).join(" and ");
+    const skips = describeAutoBatchSkips(result);
+    completeBatchAdditionOperation({
+      title: "Auto Batch Complete",
+      description: `${added ? `Added ${added}.` : "No orders were added; they were already batched."}${skips ? ` ${skips}` : ""}`,
+      metrics: [
+        { label: "Acrylic orders added", value: acrylicAdded ? result.acrylic.orderCount : 0 },
+        { label: "3D printed orders added", value: printedAdded ? result.printed.orderCount : 0 },
+        { label: "Skipped, no production type", value: result.skippedUnknown?.orderCount },
+        ...(result.skippedNoBatch?.orderCount ? [{ label: "Skipped, batch not open", value: result.skippedNoBatch.orderCount }] : []),
+      ],
+      shipStationTagging: mergeAutoBatchTagging(result.shipStationTagging),
+    });
+  } catch (error) {
+    handleOrdersMutationError(
+      error,
+      "Unable to auto batch orders.",
+      "Production batch session expired. Sign in again to continue.",
+    );
+    showActionOperationError(error, "Unable to auto batch orders. No changes were made unless the summary says otherwise; reload Orders to check, then try again.");
+  } finally {
+    autoBatchInFlight = false;
+    ordersDatabaseMutationInFlight = false;
+    setBatchActionLabel(autoBatchOrdersButton, "Auto Batch");
     renderDatabaseOrdersWorkspace();
   }
 }
@@ -15449,6 +15598,7 @@ databaseOrdersWorkspaceButton.addEventListener("click", () => {
   setActiveWorkspace("databaseOrders", { routeItemId: null });
 });
 pasteOrdersButton?.addEventListener("click", () => {
+  ordersToolsMenu?.removeAttribute("open");
   void importOrdersFromClipboard();
 });
 etsyImportButton.addEventListener("click", () => {
@@ -15461,10 +15611,12 @@ addCheckedOrdersToBatchButton?.addEventListener("click", () => {
 addCheckedOrdersToPrintedBatchButton?.addEventListener("click", () => {
   void addCheckedDatabaseOrdersToPrintedBatch();
 });
+autoBatchOrdersButton?.addEventListener("click", () => {
+  void autoBatchDatabaseOrders();
+});
 etsyImportDismissButton.addEventListener("click", () => {
   etsyImportResult = null;
   renderEtsyImportUi();
-  ordersToolsMenu?.setAttribute("open", "");
   etsyImportButton.focus();
 });
 presetWorkspaceButton.addEventListener("click", () => {

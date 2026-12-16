@@ -79,7 +79,7 @@ async function openBatchTools(page) {
 async function clickBatchAction(page, name) {
   await openBatchTools(page);
   await page.evaluate((actionName) => {
-    const button = Array.from(document.querySelectorAll(".batch-tools-menu .batch-tool-button"))
+    const button = Array.from(document.querySelectorAll(".batch-tools-menu .batch-tool-button, .batch-quick-actions .batch-tool-button"))
       .find((candidate) => candidate.textContent?.includes(actionName));
     if (!(button instanceof HTMLButtonElement)) {
       throw new Error(`Batch action not found: ${actionName}`);
@@ -699,7 +699,7 @@ test.beforeEach(async ({ page, request }, testInfo) => {
   const orderCount = page.locator("#orderCountOutput");
 
   if ((await orderCount.textContent()) !== "0") {
-    await clickBatchAction(page, "Complete Acrylic Batch");
+    await clickBatchAction(page, "Complete Batch");
     await confirmBatchDialog(page, /Complete Acrylic Batch/);
     await expect(orderCount).toHaveText("0");
   }
@@ -1129,7 +1129,7 @@ test("coalesces rapid slider input into a single deferred preview rebuild", asyn
 
   const orderCount = page.locator("#orderCountOutput");
   if ((await orderCount.textContent()) !== "0") {
-    await clickBatchAction(page, "Complete Acrylic Batch");
+    await clickBatchAction(page, "Complete Batch");
     await confirmBatchDialog(page, /Complete Acrylic Batch/);
     await expect(orderCount).toHaveText("0");
   }
@@ -1183,7 +1183,7 @@ test("avoids redundant preview image encodes during a settled slider render", as
 
   const orderCount = page.locator("#orderCountOutput");
   if ((await orderCount.textContent()) !== "0") {
-    await clickBatchAction(page, "Complete Acrylic Batch");
+    await clickBatchAction(page, "Complete Batch");
     await confirmBatchDialog(page, /Complete Acrylic Batch/);
     await expect(orderCount).toHaveText("0");
   }
@@ -2296,7 +2296,7 @@ test("restores the current batch after refresh and completes it when requested",
   await expect(page.locator("#backingInput")).toHaveValue("4.2");
   await expect(page.locator("#weldExportedDesignInput")).not.toBeChecked();
 
-  await clickBatchAction(page, "Complete Acrylic Batch");
+  await clickBatchAction(page, "Complete Batch");
   await expect(page.locator("#confirmationDialogDescription")).toContainText(
     /Mark every order in this production batch complete|not Ready\/Exported or export-ready/,
   );

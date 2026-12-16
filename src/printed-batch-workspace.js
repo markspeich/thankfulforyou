@@ -841,16 +841,21 @@ export function createPrintedBatchWorkspace(deps) {
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="skip-selected" ${disabled || !selectedCount ? "disabled" : ""}><span class="batch-tool-label">Skip</span></button>
                     <button type="button" class="batch-tool-button" role="menuitem" data-action="remove-selected" ${disabled || !selectedCount ? "disabled" : ""}><span class="batch-tool-label">Remove from Batch</span></button>
                   </div>
-                  <div class="batch-tools-group batch-tools-group-danger" aria-label="Danger zone">
-                    <p class="batch-tools-heading">Danger Zone</p>
-                    <button type="button" class="batch-tool-button" role="menuitem" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}><span class="batch-tool-label">Complete Batch</span></button>
-                  </div>
                 </div>
               </div>
             </details>
+            <div class="batch-quick-actions" aria-label="Frequent batch actions">
+              <button type="button" class="batch-tool-button batch-quick-action batch-quick-action-primary" data-action="download-batch-3mf" ${disabled || !list.length ? "disabled" : ""}>
+                <span class="batch-tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 4v10M8.5 10.5 12 14l3.5-3.5" /><path d="M5 16v1a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-1" /></svg></span>
+                <span class="batch-tool-label">Download Batch 3MF</span>
+              </button>
+              <button type="button" class="batch-tool-button batch-quick-action" data-action="complete-batch" ${disabled || !list.length ? "disabled" : ""}>
+                <span class="batch-tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span>
+                <span class="batch-tool-label">Complete Batch</span>
+              </button>
+            </div>
           </div>
           ${renderStats(list)}
-          <button type="button" class="batch-primary-action printed-download-batch" data-action="download-batch-3mf" ${disabled || !list.length ? "disabled" : ""}>Download Batch 3MF</button>
           ${state.loadError ? `<p class="printed-issue" role="alert">Error: ${escapeHtml(state.loadError)} <button type="button" class="printed-button" data-action="retry">Retry</button></p>` : ""}
           <label class="printed-search">
             <span class="visually-hidden">Search 3D batch orders</span>

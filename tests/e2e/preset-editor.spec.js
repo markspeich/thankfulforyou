@@ -213,6 +213,7 @@ async function pasteProductionBatchClipboard(page) {
     }
   }
   await expect(productionBatchWorkspace).toBeVisible();
+  await page.getByLabel("Batch tools").click();
   await page.locator("#importClipboardButton").click();
   await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
   await page.locator("#pasteSummaryDoneButton").click();
@@ -230,6 +231,7 @@ test("startup auto-close does not dismiss a newer paste summary", async ({ page 
     quantity: 1,
   }]));
 
+  await page.getByLabel("Batch tools").click();
   await page.locator("#importClipboardButton").click();
   await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
   await page.waitForTimeout(1300);
