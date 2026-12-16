@@ -1118,3 +1118,18 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Letters must be fused with each letter as its own tool (OpenCascade `BRepAlgoAPI_Fuse` with a tool list), like Python's `blank.fuse(*letters)`. Fusing a compound of letters leaves overlapping letters unmerged (3 solids, less volume), and fusing one letter at a time is about 3x slower.
 - Warm build times on the operator's PC: 0.4–3.6 s per bat keychain (Python on Vercel: 9.4–10 s). First load: the engine is 21.9 MB (7.0 MB gzipped), cached after the first download, and starts in about 0.25 s; loading the bat template and working out its region takes about 0.3–0.4 s once per session.
 - The browser's OpenCascade 8.0 writes STEP AP242; Python's OpenCascade 7.9 writes AP214. Both are single-solid millimetre files. The operator imported a browser-made file into Bambu Studio without problems.
+
+## Scheduled Background Jobs
+
+### Scheduled Order Import (Added December 16, 2026)
+
+- A Vercel Cron Job runs every 10 minutes (`*/10 * * * *`) against `/api/cron/import-orders` (hosted on Vercel Pro with `maxDuration: 300`, authenticated via `Authorization: Bearer <CRON_SECRET>` using constant-time comparison and failing closed when `CRON_SECRET` is unset).
+- For each workspace, the scheduled job refreshes ShipStation stores and executes the same three server-side steps as the Orders `Import` button in sequence, with fault isolation so a failure or skipped state in one step does not prevent subsequent steps from running:
+  1. Trigger a ShipStation v1 store refresh (`POST https://ssapi.shipstation.com/stores/refreshstore` using `SHIPSTATION_V1_API_KEY` + `SHIPSTATION_V1_API_SECRET`, and optional `SHIPSTATION_V1_STORE_IDS`, skipping cleanly when v1 credentials are not configured) so newly placed Etsy and Amazon orders are pulled into ShipStation.
+  2. Etsy order import (`createEtsyImportService`, running while ShipStation refreshes asynchronously, and skipping cleanly when Etsy is disconnected, marked `reconnect_required`, or locked by an in-progress import).
+  3. Wait (with a bounded timeout) for the ShipStation store refresh to settle via `GET /stores/getrefreshstatus`, then run Amazon order import via ShipStation (`createAmazonImportService`, skipping cleanly when ShipStation is unconfigured or locked by an in-progress import).
+  4. ShipStation production-method tag refresh (`refreshOrderProductionTags` for `Laser Cut Acrylic` and `3d Printed`).
+- Both Etsy and Amazon scheduled imports reuse the workspace's preset snapshot, fonts, font aliases, and existing Postgres 10-minute concurrency leases so scheduled runs never collide with manual `Import` button clicks.
+- Headless scheduled imports run with `userId: null`; `import_amazon_order_items` permits `p_user_id IS NULL` for `service_role` calls while continuing to enforce workspace membership whenever a non-null `p_user_id` is provided.
+- Each workspace run records a sanitized summary row (`job_name`, `workspace_id`, `status`, `started_at`, `finished_at`, `duration_ms`, `summary_json`) in `public.background_job_runs` as a non-fatal audit log.
+

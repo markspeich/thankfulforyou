@@ -26,7 +26,16 @@
       "destination": "/index.html"
     }
   ],
+  "crons": [
+    {
+      "path": "/api/cron/import-orders",
+      "schedule": "*/10 * * * *"
+    }
+  ],
   "functions": {
+    "api/cron/import-orders.js": {
+      "maxDuration": 300
+    },
     "api/etsy-connection.js": {
       "maxDuration": 180
     },

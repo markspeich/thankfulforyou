@@ -190,6 +190,7 @@ const server = createServer(async (request, response) => {
     || requestUrl.pathname === "/api/listings"
     || requestUrl.pathname === "/api/etsy-connection"
     || requestUrl.pathname === "/api/etsy-callback"
+    || requestUrl.pathname === "/api/cron/import-orders"
   ) {
     const requestId = randomUUID();
     const startedAt = Date.now();
@@ -220,6 +221,7 @@ const server = createServer(async (request, response) => {
         "/api/listings": "../api/_lib/listing-handler.js",
         "/api/etsy-connection": "../api/etsy-connection.js",
         "/api/etsy-callback": "../api/etsy-callback.js",
+        "/api/cron/import-orders": "../api/cron/import-orders.js",
       };
       const modulePath = modulePathByPathname[requestUrl.pathname];
       const { default: handler } = await import(modulePath);
