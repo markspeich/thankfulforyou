@@ -16,8 +16,8 @@ export function readPublicAppConfig() {
   };
 }
 
-export function buildPublicAppConfigScript() {
-  const config = readPublicAppConfig();
+export function buildPublicAppConfigScript(overrides = {}) {
+  const config = { ...readPublicAppConfig(), ...overrides };
 
   return [
     "window.__APP_CONFIG__ = Object.assign({}, window.__APP_CONFIG__ || {}, ",

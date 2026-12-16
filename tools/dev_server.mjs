@@ -6,6 +6,7 @@ import { dirname, extname, join, normalize } from "node:path";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { buildPublicAppConfigScript } from "./app_config.mjs";
+import { buildBrowserSupabaseUrl, isSupabaseProxyPath, proxySupabaseRequest, shouldProxySupabase } from "./dev_supabase_proxy.mjs";
 import { allocateDevPort } from "./dev_port.mjs";
 import { buildApiQuery } from "./dev_server_request.mjs";
 import { clearDevServerPid, DEV_SERVER_IDENTITY_PATH, mergeDevServerState, readDevServerState } from "./dev_server_state.mjs";
@@ -162,9 +163,18 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  const proxySupabase = shouldProxySupabase();
+
+  if (proxySupabase && isSupabaseProxyPath(requestUrl.pathname)) {
+    proxySupabaseRequest(request, response, requestUrl, process.env.SUPABASE_URL.trim());
+    return;
+  }
+
   if (requestUrl.pathname === "/app-config.js") {
-    response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
-    response.end(buildPublicAppConfigScript());
+    response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(buildPublicAppConfigScript(
+      proxySupabase ? { supabaseUrl: buildBrowserSupabaseUrl(request.headers.host, `localhost:${port}`) } : {},
+    ));
     return;
   }
 

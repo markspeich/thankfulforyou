@@ -114,6 +114,8 @@ After the server is started and verified, open the built-in Codex browser to the
 - Test user: `test.operator@example.com`
 - Test password: `TestOperator123!`
 
+Embedded browsers (the Claude app's browser pane, Codex's browser) may block a page's requests to any origin but its own, which breaks sign-in against local Supabase on its separate port. So `tools/dev_server.mjs` relays a loopback Supabase under the app's own origin at `/supabase/*` and `/app-config.js` hands the browser that same-origin URL; server-side code still uses the real `SUPABASE_URL`. Set `SUPABASE_BROWSER_PROXY=0` to turn it off. If sign-in in a browser pane fails with "Failed to fetch", check that `window.__APP_CONFIG__.supabaseUrl` ends in `/supabase` (restart the dev server if not).
+
 Whenever reporting a started server, include:
 
 - App URL.
