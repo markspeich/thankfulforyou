@@ -4,6 +4,7 @@ import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
 import * as amazonImportStore from "./_lib/amazon-import-store.js";
 import { createShipStationClient, ShipStationError } from "./_lib/shipstation-client.js";
 import { fetchAmazonCustomizationJson } from "./_lib/amazon-customization-archive.js";
+import { saveAmazonCustomizationPreview } from "./_lib/amazon-customization-preview-store.js";
 import { appendAmazonNoteBlocks, normalizeShipStationItem } from "./_lib/amazon-customization-normalizer.js";
 import { AmazonImportError, createAmazonImportService } from "./_lib/amazon-import-service.js";
 import { isResponseWritable, writeNdjson } from "./_lib/ndjson-writer.js";
@@ -320,6 +321,8 @@ export function createAmazonImportHandler({
         store: dependencies.store || amazonImportStore,
         createShipStationClient: dependencies.createShipStationClient || createShipStationClient,
         fetchCustomizationJson: dependencies.fetchCustomizationJson || fetchAmazonCustomizationJson,
+        savePreviewImage: dependencies.savePreviewImage
+          || (dependencies.fetchCustomizationJson ? null : saveAmazonCustomizationPreview),
         normalizeItem: dependencies.normalizeItem || normalizeShipStationItem,
         appendNoteBlocks: dependencies.appendNoteBlocks || appendAmazonNoteBlocks,
         diagnostics,

@@ -6,6 +6,7 @@ import {
   setOrderItemKeychainName,
 } from "./_lib/listing-production-methods.js";
 import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
+import { getAmazonCustomizationPreviewUrl } from "./_lib/amazon-customization-preview-store.js";
 import { autoTagProductionBatchAdditions, autoTagProductionBatchRemovals } from "./_lib/production-batch-auto-tag.js";
 import {
   addOrderGroupsToProductionBatch,
@@ -479,6 +480,17 @@ export default async function handler(req, res) {
       const batchId = normalizeString(req.query?.batchId);
       const statusFilter = normalizeStatusFilter(req.query?.status);
       const view = normalizeString(req.query?.view);
+      if (view === "amazonPreview") {
+        const orderId = normalizeString(req.query?.orderId);
+        if (!orderId) {
+          sendBadRequest(res, "orderId is required for the Amazon preview view.");
+          return;
+        }
+        const url = await getAmazonCustomizationPreviewUrl({ workspaceId: auth.workspaceId, orderItemId: orderId });
+        res.setHeader("Cache-Control", "no-store");
+        res.status(200).json({ url });
+        return;
+      }
       if (view === "listingMethods") {
         res.status(200).json({ methods: await listListingProductionMethods({ workspaceId: auth.workspaceId }) });
         return;

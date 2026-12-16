@@ -5,6 +5,7 @@ const DEFAULT_LIMITS = Object.freeze({
   entries: 32,
   totalUncompressedBytes: 20 * 1024 * 1024,
   jsonEntryBytes: 2 * 1024 * 1024,
+  previewImageBytes: 5 * 1024 * 1024,
   timeoutMs: 15_000,
 });
 
@@ -158,6 +159,33 @@ function isJsonEntry(name) {
   return name.toLowerCase().endsWith(".json");
 }
 
+const PREVIEW_IMAGE_TYPES = Object.freeze([
+  { extension: "jpg", contentType: "image/jpeg", pattern: /\.jpe?g$/i, matches: (bytes) => bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff },
+  { extension: "png", contentType: "image/png", pattern: /\.png$/i, matches: (bytes) => bytes.length > 8 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.readUInt32BE(4) === 0x0d0a1a0a },
+]);
+
+function previewImageType(name) {
+  return PREVIEW_IMAGE_TYPES.find((type) => type.pattern.test(name)) ?? null;
+}
+
+/**
+ * The picture Amazon rendered for the customer. Archives hold the JSON, XML and
+ * one or more images; a name that says preview/snapshot wins, then the largest.
+ */
+function choosePreviewImage(candidates) {
+  const valid = candidates.filter((candidate) => candidate.type.matches(candidate.bytes));
+  if (!valid.length) return null;
+  const named = valid.filter((candidate) => /preview|snapshot/i.test(candidate.fileName.split("/").pop()));
+  const pool = named.length ? named : valid;
+  const chosen = pool.reduce((best, candidate) => (candidate.bytes.length > best.bytes.length ? candidate : best));
+  return {
+    bytes: chosen.bytes,
+    contentType: chosen.type.contentType,
+    extension: chosen.type.extension,
+    fileName: chosen.fileName.split("/").pop(),
+  };
+}
+
 function readZipEntry(zip, entry, maxBytes) {
   return new Promise((resolve, reject) => {
     zip.openReadStream(entry, (openError, stream) => {
@@ -175,7 +203,7 @@ function readZipEntry(zip, entry, maxBytes) {
   });
 }
 
-async function readJsonFromZip(buffer, limits, openZip) {
+async function readJsonFromZip(buffer, limits, openZip, { collectPreview = false } = {}) {
   let zip;
   try {
     zip = await openZip(buffer, { lazyEntries: true, validateEntrySizes: true });
@@ -187,6 +215,7 @@ async function readJsonFromZip(buffer, limits, openZip) {
     let entryCount = 0;
     let totalUncompressed = 0;
     let jsonRead;
+    const imageReads = [];
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
@@ -208,6 +237,14 @@ async function readJsonFromZip(buffer, limits, openZip) {
         if (jsonRead) return finish(archiveError("invalid_customization_archive", 422));
         if (entry.uncompressedSize > limits.jsonEntryBytes) return finish(archiveError("customization_archive_too_large", 413));
         jsonRead = readZipEntry(zip, entry, limits.jsonEntryBytes);
+        return zip.readEntry();
+      }
+      const imageType = collectPreview ? previewImageType(entry.fileName) : null;
+      if (imageType && entry.uncompressedSize > 0 && entry.uncompressedSize <= limits.previewImageBytes) {
+        // A bad image only costs the preview, never the import.
+        imageReads.push(readZipEntry(zip, entry, limits.previewImageBytes)
+          .then((bytes) => ({ fileName: entry.fileName, type: imageType, bytes }))
+          .catch(() => null));
       }
       zip.readEntry();
     });
@@ -217,7 +254,8 @@ async function readJsonFromZip(buffer, limits, openZip) {
         const bytes = await jsonRead;
         const parsed = JSON.parse(bytes.toString("utf8"));
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid shape");
-        finish(null, parsed);
+        const images = collectPreview ? (await Promise.all(imageReads)).filter(Boolean) : [];
+        finish(null, { customization: parsed, preview: collectPreview ? choosePreviewImage(images) : null });
       } catch (error) {
         finish(error instanceof AmazonCustomizationArchiveError ? error : archiveError("invalid_customization_archive", 422));
       }
@@ -226,7 +264,12 @@ async function readJsonFromZip(buffer, limits, openZip) {
   });
 }
 
-export async function fetchAmazonCustomizationJson({ url, fetchImpl = fetch, signal, limits: suppliedLimits, openZip = yauzl.fromBufferPromise } = {}) {
+/**
+ * Downloads the Amazon Custom archive and returns its customization JSON.
+ * onPreviewImage, when given, receives the customer's preview picture
+ * ({ bytes, contentType, extension, fileName }) or null when there is none.
+ */
+export async function fetchAmazonCustomizationJson({ url, fetchImpl = fetch, signal, limits: suppliedLimits, openZip = yauzl.fromBufferPromise, onPreviewImage } = {}) {
   if (!isTrustedCustomizationUrl(url)) throw archiveError("untrusted_customization_url", 400);
   const limits = resolveLimits(suppliedLimits);
   const request = createRequestSignal(signal, limits.timeoutMs);
@@ -251,7 +294,12 @@ export async function fetchAmazonCustomizationJson({ url, fetchImpl = fetch, sig
       if (!response.ok) throw archiveError("customization_download_failed", 502);
       const archive = await readResponseBody(response, limits.compressedBytes, request);
       if (archive.length < 4 || archive.readUInt32LE(0) !== 0x04034b50) throw archiveError("invalid_customization_archive", 422);
-      return await readJsonFromZip(archive, limits, openZip);
+      const collectPreview = typeof onPreviewImage === "function";
+      const { customization, preview } = await readJsonFromZip(archive, limits, openZip, { collectPreview });
+      if (collectPreview) {
+        try { onPreviewImage(preview); } catch { /* The preview never blocks the import. */ }
+      }
+      return customization;
     }
     throw archiveError("customization_download_failed", 502);
   } finally {

@@ -2414,6 +2414,41 @@ button:disabled {
   display: none;
 }
 
+.amazon-preview-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.amazon-preview-figure[hidden] {
+  display: none;
+}
+
+.amazon-preview-link {
+  display: block;
+  line-height: 0;
+}
+
+.amazon-preview-image {
+  display: block;
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.amazon-preview-caption {
+  font-size: 0.75rem;
+  color: #5b6470;
+}
+
+.amazon-preview-caption.is-error {
+  color: #b42318;
+}
+
 .imported-color-field {
   display: flex;
   flex-wrap: wrap;

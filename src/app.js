@@ -89,6 +89,7 @@ import {
 import {
   addOrderItemToProductionBatch,
   addOrdersToProductionBatch,
+  fetchAmazonCustomizationPreviewUrl,
   fetchWorkspaceOrderDetail,
   fetchWorkspaceOrderSummaries,
   importWorkspaceOrders,
@@ -458,6 +459,10 @@ const editorPanel = document.querySelector(".editor-panel");
 const listingReferenceCard = document.querySelector("#listingReferenceCard");
 const listingReferenceTitle = document.querySelector("#listingReferenceTitle");
 const listingReferenceImage = document.querySelector("#listingReferenceImage");
+const amazonPreviewFigure = document.querySelector("#amazonPreviewFigure");
+const amazonPreviewLink = document.querySelector("#amazonPreviewLink");
+const amazonPreviewImage = document.querySelector("#amazonPreviewImage");
+const amazonPreviewCaption = document.querySelector("#amazonPreviewCaption");
 const textInput = document.querySelector("#textInput");
 const customNotesInput = document.querySelector("#customNotesInput");
 const customerFontSelections = document.querySelector("#customerFontSelections");
@@ -10164,6 +10169,67 @@ function buildImportedPresetSettings({ text, presetId, listingId }) {
   };
 }
 
+// Signed preview URLs last an hour; reuse one for a while, then ask again.
+const AMAZON_PREVIEW_CACHE_MS = 45 * 60 * 1000;
+const amazonPreviewCache = new Map();
+let amazonPreviewOrderId = null;
+
+function showAmazonPreview(url) {
+  amazonPreviewCaption.classList.remove("is-error");
+  amazonPreviewCaption.textContent = "Amazon preview";
+  if (!url) {
+    amazonPreviewFigure.hidden = true;
+    amazonPreviewImage.removeAttribute("src");
+    amazonPreviewLink.removeAttribute("href");
+    return;
+  }
+  amazonPreviewImage.src = url;
+  amazonPreviewLink.href = url;
+  amazonPreviewFigure.hidden = false;
+}
+
+function showAmazonPreviewError() {
+  amazonPreviewImage.removeAttribute("src");
+  amazonPreviewLink.removeAttribute("href");
+  amazonPreviewCaption.classList.add("is-error");
+  amazonPreviewCaption.textContent = "Error: Amazon preview could not load. Reselect the order to retry.";
+  amazonPreviewFigure.hidden = false;
+}
+
+amazonPreviewImage?.addEventListener("error", () => {
+  if (!amazonPreviewImage.getAttribute("src")) return;
+  if (amazonPreviewOrderId) amazonPreviewCache.delete(amazonPreviewOrderId);
+  amazonPreviewOrderId = null;
+  showAmazonPreviewError();
+});
+
+/** Shows the picture Amazon rendered for the customer, saved when the order was imported. */
+async function renderAmazonPreview(order) {
+  const orderId = order?.source?.marketplace === "amazon" && typeof order?.id === "string" ? order.id : null;
+  if (orderId === amazonPreviewOrderId && orderId) return;
+  amazonPreviewOrderId = orderId;
+  showAmazonPreview(null);
+  if (!orderId) return;
+
+  const cached = amazonPreviewCache.get(orderId);
+  if (cached && Date.now() - cached.at < AMAZON_PREVIEW_CACHE_MS) {
+    showAmazonPreview(cached.url);
+    return;
+  }
+  try {
+    const accessToken = productionBatchAccessToken || readProductionBatchAccessTokenOverride() || await getAccessToken();
+    const url = await fetchAmazonCustomizationPreviewUrl({ orderId, accessToken });
+    amazonPreviewCache.set(orderId, { url, at: Date.now() });
+    if (amazonPreviewOrderId === orderId) showAmazonPreview(url);
+  } catch (error) {
+    console.warn("Amazon preview could not load.", error);
+    if (amazonPreviewOrderId === orderId) {
+      amazonPreviewOrderId = null;
+      showAmazonPreviewError();
+    }
+  }
+}
+
 function renderListingReference(order) {
   const hasImportedReference = Boolean(order?.source?.orderNumber || order?.source?.listingId || order?.source?.transactionId || order?.source?.importSource);
   const listingTitle = order?.source?.listingTitle?.trim() || order?.source?.listingId?.trim() || (hasImportedReference ? "Imported Etsy listing" : "Design details");
@@ -10173,6 +10239,7 @@ function renderListingReference(order) {
   const hasReference = Boolean(order);
 
   listingReferenceCard.classList.toggle("is-hidden", !hasReference);
+  void renderAmazonPreview(order);
 
   if (!hasReference) {
     listingReferenceTitle.textContent = "";

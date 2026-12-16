@@ -103,6 +103,8 @@ function fixture({
   normalizeItem = normalizeShipStationItem,
   enrichItem = (value) => value,
   diagnostics,
+  savePreviewImage,
+  previewImage = null,
 } = {}) {
   let now = new Date(STARTED_AT);
   let activeNormalizeItem = normalizeItem;
@@ -149,7 +151,10 @@ function fixture({
     sequence.push("client");
     return client;
   });
-  const fetchCustomizationJson = vi.fn(async () => fetchResult);
+  const fetchCustomizationJson = vi.fn(async ({ onPreviewImage } = {}) => {
+    onPreviewImage?.(previewImage);
+    return fetchResult;
+  });
   const serviceEnrichItem = (value, context) => (
     activeEnrichItem.supportsPerCallEnrichmentSummary
       ? activeEnrichItem(value, context)
@@ -160,6 +165,7 @@ function fixture({
     store,
     createShipStationClient,
     fetchCustomizationJson,
+    ...(savePreviewImage ? { savePreviewImage } : {}),
     normalizeItem: (input) => activeNormalizeItem(input),
     appendNoteBlocks: appendNotes,
     enrichItem: serviceEnrichItem,
@@ -1391,6 +1397,47 @@ describe("Amazon import service", () => {
       signal: undefined,
     });
     expect(result).toMatchObject({ processedShipments: 1, alreadyProcessedShipments: 1, failed: 0 });
+  });
+
+  it("saves the customer's Amazon preview after the item is persisted", async () => {
+    const previewImage = { bytes: Buffer.from([0xff, 0xd8, 0xff, 0x00]), contentType: "image/jpeg", extension: "jpg", fileName: "preview.jpg" };
+    const sequence = [];
+    const savePreviewImage = vi.fn(async ({ orderItemId }) => { sequence.push(`preview:${orderItemId}`); });
+    const f = fixture({ savePreviewImage, previewImage });
+    f.store.importAmazonOrderItemsTransactional.mockImplementationOnce(async ({ items: persisted }) => {
+      sequence.push("persist");
+      return { importedOrderItemIds: persisted.map(({ id }) => id), existingOrderItemIds: [] };
+    });
+
+    const result = await run(f);
+
+    expect(savePreviewImage).toHaveBeenCalledWith({
+      workspaceId: "workspace-1",
+      orderItemId: "amazon-order-item:shipment-1-item",
+      preview: previewImage,
+    });
+    expect(sequence).toEqual(["persist", "preview:amazon-order-item:shipment-1-item"]);
+    expect(result).toMatchObject({ failed: 0, warnings: 0 });
+  });
+
+  it("keeps importing when the Amazon preview cannot be saved", async () => {
+    const savePreviewImage = vi.fn().mockRejectedValue(new Error("storage down"));
+    const f = fixture({ savePreviewImage, previewImage: { bytes: Buffer.from("x"), contentType: "image/jpeg" } });
+
+    const result = await run(f);
+
+    expect(savePreviewImage).toHaveBeenCalledOnce();
+    expect(f.client.removeShipmentTag).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ importedItems: 1, failed: 0, warnings: 0 });
+  });
+
+  it("does not save a preview when the archive has none", async () => {
+    const savePreviewImage = vi.fn();
+    const f = fixture({ savePreviewImage, previewImage: null });
+
+    await run(f);
+
+    expect(savePreviewImage).not.toHaveBeenCalled();
   });
 
   it("leaves the customization-needed tag when any shipment item lacks usable text", async () => {

@@ -192,4 +192,58 @@ describe("Amazon Custom archive reader", () => {
     expect(fourthRedirect).toHaveBeenCalledTimes(4);
   });
 
+
+  describe("preview image", () => {
+    const jpeg = (size) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(size)]);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+
+    async function readPreview(entries) {
+      const json = await customizationJson();
+      const zip = createZip([{ name: "123.json", contents: json }, ...entries]);
+      const fetchImpl = vi.fn().mockResolvedValue(response(zip));
+      let preview = "not called";
+      const customization = await fetchAmazonCustomizationJson({ url: trustedUrl, fetchImpl, onPreviewImage: (image) => { preview = image; } });
+      return { customization, preview };
+    }
+
+    it("hands back the customer's preview picture with the customization", async () => {
+      const { customization, preview } = await readPreview([
+        { name: "123.xml", contents: "<metadata />" },
+        { name: "a1b2.jpg", contents: jpeg(40) },
+        { name: "a1b2.svg", contents: "<svg />" },
+      ]);
+      expect(customization).toEqual(JSON.parse((await customizationJson()).toString("utf8")));
+      expect(preview).toMatchObject({ contentType: "image/jpeg", extension: "jpg", fileName: "a1b2.jpg" });
+      expect(preview.bytes.length).toBe(44);
+    });
+
+    it("prefers an image named preview, then the largest image", async () => {
+      expect((await readPreview([
+        { name: "big.jpg", contents: jpeg(400) },
+        { name: "preview.png", contents: png },
+      ])).preview).toMatchObject({ fileName: "preview.png", contentType: "image/png" });
+      expect((await readPreview([
+        { name: "small.jpg", contents: jpeg(10) },
+        { name: "large.jpg", contents: jpeg(90) },
+      ])).preview).toMatchObject({ fileName: "large.jpg" });
+    });
+
+    it("reports no preview when images are missing or not really images", async () => {
+      expect((await readPreview([{ name: "fake.jpg", contents: "synthetic preview" }])).preview).toBeNull();
+      expect((await readPreview([])).preview).toBeNull();
+    });
+
+    it("skips images larger than the preview limit without failing the import", async () => {
+      const json = await customizationJson();
+      const zip = createZip([{ name: "123.json", contents: json }, { name: "huge.jpg", contents: jpeg(2000) }]);
+      let preview = "not called";
+      await expect(fetchAmazonCustomizationJson({
+        url: trustedUrl,
+        fetchImpl: vi.fn().mockResolvedValue(response(zip)),
+        limits: { previewImageBytes: 1000 },
+        onPreviewImage: (image) => { preview = image; },
+      })).resolves.toBeTypeOf("object");
+      expect(preview).toBeNull();
+    });
+  });
 });

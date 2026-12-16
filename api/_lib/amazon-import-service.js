@@ -193,6 +193,7 @@ export function createAmazonImportService({
   store,
   createShipStationClient,
   fetchCustomizationJson,
+  savePreviewImage = null,
   normalizeItem,
   enrichItem = (item) => item,
   appendNoteBlocks,
@@ -469,10 +470,15 @@ export function createAmazonImportService({
                   customizationUrlPresent: Boolean(url),
                 });
                 let customization = {};
+                let previewImage = null;
                 if (url) {
                   currentStage = "customization_fetch";
                   customization = await awaitActive(
-                    () => fetchCustomizationJson({ url, signal }),
+                    () => fetchCustomizationJson({
+                      url,
+                      signal,
+                      ...(savePreviewImage ? { onPreviewImage(image) { previewImage = image; } } : {}),
+                    }),
                   );
                   emitDiagnostic(diagnostics, "info", "item.customization_fetched", {
                     ...itemContext,
@@ -521,6 +527,7 @@ export function createAmazonImportService({
                   sourceItem: item,
                   normalized,
                   customizationUrl: url,
+                  previewImage,
                 });
               }
 
@@ -546,6 +553,23 @@ export function createAmazonImportService({
                     ...record.context,
                     persistenceOutcome,
                   });
+                }
+              }
+              if (savePreviewImage) {
+                for (const record of itemRecords) {
+                  if (!record.previewImage || !record.item?.id) continue;
+                  // The preview is a convenience: a failed upload never fails the import.
+                  try {
+                    await awaitActive(() => savePreviewImage({
+                      workspaceId,
+                      orderItemId: record.item.id,
+                      preview: record.previewImage,
+                    }));
+                    emitDiagnostic(diagnostics, "info", "item.preview_saved", { ...record.context });
+                  } catch (error) {
+                    if (isImportLifecycleFailure(error, signal)) throw error;
+                    emitDiagnostic(diagnostics, "error", "item.preview_failed", { ...record.context, error });
+                  }
                 }
               }
               const shipmentCustomizationNeeded = normalizedItems.filter(

@@ -96,6 +96,17 @@ export async function fetchWorkspaceOrders({ batchId = null, statusFilter = null
   return readOrdersResponse(response, "Unable to load workspace orders.");
 }
 
+/** Short-lived URL of the customer's Amazon preview picture, or null when none was saved. */
+export async function fetchAmazonCustomizationPreviewUrl({ orderId, accessToken = null } = {}) {
+  const response = await fetch(buildOrdersUrl(null, null, { view: "amazonPreview", orderId }), {
+    headers: buildAuthHeaders(accessToken, {
+      Accept: "application/json",
+    }),
+  });
+  const payload = await readOrdersResponse(response, "Unable to load the Amazon preview.");
+  return typeof payload?.url === "string" && payload.url ? payload.url : null;
+}
+
 export async function fetchWorkspaceOrderSummaries({
   batchId = null,
   statusFilter = null,
