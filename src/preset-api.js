@@ -2,6 +2,7 @@ export const REMOTE_PRESET_WORKSPACE_KEY = "primary";
 
 export async function fetchRemotePresetSnapshot() {
   const response = await fetch(`/api/preset-snapshot?workspaceKey=${encodeURIComponent(REMOTE_PRESET_WORKSPACE_KEY)}`, {
+    cache: "no-store",
     headers: {
       Accept: "application/json",
     },

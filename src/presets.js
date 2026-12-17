@@ -516,7 +516,8 @@ async function loadBundledPresetSnapshot(manifestUrl = PRESET_MANIFEST_URL) {
   }, presetDefinitions);
 }
 
-export async function loadPresetRegistry(manifestUrl = PRESET_MANIFEST_URL) {
+export async function loadPresetRegistry(manifestUrl = PRESET_MANIFEST_URL, options = {}) {
+  const { preserveExistingOnError = false } = options;
   try {
     const { fetchRemotePresetSnapshot } = await import("./preset-api.js");
     const remoteSnapshot = await fetchRemotePresetSnapshot();
@@ -528,7 +529,15 @@ export async function loadPresetRegistry(manifestUrl = PRESET_MANIFEST_URL) {
       return presetRegistry;
     }
   } catch (error) {
+    if (preserveExistingOnError && presetRegistry?.options?.length) {
+      console.warn("Unable to refresh remote preset snapshot. Keeping loaded presets.", error);
+      return presetRegistry;
+    }
     console.warn("Unable to load remote preset snapshot. Falling back to bundled presets.", error);
+  }
+
+  if (preserveExistingOnError && presetRegistry?.options?.length) {
+    return presetRegistry;
   }
 
   try {

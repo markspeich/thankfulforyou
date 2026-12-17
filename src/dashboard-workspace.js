@@ -379,6 +379,9 @@ export function createDashboardWorkspace({
   getAccessToken,
   onAccessToken,
   onAuthenticationRequired,
+  onRefresh = null,
+  isRefreshing = null,
+  isRefreshDisabled = null,
   dialogs = {},
   fetchMetrics = fetchDashboardMetrics,
 } = {}) {
@@ -456,10 +459,21 @@ export function createDashboardWorkspace({
     }
   }
 
+  function syncRefreshButton() {
+    const btn = root?.querySelector("#dashboardRefreshButton");
+    if (!btn) return;
+    const refreshing = Boolean(state.loading || state.refreshing || isRefreshing?.());
+    btn.disabled = refreshing || !getAccessToken?.() || Boolean(isRefreshDisabled?.());
+    btn.setAttribute("aria-busy", String(refreshing));
+    btn.title = refreshing ? "Refreshing..." : "Refresh all data";
+  }
+
   function render() {
     if (!root) return;
     const data = state.data;
     const isBusy = state.loading || state.refreshing;
+    const refreshBusy = isBusy || Boolean(isRefreshing?.());
+    const refreshDisabled = refreshBusy || !getAccessToken?.() || Boolean(isRefreshDisabled?.());
     const lastOrderImport = data?.jobs?.orderImport;
     const lastSalesSync = data?.jobs?.salesSync;
     const subtitleParts = [
@@ -568,9 +582,9 @@ export function createDashboardWorkspace({
                 class="orders-refresh-button"
                 type="button"
                 aria-label="Refresh dashboard"
-                title="${isBusy ? "Refreshing dashboard..." : "Refresh dashboard"}"
-                aria-busy="${String(isBusy)}"
-                ${isBusy || !getAccessToken?.() ? "disabled" : ""}
+                title="${refreshBusy ? "Refreshing..." : "Refresh all data"}"
+                aria-busy="${String(refreshBusy)}"
+                ${refreshDisabled ? "disabled" : ""}
               >
                 <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
@@ -990,7 +1004,9 @@ export function createDashboardWorkspace({
 
     const refreshBtn = root.querySelector("#dashboardRefreshButton");
     refreshBtn?.addEventListener("click", () => {
-      void load({ force: true, showWorkingDialog: true, restoreFocusSelector: "#dashboardRefreshButton" });
+      void (onRefresh
+        ? onRefresh()
+        : load({ force: true, showWorkingDialog: true, restoreFocusSelector: "#dashboardRefreshButton" }));
     });
 
     root.querySelector("#dashboardRetryButton")?.addEventListener("click", () => {
@@ -1232,7 +1248,7 @@ export function createDashboardWorkspace({
     });
   }
 
-  async function load({ force = false, showWorkingDialog = false, restoreFocusSelector = null } = {}) {
+  async function load({ force = false, showWorkingDialog = false, restoreFocusSelector = null, throwOnError = false } = {}) {
     const token = getAccessToken?.();
     if (!token) return;
     if (!force && state.data && state.loadedKey === currentKey()) {
@@ -1250,7 +1266,9 @@ export function createDashboardWorkspace({
     state.loading = true;
     state.refreshing = Boolean(showWorkingDialog);
     state.error = null;
-    render();
+    if (!throwOnError) {
+      render();
+    }
 
     if (showWorkingDialog) {
       dialogs.start?.({
@@ -1289,6 +1307,7 @@ export function createDashboardWorkspace({
       if (isAuthenticationError(error)) {
         if (showWorkingDialog) dialogs.close?.();
         onAuthenticationRequired?.();
+        if (throwOnError) throw error;
         return;
       }
       const message = error instanceof Error && error.message
@@ -1304,6 +1323,7 @@ export function createDashboardWorkspace({
           "Unable to load dashboard metrics. Click Refresh or Retry to try again.",
         );
       }
+      if (throwOnError) throw error;
     } finally {
       if (requestId === state.requestId) {
         state.loading = false;
@@ -1315,6 +1335,18 @@ export function createDashboardWorkspace({
         }
       }
     }
+  }
+
+  function isLoaded() {
+    return Boolean(state.data || state.loadedKey || state.error);
+  }
+
+  function isBusy() {
+    return Boolean(state.loading || state.refreshing);
+  }
+
+  function refresh(options = {}) {
+    return load({ force: true, showWorkingDialog: false, throwOnError: true, ...options });
   }
 
   function open() {
@@ -1338,5 +1370,5 @@ export function createDashboardWorkspace({
     if (root) root.innerHTML = "";
   }
 
-  return { open, load, reset };
+  return { open, load, refresh, isLoaded, isBusy, syncRefreshButton, reset };
 }

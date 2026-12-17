@@ -195,7 +195,7 @@ import {
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
 import { createDashboardWorkspace } from "./dashboard-workspace.js";
-import { buildMarketplaceOrderUrlForSource, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
+import { buildMarketplaceOrderUrl, buildMarketplaceOrderUrlForSource, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
 import { buildKeychainMesh, buildKeychainPrintMesh, buildKeychainStep } from "./keychains/keychain-client.js";
 
 let orderColorEditIntentOrderId = null;
@@ -290,6 +290,11 @@ const listingsWorkspaceButton = document.querySelector("#listingsWorkspaceButton
 const printedBatchWorkspaceButton = document.querySelector("#printedBatchWorkspaceButton");
 const productionBatchLogoutButton = document.querySelector("#productionBatchLogoutButton");
 const navCollapseButton = document.querySelector("#navCollapseButton");
+const workspaceNav = document.querySelector("#workspaceNav");
+const mobileNavToggleButton = document.querySelector("#mobileNavToggleButton");
+const mobileNavCloseButton = document.querySelector("#mobileNavCloseButton");
+const mobileNavBackdrop = document.querySelector("#mobileNavBackdrop");
+const mobileNavCurrentLabel = document.querySelector("#mobileNavCurrentLabel");
 const fontLibraryList = document.querySelector("#fontLibraryList");
 const showArchivedFontsInput = document.querySelector("#showArchivedFontsInput");
 const newFontUploadButton = document.querySelector("#newFontUploadButton");
@@ -371,6 +376,7 @@ const removedBatchDrafts = new Map();
 let selectedBatchActionBusy = false;
 const ordersToolsMenu = document.querySelector("#ordersToolsMenu");
 const refreshOrdersButton = document.querySelector("#refreshOrdersButton");
+const refreshAcrylicBatchButton = document.querySelector("#refreshAcrylicBatchButton");
 const pasteOrdersButton = document.querySelector("#pasteOrdersButton");
 const databaseOrdersSearchInput = document.querySelector("#databaseOrdersSearchInput");
 const databaseOrdersStatusFilter = document.querySelector("#databaseOrdersStatusFilter");
@@ -662,7 +668,7 @@ let amazonImportError = null;
 let marketplaceImporting = false;
 let amazonSessionRequest = null;
 let databaseOrdersImporting = false;
-let databaseOrdersRefreshing = false;
+let workspaceRefreshing = false;
 let ordersDatabaseMutationInFlight = false;
 let autoBatchInFlight = false;
 let databaseOrdersMutationVersion = 0;
@@ -693,6 +699,7 @@ let stagedFixedDesignVersionFile = null;
 let stagedFixedDesignVersionPreviewUrl = null;
 let fixedDesignVersionDialogMode = "replace";
 let navCollapsed = readNavCollapsedPreference();
+let mobileNavOpen = false;
 let presetEditorDraft = null;
 let presetEditorBaselineKey = null;
 let presetLibrarySearchTerm = "";
@@ -727,6 +734,9 @@ const dashboardWorkspaceController = dashboardWorkspace ? createDashboardWorkspa
   getAccessToken: () => productionBatchAccessToken,
   onAccessToken(token) { productionBatchAccessToken = token; },
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
+  onRefresh() { return refreshWorkspaceData({ source: "dashboard" }); },
+  isRefreshing: () => workspaceRefreshing,
+  isRefreshDisabled: () => isWorkspaceRefreshBlocked(),
   dialogs: {
     start: (options) => startOperationDialog(options),
     close: () => closeWorkingOperationDialog(),
@@ -744,8 +754,15 @@ const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBat
   onAccessToken(token) { productionBatchAccessToken = token; },
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
   getBatchId: () => getPrintedProductionBatchId(),
-  onSelect(id) { writeAppRoute({ workspace: "printedBatch", itemId: id }); },
+  onSelect(id) {
+    if (activeWorkspace === "printedBatch") {
+      writeAppRoute({ workspace: "printedBatch", itemId: id });
+    }
+  },
   onBatchChanged() { invalidateDatabaseOrders(); },
+  onRefresh() { return refreshWorkspaceData({ source: "printedBatch" }); },
+  isRefreshing: () => workspaceRefreshing,
+  isRefreshDisabled: () => isWorkspaceRefreshBlocked(),
   buildKeychainStep,
   buildKeychainMesh,
   buildKeychainPrintMesh,
@@ -1266,7 +1283,7 @@ function setFontOptions(fontOptions) {
   }
 }
 
-async function refreshWorkspaceFonts(accessToken = null) {
+async function refreshWorkspaceFonts(accessToken = null, { preserveExistingOnError = false } = {}) {
   try {
     fontRegistryLoadError = "";
     setFontOptions(await loadWorkspaceFontOptions({ accessToken, includeArchived: true }));
@@ -1286,7 +1303,9 @@ async function refreshWorkspaceFonts(accessToken = null) {
       };
     }));
   } catch (error) {
-    setFontOptions([]);
+    if (!preserveExistingOnError || FONT_OPTIONS.length === 0) {
+      setFontOptions([]);
+    }
     fontRegistryLoadError = error instanceof Error
       ? `Font registry failed to load: ${error.message}`
       : "Font registry failed to load.";
@@ -5507,11 +5526,14 @@ function clearProductionBatchToast() {
   }
 }
 
-function applyPersistedBatchState(parsed) {
+function applyPersistedBatchState(parsed, options = {}) {
   if (!parsed || !Array.isArray(parsed.orderItems)) {
     return false;
   }
 
+  const preferredActiveOrderItemId = typeof options?.preferredActiveOrderItemId === "string"
+    ? options.preferredActiveOrderItemId
+    : null;
   setProductionBatchContext(parsed.batch || productionBatchContext || batchSessionContext?.batch || null);
   workspaceFontAliases = Array.isArray(parsed.fontAliases) ? parsed.fontAliases : [];
   const restoredOrders = parsed.orderItems
@@ -5523,9 +5545,11 @@ function applyPersistedBatchState(parsed) {
     Number.isInteger(parsed.orderSequence) ? parsed.orderSequence : 1,
     restoredOrders.length + 1,
   );
-  activeOrderItemId = restoredOrders.some((order) => order.id === parsed.activeOrderItemId)
-    ? parsed.activeOrderItemId
-    : restoredOrders[0]?.id || null;
+  activeOrderItemId = (preferredActiveOrderItemId && restoredOrders.some((order) => order.id === preferredActiveOrderItemId))
+    ? preferredActiveOrderItemId
+    : restoredOrders.some((order) => order.id === parsed.activeOrderItemId)
+      ? parsed.activeOrderItemId
+      : restoredOrders[0]?.id || null;
   restoredOrders.forEach((order) => {
     syncOrderPresetFromListing(order, {
       force: typeof order.savedSettingsSignature !== "string",
@@ -6467,15 +6491,27 @@ function getImportedDatabaseOrderNumber(order) {
   return match ? match.trim() : "";
 }
 
+function getExplicitDatabaseOrderMarketplace(order) {
+  const candidates = [
+    order?.marketplace,
+    ...(Array.isArray(order?.items) ? order.items : [])
+      .flatMap((item) => [item?.marketplace, item?.source?.marketplace, item?.source?.source?.marketplace]),
+  ];
+  const match = candidates.find((value) => typeof value === "string" && value.trim());
+  return match ? match.trim().toLowerCase() : "";
+}
+
 function getDatabaseOrderMarketplace(order) {
-  if (!getImportedDatabaseOrderNumber(order)) {
+  const orderNumber = getImportedDatabaseOrderNumber(order);
+  if (!orderNumber) {
     return "";
   }
 
-  const sourceMarketplace = (Array.isArray(order?.items) ? order.items : [])
-    .flatMap((item) => [item?.source?.marketplace, item?.source?.source?.marketplace])
-    .find((value) => typeof value === "string" && value.trim());
-  return sourceMarketplace?.trim().toLowerCase() === "amazon" ? "amazon" : "etsy";
+  const explicit = getExplicitDatabaseOrderMarketplace(order);
+  if (explicit) {
+    return explicit === "amazon" ? "amazon" : "etsy";
+  }
+  return marketplaceDisplayName("", orderNumber).toLowerCase();
 }
 
 function createDatabaseOrderMarketplaceIcon(marketplace) {
@@ -6508,9 +6544,26 @@ function renderSelectedDatabaseOrderTitle(order) {
   const importedOrderNumber = getImportedDatabaseOrderNumber(order);
   const marketplace = getDatabaseOrderMarketplace(order);
   if (importedOrderNumber && marketplace) {
+    const explicitMarketplace = getExplicitDatabaseOrderMarketplace(order);
+    const linkMarketplace = explicitMarketplace || marketplace;
+    const url = buildMarketplaceOrderUrl(importedOrderNumber, linkMarketplace);
+    const titleText = document.createElement("span");
+    if (url) {
+      const marketplaceName = marketplaceDisplayName(linkMarketplace, importedOrderNumber);
+      const link = document.createElement("a");
+      link.className = "marketplace-order-link";
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.title = `Open order ${importedOrderNumber} on ${marketplaceName}`;
+      link.textContent = importedOrderNumber;
+      titleText.append(document.createTextNode("Order "), link);
+    } else {
+      titleText.textContent = `Order ${importedOrderNumber}`;
+    }
     selectedDatabaseOrderTitle.replaceChildren(
       createDatabaseOrderMarketplaceIcon(marketplace),
-      document.createTextNode(`Order ${importedOrderNumber}`),
+      titleText,
     );
     return;
   }
@@ -7640,109 +7693,328 @@ function retryDatabaseOrdersLoad() {
   }));
 }
 
-function renderRefreshOrdersButton() {
-  if (!refreshOrdersButton) {
-    return;
-  }
-  const busy = Boolean(databaseOrdersRefreshing);
-  refreshOrdersButton.disabled = !productionBatchAccessToken
-    || busy
-    || databaseOrdersLoading
-    || marketplaceImporting
-    || databaseOrdersImporting
-    || autoBatchInFlight
-    || ordersDatabaseMutationInFlight;
-  refreshOrdersButton.setAttribute("aria-busy", String(busy));
-  refreshOrdersButton.title = busy ? "Refreshing orders..." : "Refresh orders";
-}
-
-async function refreshDatabaseOrders() {
-  if (
-    !productionBatchAccessToken
-    || databaseOrdersRefreshing
+function isWorkspaceRefreshBlocked() {
+  return !productionBatchAccessToken
+    || workspaceRefreshing
     || databaseOrdersLoading
     || marketplaceImporting
     || databaseOrdersImporting
     || autoBatchInFlight
     || ordersDatabaseMutationInFlight
-  ) {
+    || selectedBatchActionBusy
+    || tagBatchInShipStationBusy
+    || deleteOrderBusy
+    || Boolean(printedBatchWorkspaceController?.isBusy?.())
+    || Boolean(dashboardWorkspaceController?.isBusy?.());
+}
+
+function renderRefreshButtons() {
+  const busy = Boolean(workspaceRefreshing);
+  const disabled = isWorkspaceRefreshBlocked();
+  for (const button of [refreshOrdersButton, refreshAcrylicBatchButton]) {
+    if (!button) continue;
+    button.disabled = disabled;
+    button.setAttribute("aria-busy", String(busy));
+    button.title = busy ? "Refreshing..." : "Refresh all data";
+  }
+  printedBatchWorkspaceController?.syncRefreshButton?.();
+  dashboardWorkspaceController?.syncRefreshButton?.();
+}
+
+function renderRefreshOrdersButton() {
+  renderRefreshButtons();
+}
+
+function getRefreshFocusTarget(source) {
+  if (source === "acrylicBatch") {
+    return refreshAcrylicBatchButton?.isConnected && !refreshAcrylicBatchButton.disabled
+      ? refreshAcrylicBatchButton
+      : orderSearchInput;
+  }
+  if (source === "printedBatch") {
+    const button = printedBatchWorkspace?.querySelector("#refreshPrintedBatchButton");
+    if (button instanceof HTMLElement && button.isConnected && !button.disabled) {
+      return button;
+    }
+    return printedBatchWorkspace?.querySelector("[data-action='search']") || null;
+  }
+  if (source === "dashboard") {
+    const button = dashboardWorkspace?.querySelector("#dashboardRefreshButton");
+    if (button instanceof HTMLElement && button.isConnected && !button.disabled) {
+      return button;
+    }
+    return null;
+  }
+  return refreshOrdersButton?.isConnected && !refreshOrdersButton.disabled
+    ? refreshOrdersButton
+    : databaseOrdersSearchInput;
+}
+
+function isActiveWorkspaceMatchingRefreshSource(source) {
+  return (source === "orders" && activeWorkspace === "databaseOrders")
+    || (source === "acrylicBatch" && activeWorkspace === "orders")
+    || (source === "printedBatch" && activeWorkspace === "printedBatch")
+    || (source === "dashboard" && activeWorkspace === "dashboard");
+}
+
+function hasUnsavedBatchEditsForRefresh() {
+  const hasUnsavedAcrylicDesign = orders.some(
+    (order) => hasUnsavedPublishedSnapshotChanges(order) || isOrderAwaitingPublishedSave(order),
+  );
+  const hasUnsavedPrintedNames = Boolean(printedBatchWorkspaceController?.hasUnsavedChanges?.());
+  return hasUnsavedAcrylicDesign || isAnyOrderMetadataFieldEditing() || hasUnsavedPrintedNames;
+}
+
+function formatRefreshFailureMessage(error, source) {
+  const fallback = "Unable to refresh workspace data.";
+  const cause = error instanceof Error && error.message?.trim()
+    ? error.message.trim()
+    : fallback;
+  const normalizedCause = /[.!?]$/.test(cause) ? cause : `${cause}.`;
+  if (/try again|retry/i.test(normalizedCause)) {
+    return normalizedCause;
+  }
+  const nextStep = source === "orders"
+    ? " Click Refresh or Retry loading orders to try again."
+    : " Click Refresh to try again.";
+  return `${normalizedCause}${nextStep}`;
+}
+
+async function refreshWorkspaceData({ source = "orders" } = {}) {
+  if (isWorkspaceRefreshBlocked()) {
     return;
   }
 
-  databaseOrdersRefreshing = true;
-  renderRefreshOrdersButton();
+  const hasUnsavedEdits = hasUnsavedBatchEditsForRefresh();
+  if (hasUnsavedEdits) {
+    let confirmed = false;
+    try {
+      confirmed = await showConfirmationDialog({
+        title: "Discard Unsaved Changes?",
+        description: "You have unsaved batch changes on this computer. Refreshing will reload all workspace data from the database and discard unsaved edits.",
+        confirmLabel: "Discard & Refresh",
+        cancelLabel: "Keep Editing",
+        isDanger: true,
+      });
+    } catch {
+      confirmed = false;
+    }
+    if (!confirmed) {
+      getRefreshFocusTarget(source)?.focus();
+      return;
+    }
+    if (isWorkspaceRefreshBlocked()) {
+      return;
+    }
+  }
+
+  workspaceRefreshing = true;
+  renderRefreshButtons();
   startOperationDialog({
-    title: "Refreshing Orders",
-    description: "Loading the latest orders from the database.",
-    progressLabel: "Refreshing orders...",
+    title: "Refreshing Data",
+    description: "Loading the latest orders, batches, presets, and fonts from the database.",
+    progressLabel: "Refreshing workspace data...",
   });
 
   let failed = false;
-  try {
-    invalidateDatabaseOrders();
-    await loadDatabaseOrders({ force: true, awaitDetail: true });
+  const bindErrorFocusRestore = () => {
+    if (pasteSummaryDialog instanceof HTMLDialogElement) {
+      pasteSummaryDialog.addEventListener(
+        "close",
+        () => getRefreshFocusTarget(source)?.focus(),
+        { once: true },
+      );
+    }
+  };
 
-    if (databaseOrdersLoadError) {
+  try {
+    if (!hasUnsavedEdits) {
+      await productionBatchSaveQueue.catch(() => {});
+    }
+
+    const batchSession = await runProductionBatchRequestWithSessionRefresh(
+      (requestToken) => fetchBatchSession(requestToken),
+      productionBatchAccessToken,
+    );
+    batchSessionContext = batchSession;
+    if (batchSession?.batch) {
+      enableProductionBatchSync(batchSession.batch);
+    } else {
+      setProductionBatchContext(null);
+      setProductionBatchSyncState("disabled");
+    }
+
+    const acrylicBatchId = getActiveProductionBatchId();
+    const printedBatchId = getPrintedProductionBatchId();
+
+    const shouldRefreshDashboard = Boolean(
+      dashboardWorkspaceController
+      && (source === "dashboard" || activeWorkspace === "dashboard" || dashboardWorkspaceController.isLoaded()),
+    );
+
+    const [
+      presetsResult,
+      fontsResult,
+      acrylicResult,
+      printedResult,
+      ordersResult,
+      dashboardResult,
+    ] = await Promise.allSettled([
+      loadPresetRegistry(undefined, { preserveExistingOnError: true }),
+      refreshWorkspaceFonts(productionBatchAccessToken, { preserveExistingOnError: true }),
+      acrylicBatchId
+        ? runProductionBatchRequestWithSessionRefresh(
+          (requestToken) => fetchProductionBatchSnapshot(acrylicBatchId, requestToken),
+          productionBatchAccessToken,
+        )
+        : Promise.resolve(null),
+      printedBatchId && printedBatchWorkspaceController
+        ? printedBatchWorkspaceController.refresh({
+          throwOnError: true,
+          silentLoading: true,
+          discardDrafts: hasUnsavedEdits,
+        })
+        : Promise.resolve(null),
+      (async () => {
+        invalidateDatabaseOrders();
+        await loadDatabaseOrders({ force: true, awaitDetail: true });
+        if (databaseOrdersLoadError) {
+          throw databaseOrdersLoadError;
+        }
+      })(),
+      shouldRefreshDashboard
+        ? dashboardWorkspaceController.refresh({ throwOnError: true })
+        : Promise.resolve(null),
+      fixedDesignsLoaded || activeWorkspace === "fixedDesigns"
+        ? refreshWorkspaceFixedDesigns(productionBatchAccessToken)
+        : Promise.resolve(null),
+      listingsWorkspaceController?.isLoaded?.()
+        ? listingsWorkspaceController.refresh()
+        : Promise.resolve(null),
+    ]);
+
+    const rejectedResults = [presetsResult, fontsResult, acrylicResult, printedResult, ordersResult, dashboardResult]
+      .filter((result) => result.status === "rejected");
+    const authFailure = rejectedResults.find((result) => isProductionBatchAuthenticationError(result.reason));
+    if (authFailure) {
       failed = true;
-      if (isProductionBatchAuthenticationError(databaseOrdersLoadError)) {
-        closeWorkingOperationDialog();
-        return;
+      closeWorkingOperationDialog();
+      handleProductionBatchAuthenticationRequired("Session expired. Sign in again to refresh workspace data.");
+      return;
+    }
+
+    if (presetsResult.status === "fulfilled") {
+      renderPresetOptions();
+      renderBoundingSizePresetOptions(boundingSizePresetInput);
+      renderBoundingSizePresetOptions(presetBoundingSizePresetInput);
+      renderSizePresetList();
+      renderSizePresetEditorPreview();
+      const presetEditorDirty = presetEditorBaselineKey != null
+        && buildPresetEditorDirtyKey() !== presetEditorBaselineKey;
+      if (!presetEditorDirty) {
+        renderPresetEditorDraft();
       }
-      if (pasteSummaryDialog instanceof HTMLDialogElement) {
-        pasteSummaryDialog.addEventListener(
-          "close",
-          () => (refreshOrdersButton?.isConnected && !refreshOrdersButton.disabled
-            ? refreshOrdersButton
-            : databaseOrdersSearchInput)?.focus(),
-          { once: true },
-        );
+    }
+
+    if (acrylicResult.status === "fulfilled" && acrylicResult.value) {
+      clearProductionBatchAutosaveTimeout();
+      productionBatchAutosavePending = false;
+      if (hasUnsavedEdits) {
+        resetOrderMetadataEditState();
       }
-      const cause = databaseOrdersLoadError.message?.trim() || "Unable to refresh orders.";
-      const normalizedCause = /[.!?]$/.test(cause) ? cause : `${cause}.`;
-      const nextStep = /try again|retry/i.test(normalizedCause)
-        ? ""
-        : " Click Refresh or Retry loading orders to try again.";
+      const previousActiveOrderItemId = activeOrderItemId;
+      const snapshot = acrylicResult.value;
+      if (snapshot?.batch) {
+        enableProductionBatchSync(snapshot.batch);
+      }
+      productionBatchConflictState = null;
+      productionBatchSaveFailureBlocked = false;
+      removedBatchDrafts.clear();
+      const hadOrders = applyPersistedBatchState(snapshot, {
+        preferredActiveOrderItemId: previousActiveOrderItemId,
+      });
+      const refreshedOrderIds = new Set(orders.map((order) => order.id));
+      for (const id of [...checkedBatchItemIds]) {
+        if (!refreshedOrderIds.has(id)) {
+          checkedBatchItemIds.delete(id);
+        }
+      }
+      lastProductionBatchSaveKey = buildProductionBatchSaveKey(buildProductionBatchSnapshot());
+      suppressBatchSyncLocalNotice = true;
+      persistBatchState({ skipRemoteSave: true });
+      suppressBatchSyncLocalNotice = false;
+      if (!fixedDesignsLoaded && restoredOrdersIncludeFixedSvgs()) {
+        await refreshWorkspaceFixedDesigns(productionBatchAccessToken);
+      }
+      updateBatchSyncStatus(hadOrders ? "restored-remote" : "empty", { count: orders.length });
+      renderOrderList();
+      if (getActiveOrder()) {
+        render();
+      } else {
+        renderPreviewGuideOnly();
+      }
+      if (activeWorkspace === "orders") {
+        writeAppRoute({ replace: true, workspace: "orders", itemId: activeOrderItemId });
+      }
+    }
+
+    const coreFailures = [];
+    if (ordersResult.status === "rejected") {
+      coreFailures.push({ area: "orders", error: ordersResult.reason });
+    }
+    if (acrylicResult.status === "rejected") {
+      coreFailures.push({ area: "acrylicBatch", error: acrylicResult.reason });
+    }
+    if (printedResult.status === "rejected") {
+      coreFailures.push({ area: "printedBatch", error: printedResult.reason });
+    }
+    if (dashboardResult.status === "rejected") {
+      coreFailures.push({ area: "dashboard", error: dashboardResult.reason });
+    }
+
+    if (coreFailures.length > 0) {
+      failed = true;
+      const primaryFailure = coreFailures.find((entry) => entry.area === source) || coreFailures[0];
+      const message = formatRefreshFailureMessage(primaryFailure.error, source);
+      if (primaryFailure.area === "acrylicBatch") {
+        updateWorkflowAlert(message, "error");
+      }
+      bindErrorFocusRestore();
       showActionOperationError(
-        new Error(`${normalizedCause}${nextStep}`),
-        "Unable to refresh orders. Check your connection and try again.",
+        new Error(message),
+        "Unable to refresh workspace data. Check your connection and try again.",
       );
       return;
     }
 
     closeWorkingOperationDialog();
-    if (databaseOrders.length > 0) {
-      updateWorkflowAlert("Orders refreshed.", "success", { autoHideMs: 3000 });
-    }
+    updateWorkflowAlert("Workspace data refreshed.", "success", { autoHideMs: 3000 });
   } catch (error) {
     failed = true;
     if (isProductionBatchAuthenticationError(error)) {
       closeWorkingOperationDialog();
+      handleProductionBatchAuthenticationRequired("Session expired. Sign in again to refresh workspace data.");
       return;
     }
-    if (pasteSummaryDialog instanceof HTMLDialogElement) {
-      pasteSummaryDialog.addEventListener(
-        "close",
-        () => (refreshOrdersButton?.isConnected && !refreshOrdersButton.disabled
-          ? refreshOrdersButton
-          : databaseOrdersSearchInput)?.focus(),
-        { once: true },
-      );
+    const message = formatRefreshFailureMessage(error, source);
+    if (source === "acrylicBatch") {
+      updateWorkflowAlert(message, "error");
     }
+    bindErrorFocusRestore();
     showActionOperationError(
-      error,
-      "Unable to refresh orders. Check your connection and try again.",
+      new Error(message),
+      "Unable to refresh workspace data. Check your connection and try again.",
     );
   } finally {
-    databaseOrdersRefreshing = false;
+    workspaceRefreshing = false;
     renderDatabaseOrdersWorkspace();
+    renderRefreshButtons();
     if (
       !failed
-      && activeWorkspace === "databaseOrders"
+      && isActiveWorkspaceMatchingRefreshSource(source)
       && !(pasteSummaryDialog instanceof HTMLDialogElement && pasteSummaryDialog.open)
-      && refreshOrdersButton?.isConnected
-      && !refreshOrdersButton.disabled
     ) {
-      refreshOrdersButton.focus();
+      getRefreshFocusTarget(source)?.focus();
     }
   }
 }
@@ -7896,7 +8168,9 @@ async function hydrateSelectedDatabaseOrderDetail(orderId = selectedDatabaseOrde
     if (Object.hasOwn(payload || {}, "order") && payload?.order?.id !== orderId) {
       selectedDatabaseOrderDetail = null;
       selectedDatabaseOrderId = null;
-      writeAppRoute({ replace: true, workspace: "databaseOrders", itemId: null });
+      if (activeWorkspace === "databaseOrders") {
+        writeAppRoute({ replace: true, workspace: "databaseOrders", itemId: null });
+      }
       renderDatabaseOrdersWorkspace();
       return;
     }
@@ -11802,6 +12076,7 @@ function renderOrderList() {
   overwritePresetButton.disabled = !activeOrder || !getPresetDefinitionForEditor(presetInput.value);
   assignPresetToListingButton.disabled = !activeOrder?.source?.listingId;
   reloadPresetButton.disabled = !activeOrder;
+  renderRefreshButtons();
 }
 
 function hideInitialBatchLoading() {
@@ -12792,6 +13067,8 @@ function setActiveWorkspace(workspace, options = {}) {
   fixedDesignsWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "fixedDesigns"));
   sizeGuideWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "sizeGuides"));
   listingsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "listings"));
+  updateMobileNavCurrentLabel();
+  setMobileNavOpen(false);
   if (activeWorkspace === "presets") {
     selectFirstPresetEditorRowIfNeeded();
   }
@@ -12971,6 +13248,36 @@ function setNavCollapsed(nextCollapsed, options = {}) {
   navCollapseButton.setAttribute("aria-label", navCollapsed ? "Expand navigation" : "Collapse navigation");
   if (options.persist) {
     persistNavCollapsedPreference(navCollapsed);
+  }
+}
+
+function updateMobileNavCurrentLabel() {
+  if (!mobileNavCurrentLabel) {
+    return;
+  }
+  const activeButton = workspaceNav?.querySelector(".workspace-nav-item.is-active");
+  const label = activeButton?.querySelector(".workspace-nav-label")?.textContent?.trim()
+    || (activeWorkspace === NOT_FOUND_WORKSPACE ? "Page not found" : "Thankful For You");
+  mobileNavCurrentLabel.textContent = label;
+}
+
+function setMobileNavOpen(nextOpen, { restoreFocus = false } = {}) {
+  const open = Boolean(nextOpen);
+  const wasOpen = mobileNavOpen;
+  mobileNavOpen = open;
+  appShell.dataset.mobileNavOpen = String(open);
+  if (mobileNavBackdrop) {
+    mobileNavBackdrop.hidden = !open;
+  }
+  if (mobileNavToggleButton) {
+    mobileNavToggleButton.setAttribute("aria-expanded", String(open));
+    mobileNavToggleButton.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
+  }
+  if (open && !wasOpen) {
+    workspaceNav?.getBoundingClientRect();
+    mobileNavCloseButton?.focus();
+  } else if (!open && wasOpen && restoreFocus && mobileNavToggleButton?.isConnected) {
+    mobileNavToggleButton.focus();
   }
 }
 
@@ -15752,7 +16059,10 @@ pasteOrdersButton?.addEventListener("click", () => {
   void importOrdersFromClipboard();
 });
 refreshOrdersButton?.addEventListener("click", () => {
-  void refreshDatabaseOrders();
+  void refreshWorkspaceData({ source: "orders" });
+});
+refreshAcrylicBatchButton?.addEventListener("click", () => {
+  void refreshWorkspaceData({ source: "acrylicBatch" });
 });
 etsyImportButton.addEventListener("click", () => {
   ordersToolsMenu?.removeAttribute("open");
@@ -16011,6 +16321,34 @@ presetAssignmentsList?.addEventListener("click", (event) => {
 });
 navCollapseButton.addEventListener("click", () => {
   setNavCollapsed(!navCollapsed, { persist: true });
+});
+mobileNavToggleButton?.addEventListener("click", () => {
+  setMobileNavOpen(!mobileNavOpen, { restoreFocus: mobileNavOpen });
+});
+mobileNavCloseButton?.addEventListener("click", () => {
+  setMobileNavOpen(false, { restoreFocus: true });
+});
+mobileNavBackdrop?.addEventListener("click", () => {
+  setMobileNavOpen(false, { restoreFocus: true });
+});
+workspaceNav?.addEventListener("click", (event) => {
+  if (!mobileNavOpen) return;
+  const navItem = event.target instanceof Element ? event.target.closest(".workspace-nav-item") : null;
+  if (navItem) {
+    setMobileNavOpen(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && mobileNavOpen) {
+    event.preventDefault();
+    setMobileNavOpen(false, { restoreFocus: true });
+  }
+});
+const mobileNavMediaQuery = window.matchMedia("(max-width: 820px)");
+mobileNavMediaQuery.addEventListener?.("change", (event) => {
+  if (!event.matches && mobileNavOpen) {
+    setMobileNavOpen(false);
+  }
 });
 
 addOrderButton.addEventListener("click", addOrder);

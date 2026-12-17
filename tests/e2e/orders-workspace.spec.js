@@ -2511,15 +2511,55 @@ for (const terminal of ["complete", "skipped"]) {
   });
 }
 
-test("refreshes Orders list and selected order detail from the header button with pending, success, and error feedback", async ({ page }) => {
+test("refreshes all workspace data from the Orders header button with pending, success, and error feedback", async ({ page }) => {
   const ordersPayload = buildOrdersPayload();
+  const acrylicBatchItems = [buildAdaProductionBatchOrderItem()];
+  const printedBatch = { id: "printed-batch-1", workspaceId: "workspace-1", kind: "printed" };
+  const printedBatchItems = [
+    {
+      id: "printed-item-1",
+      text: "Maya",
+      keychainName: null,
+      source: {
+        marketplace: "etsy",
+        orderNumber: "3001",
+        buyerName: "Maya Lin",
+        listingId: "701",
+        listingTitle: "3D Keychain",
+        colorName: "Black",
+        quantity: "1",
+      },
+    },
+  ];
   let compactRequestCount = 0;
   let detailRequestCount = 0;
+  let acrylicBatchGetCount = 0;
+  let printedBatchGetCount = 0;
+  let holdNextCompactLoad = false;
   let releasePendingRefresh = null;
   let failNextCompactLoad = false;
 
   await installSupabaseSession(page);
-  await installProductionBatchRoutes(page);
+  await installProductionBatchRoutes(page, {
+    orderItems: acrylicBatchItems,
+    printedBatch,
+    onGet: (snapshot) => {
+      acrylicBatchGetCount += 1;
+      snapshot.orderItems = [...acrylicBatchItems];
+    },
+  });
+  await page.route("**/api/production-batch?batchId=printed-batch-1", async (route) => {
+    printedBatchGetCount += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json; charset=utf-8",
+      body: JSON.stringify({
+        batch: printedBatch,
+        activeOrderItemId: printedBatchItems[0]?.id || null,
+        orderItems: [...printedBatchItems],
+      }),
+    });
+  });
   await page.route("**/api/orders**", async (route) => {
     const request = route.request();
     if (request.method() !== "GET") {
@@ -2528,6 +2568,14 @@ test("refreshes Orders list and selected order detail from the header button wit
     }
     const url = new URL(request.url());
     const view = url.searchParams.get("view");
+    if (view === "listingMethods") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ methods: [{ listingKey: "listing:701", productionMethod: "printed", keychainDesign: "bat" }] }),
+      });
+      return;
+    }
     if (view === "detail") {
       detailRequestCount += 1;
       const orderId = url.searchParams.get("orderId");
@@ -2541,7 +2589,8 @@ test("refreshes Orders list and selected order detail from the header button wit
     }
 
     compactRequestCount += 1;
-    if (compactRequestCount === 2) {
+    if (holdNextCompactLoad) {
+      holdNextCompactLoad = false;
       await new Promise((resolve) => {
         releasePendingRefresh = resolve;
       });
@@ -2583,7 +2632,7 @@ test("refreshes Orders list and selected order detail from the header button wit
   await workspace.getByLabel("Select order 1001").check();
   await expect(workspace.getByLabel("Select order 1001")).toBeChecked();
 
-  // Mutate backend data to simulate newly imported background orders and an updated selected order.
+  // Mutate backend data across Orders, Acrylic Batch, and 3D Printed Batch to simulate work on another computer.
   ordersPayload.orders[0].items[0].design.text = "Ada Updated\nRN";
   ordersPayload.orders.push({
     id: "order:1003",
@@ -2610,8 +2659,40 @@ test("refreshes Orders list and selected order detail from the header button wit
       },
     ],
   });
+  acrylicBatchItems.push({
+    ...buildAdaProductionBatchOrderItem(),
+    id: "item-1003",
+    text: "Katherine\nNASA",
+    source: {
+      marketplace: "etsy",
+      orderNumber: "1003",
+      buyerName: "Katherine Johnson",
+      listingId: "listing-3",
+      listingTitle: "Navy Badge Reel",
+      colorName: "Navy",
+      quantity: "1",
+    },
+  });
+  printedBatchItems.push({
+    id: "printed-item-2",
+    text: "Liam",
+    keychainName: null,
+    source: {
+      marketplace: "etsy",
+      orderNumber: "3002",
+      buyerName: "Liam Chen",
+      listingId: "701",
+      listingTitle: "3D Keychain",
+      colorName: "Blue",
+      quantity: "1",
+    },
+  });
 
+  const compactCountBeforeRefresh = compactRequestCount;
   const detailCountBeforeRefresh = detailRequestCount;
+  const acrylicGetsBeforeRefresh = acrylicBatchGetCount;
+  const printedGetsBeforeRefresh = printedBatchGetCount;
+  holdNextCompactLoad = true;
   try {
     await refreshButton.click();
 
@@ -2619,16 +2700,17 @@ test("refreshes Orders list and selected order detail from the header button wit
     const summaryCard = page.locator("#pasteSummaryDialog .batch-summary-card");
     await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
     await expect(summaryCard).toHaveAttribute("data-operation-state", "progress");
-    await expect(page.locator("#pasteSummaryTitle")).toHaveText("Refreshing Orders");
+    await expect(page.locator("#pasteSummaryTitle")).toHaveText("Refreshing Data");
     await expect(refreshButton).toBeDisabled();
     await expect(refreshButton).toHaveAttribute("aria-busy", "true");
+    await expect.poll(() => Boolean(releasePendingRefresh)).toBe(true);
     await refreshButton.evaluate((el) => el.click());
-    expect(compactRequestCount).toBe(2);
+    expect(compactRequestCount).toBe(compactCountBeforeRefresh + 1);
   } finally {
     releasePendingRefresh?.();
   }
 
-  // Success state: dialog closes, list and selected detail update, selection & check persist, focus returns.
+  // Success state: dialog closes, Orders + both batches update, selection & check persist, focus returns.
   await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
   await expect(refreshButton).toBeEnabled();
   await expect(refreshButton).toHaveAttribute("aria-busy", "false");
@@ -2637,7 +2719,11 @@ test("refreshes Orders list and selected order detail from the header button wit
   await expect(workspace.locator(".database-order-row").filter({ hasText: "Katherine Johnson" })).toHaveCount(1);
   await expect(workspace.getByLabel("Select order 1001")).toBeChecked();
   expect(detailRequestCount).toBeGreaterThan(detailCountBeforeRefresh);
+  expect(acrylicBatchGetCount).toBeGreaterThan(acrylicGetsBeforeRefresh);
+  expect(printedBatchGetCount).toBeGreaterThan(printedGetsBeforeRefresh);
   await expect(workspace.locator(".database-order-item-card").first()).toContainText("Ada Updated");
+  await expect(page.locator("#orderList .order-row")).toHaveCount(2);
+  await expect(page.locator("#printedBatchWorkspace .printed-order-row")).toHaveCount(2);
 
   // Failure state: transitions to red dismissible error dialog, retains inline error + retry, restores focus.
   failNextCompactLoad = true;
@@ -2694,4 +2780,323 @@ test("keeps unedited production batch designs Not started in the queue and summa
   await rows.filter({ hasText: "Ada RN" }).locator(".order-item").click();
   await expect(rows.filter({ hasText: "Grace BSN" }).locator(".order-status")).toHaveText("In progress");
   await expect(summary.locator("div").filter({ hasText: "In progress" }).locator("strong")).toHaveText("2");
+});
+
+test("links Etsy and Amazon order numbers in the Orders Order Workspace header while keeping manual orders plain text", async ({ page }) => {
+  await installSupabaseSession(page);
+  await installProductionBatchRoutes(page);
+  const ordersPayload = {
+    orders: [
+      {
+        id: "order:4286644944",
+        orderDate: "2026-12-17T15:30:00.000Z",
+        shipByDate: "2026-12-17",
+        orderNumber: "4286644944",
+        buyerName: "Megan Spencer",
+        status: "open",
+        isInActiveBatch: false,
+        items: [
+          {
+            id: "item-etsy-1",
+            orderNumber: "4286644944",
+            listingTitle: "Custom Badge Reel",
+            status: "open",
+            isInActiveBatch: false,
+            source: { marketplace: "etsy", orderNumber: "4286644944", colorName: "Pink", quantity: "1" },
+            design: { text: "Megan", lines: [{ lineIndex: 0, text: "Megan", fontId: "candlepin" }] },
+          },
+        ],
+      },
+      {
+        id: "order:113-1234567-7654321",
+        orderDate: "2026-12-17T16:00:00.000Z",
+        shipByDate: "2026-12-18",
+        orderNumber: "113-1234567-7654321",
+        buyerName: "Jordan Lee",
+        status: "open",
+        isInActiveBatch: false,
+        items: [
+          {
+            id: "item-amz-1",
+            orderNumber: "113-1234567-7654321",
+            listingTitle: "Amazon Badge Reel",
+            status: "open",
+            isInActiveBatch: false,
+            source: { marketplace: "amazon", orderNumber: "113-1234567-7654321", colorName: "White", quantity: "1" },
+            design: { text: "Jordan", lines: [{ lineIndex: 0, text: "Jordan", fontId: "skywalk" }] },
+          },
+        ],
+      },
+      {
+        id: "item:manual-1",
+        orderNumber: "",
+        buyerName: "Manual Customer",
+        status: "open",
+        isInActiveBatch: false,
+        items: [
+          {
+            id: "manual-1",
+            listingTitle: "Manual Design",
+            status: "open",
+            isInActiveBatch: false,
+            source: {},
+            design: { text: "Custom Name", lines: [{ lineIndex: 0, text: "Custom Name", fontId: "candlepin" }] },
+          },
+        ],
+      },
+    ],
+  };
+  await installOrdersWorkspaceRoutes(page, { ordersPayload });
+
+  await gotoAfterBatchLoads(page);
+  const workspace = page.locator("#databaseOrdersWorkspace");
+  const titleHeading = workspace.locator(".database-order-items-panel .editor-header h2");
+
+  // Etsy order selected by default
+  await expect(titleHeading).toHaveText("Order 4286644944");
+  const etsyLink = titleHeading.locator("a.marketplace-order-link");
+  await expect(etsyLink).toHaveText("4286644944");
+  await expect(etsyLink).toHaveAttribute(
+    "href",
+    "https://www.etsy.com/your/orders/sold?ref=seller-platform-mcnav&order_id=4286644944",
+  );
+  await expect(etsyLink).toHaveAttribute("target", "_blank");
+  await expect(etsyLink).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(etsyLink).toHaveAttribute("title", "Open order 4286644944 on Etsy");
+
+  // Select Amazon order
+  await workspace.getByRole("button", { name: /Order 113-1234567-7654321/ }).click();
+  await expect(titleHeading).toHaveText("Order 113-1234567-7654321");
+  const amazonLink = titleHeading.locator("a.marketplace-order-link");
+  await expect(amazonLink).toHaveText("113-1234567-7654321");
+  await expect(amazonLink).toHaveAttribute(
+    "href",
+    "https://sellercentral.amazon.com/orders-v3/order/113-1234567-7654321",
+  );
+  await expect(amazonLink).toHaveAttribute("target", "_blank");
+  await expect(amazonLink).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(amazonLink).toHaveAttribute("title", "Open order 113-1234567-7654321 on Amazon");
+
+  // Select manual order (no marketplace link)
+  await workspace.getByRole("button", { name: /Manual Order: Custom Name/ }).click();
+  await expect(titleHeading).toHaveText("Manual Order: Custom Name");
+  await expect(titleHeading.locator("a.marketplace-order-link")).toHaveCount(0);
+});
+
+test("refreshes all workspace data from the Acrylic Batch header button with confirmation for unsaved edits and error recovery", async ({ page }) => {
+  const ordersPayload = buildOrdersPayload();
+  const acrylicBatchItems = [buildAdaProductionBatchOrderItem()];
+  let acrylicGetCount = 0;
+  let ordersCompactGetCount = 0;
+  let holdNextAcrylicGet = false;
+  let failNextAcrylicGet = false;
+  let releasePendingRefresh = null;
+
+  await installSupabaseSession(page);
+  await page.route("**/api/batch-session", (route) => route.fulfill({
+    json: {
+      operator: { id: "user-1", email: "mark@example.com" },
+      workspace: { id: "workspace-1", name: "Thankful For You" },
+      batch: { id: "batch-1", workspaceId: "workspace-1" },
+    },
+  }));
+  await page.route("**/api/production-batch?batchId=batch-1", async (route) => {
+    acrylicGetCount += 1;
+    if (holdNextAcrylicGet) {
+      holdNextAcrylicGet = false;
+      await new Promise((resolve) => {
+        releasePendingRefresh = resolve;
+      });
+    }
+    if (failNextAcrylicGet) {
+      failNextAcrylicGet = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Unable to load acrylic batch from Supabase." }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        batch: { id: "batch-1", workspaceId: "workspace-1" },
+        activeOrderItemId: acrylicBatchItems[0]?.id || null,
+        orderItems: [...acrylicBatchItems],
+      }),
+    });
+  });
+  await installOrdersWorkspaceRoutes(page, {
+    ordersPayload,
+    onGet: (request) => {
+      const url = new URL(request.url());
+      if (url.searchParams.get("view") === "compact") ordersCompactGetCount += 1;
+    },
+  });
+
+  await gotoAfterBatchLoads(page);
+  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+
+  const acrylicWorkspace = page.locator("#ordersWorkspace");
+  const headingGroup = acrylicWorkspace.locator(".database-orders-heading-group");
+  const refreshButton = acrylicWorkspace.locator("#refreshAcrylicBatchButton");
+
+  await expect(headingGroup.locator(":scope > *")).toHaveCount(2);
+  await expect(headingGroup.locator(":scope > *").nth(0)).toHaveText("Acrylic Batch");
+  await expect(headingGroup.locator(":scope > *").nth(1)).toHaveAttribute("id", "refreshAcrylicBatchButton");
+  await expect(refreshButton).toBeEnabled();
+  await expect(acrylicWorkspace.locator("#orderList .order-row")).toHaveCount(1);
+
+  // Add a second item in the backend to simulate moving from another computer.
+  acrylicBatchItems.push({
+    ...buildAdaProductionBatchOrderItem(),
+    id: "item-2",
+    text: "Grace\nHopper",
+    source: {
+      marketplace: "etsy",
+      orderNumber: "1002",
+      buyerName: "Grace Hopper",
+      listingId: "listing-2",
+      listingTitle: "Name badge reel",
+      colorName: "Teal",
+      quantity: "1",
+    },
+  });
+  ordersPayload.orders.push({
+    id: "order:1004",
+    orderNumber: "1004",
+    buyerName: "Margaret Hamilton",
+    status: "open",
+    isInActiveBatch: false,
+    items: [
+      {
+        id: "item-1004",
+        orderNumber: "1004",
+        listingTitle: "Apollo Reel",
+        status: "open",
+        isInActiveBatch: false,
+        design: { text: "Margaret", lines: [{ lineIndex: 0, text: "Margaret", fontId: "candlepin" }] },
+      },
+    ],
+  });
+
+  const ordersGetsBefore = ordersCompactGetCount;
+  const acrylicGetsBefore = acrylicGetCount;
+  holdNextAcrylicGet = true;
+  try {
+    await refreshButton.click();
+    await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+    await expect(page.locator("#pasteSummaryDialog .batch-summary-card")).toHaveAttribute("data-operation-state", "progress");
+    await expect(page.locator("#pasteSummaryTitle")).toHaveText("Refreshing Data");
+    await expect(refreshButton).toBeDisabled();
+    await expect(refreshButton).toHaveAttribute("aria-busy", "true");
+    await expect.poll(() => Boolean(releasePendingRefresh)).toBe(true);
+    await refreshButton.evaluate((el) => el.click());
+    expect(acrylicGetCount).toBe(acrylicGetsBefore + 1);
+  } finally {
+    releasePendingRefresh?.();
+  }
+
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeEnabled();
+  await expect(refreshButton).toHaveAttribute("aria-busy", "false");
+  await expect(refreshButton).toBeFocused();
+  await expect(acrylicWorkspace.locator("#orderList .order-row")).toHaveCount(2);
+  expect(ordersCompactGetCount).toBeGreaterThan(ordersGetsBefore);
+  await expect(page.locator("#databaseOrdersWorkspace .database-order-row")).toHaveCount(3);
+
+  // Failure + focus restoration + recovery
+  failNextAcrylicGet = true;
+  await refreshButton.click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+  await expect(page.locator("#pasteSummaryDialog .batch-summary-card")).toHaveAttribute("data-operation-state", "error");
+  await expect(page.locator("#pasteSummaryDescription")).toContainText("Unable to load acrylic batch from Supabase.");
+  await page.locator("#pasteSummaryDoneButton").click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeFocused();
+  await expect(acrylicWorkspace.locator("#orderList .order-row")).toHaveCount(2);
+
+  await refreshButton.click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeFocused();
+});
+
+test("uses a compact top bar and slide-out navigation drawer on mobile viewports without clipping", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("thankfulforyou.workspaceNavCollapsed", "true");
+  });
+  await installSupabaseSession(page);
+  await installProductionBatchRoutes(page);
+  await installOrdersWorkspaceRoutes(page);
+
+  await gotoAfterBatchLoads(page);
+
+  const appShell = page.locator(".app-shell");
+  const mobileBar = page.locator("#mobileNavBar");
+  const mobileToggle = page.locator("#mobileNavToggleButton");
+  const mobileClose = page.locator("#mobileNavCloseButton");
+  const mobileBackdrop = page.locator("#mobileNavBackdrop");
+  const currentLabel = page.locator("#mobileNavCurrentLabel");
+  const drawer = page.locator("#workspaceNav");
+
+  // Closed by default: compact sticky bar visible, desktop collapse toggle hidden, no horizontal overflow.
+  await expect(mobileBar).toBeVisible();
+  const barBox = await mobileBar.boundingBox();
+  expect(barBox.height).toBeLessThanOrEqual(64);
+  await expect(currentLabel).toHaveText("Orders");
+  await expect(appShell).toHaveAttribute("data-mobile-nav-open", "false");
+  await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#navCollapseButton")).toBeHidden();
+  await expect(drawer).toBeHidden();
+  await expect(mobileBackdrop).toBeHidden();
+
+  // Open drawer: full labels and section headings show cleanly inside the drawer even with desktop navCollapsed saved.
+  await mobileToggle.click();
+  await expect(appShell).toHaveAttribute("data-mobile-nav-open", "true");
+  await expect(mobileToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(drawer).toBeVisible();
+  await expect(mobileBackdrop).toBeVisible();
+  await expect(mobileClose).toBeFocused();
+  await expect(drawer.locator("#navAcrylicHeading")).toBeVisible();
+  await expect(drawer.locator("#navPrintedHeading")).toBeVisible();
+  await expect(drawer.locator("#navToolsHeading")).toBeVisible();
+
+  // Verify the drawer slides fully onscreen and every visible nav item fits within the drawer width without clipping.
+  await expect.poll(async () => (await drawer.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0);
+  const drawerBox = await drawer.boundingBox();
+  expect(drawerBox.x + drawerBox.width).toBeLessThanOrEqual(390);
+  const clippedCount = await drawer.locator(".workspace-nav-item:not([hidden])").evaluateAll((items) => {
+    const navRect = document.querySelector("#workspaceNav").getBoundingClientRect();
+    return items.filter((item) => item.getBoundingClientRect().right > navRect.right + 1).length;
+  });
+  expect(clippedCount).toBe(0);
+
+  // Escape closes drawer and restores focus to toggle button.
+  await page.keyboard.press("Escape");
+  await expect(appShell).toHaveAttribute("data-mobile-nav-open", "false");
+  await expect(drawer).toBeHidden();
+  await expect(mobileToggle).toBeFocused();
+
+  // Backdrop tap closes drawer and restores focus to toggle button.
+  await mobileToggle.click();
+  await expect(mobileBackdrop).toBeVisible();
+  await mobileBackdrop.click({ position: { x: 360, y: 400 } });
+  await expect(appShell).toHaveAttribute("data-mobile-nav-open", "false");
+  await expect(mobileToggle).toBeFocused();
+
+  // Selecting a workspace switches page, updates top bar title, and closes drawer automatically.
+  await mobileToggle.click();
+  await drawer.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await expect(appShell).toHaveAttribute("data-workspace", "orders");
+  await expect(appShell).toHaveAttribute("data-mobile-nav-open", "false");
+  await expect(drawer).toBeHidden();
+  await expect(currentLabel).toHaveText("Acrylic Batch");
+
+  // Desktop viewport hides the mobile bar and shows the regular sidebar.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(mobileBar).toBeHidden();
+  await expect(drawer).toBeVisible();
+  await expect(page.locator("#navCollapseButton")).toBeVisible();
 });

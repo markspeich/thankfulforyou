@@ -331,3 +331,158 @@ test("3D printed batch selected action preserves selection and unsaved name edit
   await page.locator("#pasteSummaryDoneButton").click();
   await expect(queueMenuToggle).toBeFocused();
 });
+
+test("3D printed batch Refresh button performs a full workspace refresh with unsaved-edit confirmation and error recovery", async ({ page }) => {
+  await installSupabaseSession(page);
+
+  const acrylicBatch = { id: "acrylic-batch-1", workspaceId: "workspace-1", kind: "acrylic" };
+  const printedBatch = { id: "printed-batch-1", workspaceId: "workspace-1", kind: "printed" };
+  const printedItems = [
+    buildPrintedItem({ id: "item-1a", orderNumber: "1001", buyerName: "Alice", name: "Sarah", listingId: "555" }),
+  ];
+  const acrylicItems = [];
+  let printedGets = 0;
+  let acrylicGets = 0;
+  let ordersCompactGets = 0;
+  let holdNextPrintedGet = false;
+  let releasePendingRefresh = null;
+  let failNextPrintedGet = false;
+
+  await page.route("**/api/batch-session", (route) => route.fulfill({
+    json: {
+      operator: { id: "user-1", email: "mark@example.com" },
+      workspace: { id: "workspace-1" },
+      batch: acrylicBatch,
+      printedBatch,
+    },
+  }));
+
+  await page.route("**/api/orders*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("view") === "listingMethods") {
+      return route.fulfill({
+        json: {
+          methods: [{ listingKey: "listing:555", productionMethod: "printed", keychainDesign: "bat" }],
+        },
+      });
+    }
+    if (url.searchParams.get("view") === "compact") {
+      ordersCompactGets += 1;
+    }
+    return route.fulfill({ json: { orders: [], nextCursor: null, hasMore: false, listingMethods: [] } });
+  });
+
+  await page.route("**/api/production-batch?*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("batchId") === printedBatch.id) {
+      printedGets += 1;
+      if (holdNextPrintedGet) {
+        holdNextPrintedGet = false;
+        await new Promise((resolve) => {
+          releasePendingRefresh = resolve;
+        });
+      }
+      if (failNextPrintedGet) {
+        failNextPrintedGet = false;
+        return route.fulfill({
+          status: 500,
+          json: { error: "Unable to load 3D printed batch from Supabase." },
+        });
+      }
+      return route.fulfill({
+        json: {
+          batch: printedBatch,
+          activeOrderItemId: printedItems[0]?.id || null,
+          orderItems: [...printedItems],
+        },
+      });
+    }
+    acrylicGets += 1;
+    return route.fulfill({
+      json: {
+        batch: acrylicBatch,
+        activeOrderItemId: acrylicItems[0]?.id || null,
+        orderItems: [...acrylicItems],
+      },
+    });
+  });
+
+  await page.goto("/3d-printed-batch");
+  const ws = page.locator("#printedBatchWorkspace");
+  const headingGroup = ws.locator(".database-orders-heading-group");
+  const refreshButton = ws.locator("#refreshPrintedBatchButton");
+
+  await expect(ws.locator(".printed-order-row")).toHaveCount(1);
+  await expect(headingGroup.locator(":scope > *")).toHaveCount(2);
+  await expect(headingGroup.locator(":scope > *").nth(0)).toHaveText("3D Printed Batch");
+  await expect(headingGroup.locator(":scope > *").nth(1)).toHaveAttribute("id", "refreshPrintedBatchButton");
+  await expect(refreshButton).toBeEnabled();
+
+  // Typing an unsaved name correction triggers confirmation before discarding on refresh.
+  const printedGetsBeforeCancel = printedGets;
+  await ws.locator("[data-action='name']").fill("Unsaved Sarah");
+  await refreshButton.click();
+  await expect(page.locator("#confirmationDialogTitle")).toHaveText("Discard Unsaved Changes?");
+  await page.locator("#confirmationDialogCancelButton").click();
+  await expect(ws.locator("[data-action='name']")).toHaveValue("Unsaved Sarah");
+  await expect(refreshButton).toBeFocused();
+  expect(printedGets).toBe(printedGetsBeforeCancel);
+
+  // Simulate another computer adding orders to both the 3D Printed Batch and Acrylic Batch.
+  printedItems.push(
+    buildPrintedItem({ id: "item-2a", orderNumber: "1002", buyerName: "Bob", name: "Chloe", listingId: "555" }),
+  );
+  acrylicItems.push({
+    id: "acrylic-item-1",
+    text: "Ada RN",
+    status: "not-started",
+    source: { marketplace: "etsy", orderNumber: "2001", buyerName: "Ada", listingId: "900", quantity: "1" },
+  });
+
+  const acrylicGetsBefore = acrylicGets;
+  const ordersGetsBefore = ordersCompactGets;
+  holdNextPrintedGet = true;
+  try {
+    await refreshButton.click();
+    await page.locator("#confirmationDialogConfirmButton").click();
+    await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+    await expect(page.locator("#pasteSummaryDialog .batch-summary-card")).toHaveAttribute("data-operation-state", "progress");
+    await expect(page.locator("#pasteSummaryTitle")).toHaveText("Refreshing Data");
+    await expect(refreshButton).toBeDisabled();
+    await expect(refreshButton).toHaveAttribute("aria-busy", "true");
+    await expect.poll(() => Boolean(releasePendingRefresh)).toBe(true);
+    const printedGetsWhilePending = printedGets;
+    await refreshButton.evaluate((el) => el.click());
+    expect(printedGets).toBe(printedGetsWhilePending);
+  } finally {
+    releasePendingRefresh?.();
+  }
+
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeEnabled();
+  await expect(refreshButton).toHaveAttribute("aria-busy", "false");
+  await expect(refreshButton).toBeFocused();
+  await expect(ws.locator(".printed-order-row")).toHaveCount(2);
+  await expect(ws.locator("[data-action='name']")).toHaveValue("Sarah");
+  expect(acrylicGets).toBeGreaterThan(acrylicGetsBefore);
+  expect(ordersCompactGets).toBeGreaterThan(ordersGetsBefore);
+  await expect(page.locator("#orderList .order-row")).toHaveCount(1);
+
+  // Failure preserves loaded orders, shows red error dialog + inline Retry, restores focus to Refresh button.
+  failNextPrintedGet = true;
+  await refreshButton.click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeVisible();
+  await expect(page.locator("#pasteSummaryDialog .batch-summary-card")).toHaveAttribute("data-operation-state", "error");
+  await expect(page.locator("#pasteSummaryDescription")).toContainText("Unable to load 3D printed batch from Supabase.");
+  await page.locator("#pasteSummaryDoneButton").click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(refreshButton).toBeFocused();
+  await expect(ws.locator(".printed-issue")).toContainText("Unable to load 3D printed batch from Supabase.");
+  await expect(ws.locator(".printed-order-row")).toHaveCount(2);
+
+  // Recovery clears error and succeeds.
+  await refreshButton.click();
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect(ws.locator(".printed-issue")).toHaveCount(0);
+  await expect(refreshButton).toBeFocused();
+});

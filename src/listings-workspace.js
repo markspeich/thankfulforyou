@@ -415,5 +415,29 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     if (files.length !== 1) { error = "Upload one image at a time."; showErrorDialog(error); render(); return; }
     void uploadImage(files[0]);
   });
-  return { get selectedId() { return selectedId; }, open: (id = null) => load(id), reset() { resultDialog = null; validationDrafts.clear(); promptEditor = null; revealedAmazonDrafts.clear(); epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; importInput = ""; loading = false; render(); } };
+  async function refresh() {
+    if (!hasLoaded || loading || isDirty()) return;
+    const requestEpoch = epoch;
+    try {
+      const payload = await runAuthenticatedRequest(() => fetchListings({ id: null, accessToken: token() }), {
+        accessToken: token(),
+        onAccessToken(nextToken) {
+          if (requestEpoch !== epoch) return;
+          refreshedToken = nextToken;
+          onAccessToken?.(nextToken);
+        },
+      });
+      if (requestEpoch !== epoch) return;
+      capabilities = payload.capabilities || capabilities;
+      drafts = (payload.drafts || []).map(saveSnapshot);
+      selectedId = selectedId && drafts.some((draft) => draft.id === selectedId) ? selectedId : drafts[0]?.id || null;
+      priceError = "";
+      render();
+    } catch (caught) {
+      if (requestEpoch === epoch && caught?.status === 401) {
+        onAuthenticationRequired(caught.message);
+      }
+    }
+  }
+  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, open: (id = null) => load(id), refresh, reset() { resultDialog = null; validationDrafts.clear(); promptEditor = null; revealedAmazonDrafts.clear(); epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; importInput = ""; loading = false; render(); } };
 }

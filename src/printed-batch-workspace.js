@@ -177,27 +177,69 @@ export function createPrintedBatchWorkspace(deps) {
     });
   }
 
-  async function load() {
+  function hasUnsavedChanges() {
+    for (const [itemId, draftValue] of state.draftNames.entries()) {
+      const item = items().find((candidate) => candidate.id === itemId);
+      if (!item) continue;
+      if (String(draftValue ?? "").trim() !== String(jobFor(item).name ?? "").trim()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isRefreshBusy() {
+    return Boolean(deps.isRefreshing?.());
+  }
+
+  function isRefreshDisabled() {
+    return state.busy || state.loading || Boolean(deps.isRefreshDisabled?.()) || isRefreshBusy();
+  }
+
+  function syncRefreshButton() {
+    const button = root.querySelector("#refreshPrintedBatchButton");
+    if (!button) return;
+    const refreshing = isRefreshBusy();
+    button.disabled = isRefreshDisabled();
+    button.setAttribute("aria-busy", String(refreshing));
+    button.title = refreshing ? "Refreshing..." : "Refresh all data";
+  }
+
+  async function load({ throwOnError = false, silentLoading = false, discardDrafts = false } = {}) {
     const batchId = deps.getBatchId();
     if (!batchId) {
-      state.loadError = "The 3D printed batch is not available yet. Reload the page.";
+      const error = new Error("The 3D printed batch is not available yet. Reload the page.");
+      state.loadError = error.message;
       render();
+      if (throwOnError) throw error;
       return;
     }
-    if (state.batchId !== batchId) {
-      state.batchId = batchId;
-      state.checkedOrderIds.clear();
-      state.draftNames.clear();
-      state.buildIssues.clear();
+    const batchChanged = state.batchId !== batchId;
+    if (!silentLoading) {
+      if (batchChanged) {
+        state.batchId = batchId;
+        state.checkedOrderIds.clear();
+        state.draftNames.clear();
+        state.buildIssues.clear();
+      }
+      state.loading = true;
+      state.loadError = "";
+      render();
     }
-    state.loading = true;
-    state.loadError = "";
-    render();
     try {
       const [snapshot, methods] = await Promise.all([
         request((token) => fetchProductionBatchSnapshot(batchId, token)),
         request((token) => fetchListingProductionMethods({ accessToken: token })),
       ]);
+      state.batchId = batchId;
+      if (batchChanged) {
+        state.checkedOrderIds.clear();
+        state.draftNames.clear();
+        state.buildIssues.clear();
+      } else if (discardDrafts) {
+        state.draftNames.clear();
+      }
+      state.loadError = "";
       state.snapshot = snapshot;
       state.methods = new Map(methods.map((row) => [row.listingKey, row]));
       pruneState();
@@ -205,6 +247,7 @@ export function createPrintedBatchWorkspace(deps) {
       if (!ids.has(state.selectedId)) state.selectedId = groups()[0]?.id || null;
     } catch (error) {
       if (!handleAuth(error)) state.loadError = error?.message || "Unable to load the 3D printed batch.";
+      if (throwOnError) throw error;
     } finally {
       state.loading = false;
       render();
@@ -820,12 +863,31 @@ export function createPrintedBatchWorkspace(deps) {
     pruneState(list);
     const selected = list.find((group) => group.id === state.selectedId) || null;
     const disabled = state.busy || state.loading;
+    const refreshing = isRefreshBusy();
+    const refreshDisabled = isRefreshDisabled();
     const selectedCount = state.checkedOrderIds.size;
     root.innerHTML = `
       <section class="printed-batch-workspace">
         <aside class="printed-batch-queue" aria-label="3D printed batch orders">
           <div class="batch-header printed-batch-header">
-            <h1>3D Printed Batch</h1>
+            <div class="database-orders-heading-group">
+              <h1>3D Printed Batch</h1>
+              <button
+                id="refreshPrintedBatchButton"
+                class="orders-refresh-button"
+                type="button"
+                data-action="refresh"
+                aria-label="Refresh 3D printed batch"
+                title="${refreshing ? "Refreshing..." : "Refresh all data"}"
+                aria-busy="${refreshing ? "true" : "false"}"
+                ${refreshDisabled ? "disabled" : ""}
+              >
+                <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+                  <path d="M21 3v5h-5" />
+                </svg>
+              </button>
+            </div>
             <details class="batch-tools-menu printed-tools-menu">
               <summary class="batch-tools-toggle" aria-label="3D batch tools"></summary>
               <div class="batch-tools-popover">
@@ -921,6 +983,8 @@ export function createPrintedBatchWorkspace(deps) {
       render();
     } else if (action === "retry") {
       void load();
+    } else if (action === "refresh") {
+      void (deps.onRefresh ? deps.onRefresh() : load());
     } else if (action === "download-batch-3mf") {
       void download3mf(items(), { title: "Building Batch 3MF", label: "batch", fileName: `3d-printed-batch-${zipStamp()}.3mf` });
     } else if (action === "download-batch-step") {
@@ -1027,6 +1091,12 @@ export function createPrintedBatchWorkspace(deps) {
 
   return {
     get selectedId() { return state.selectedId; },
+    isBusy() { return state.busy || state.loading; },
+    hasUnsavedChanges,
+    syncRefreshButton,
+    refresh(options = {}) {
+      return load(options);
+    },
     open(orderId = null) {
       if (orderId) state.selectedId = orderId;
       void load();

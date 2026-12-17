@@ -63,6 +63,7 @@ When the user provides new product, workflow, material, manufacturing, design, o
 
 ## Collaboration Notes
 
+- Always do all work on a dedicated git worktree and feature branch, never directly in the main checkout folder (`C:\Users\Mark\CodexProjects\thankfulforyou`). Other agents work in this repository concurrently, so create or switch into a fresh worktree before making edits.
 - Ask for clarification when manufacturing constraints affect geometry decisions.
 - Capture assumptions explicitly in `docs/requirements.md`.
 - Keep changes scoped and avoid unrelated refactors.
