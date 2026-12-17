@@ -994,9 +994,9 @@ test("sends the per-design Notch fill setting with layout analysis and defaults 
 
 test("shows piece totals and explicit ready design counts in the design status summary", async ({ page }) => {
   const statusSummary = page.getByLabel("Design status summary");
-  const orderItemsCard = statusSummary.locator("div").filter({ hasText: "Pieces to produce" });
+  const orderItemsCard = statusSummary.locator("div").filter({ hasText: "Pieces" });
 
-  const readyCard = statusSummary.locator("div").filter({ hasText: "Designs ready" });
+  const readyCard = statusSummary.locator("div").filter({ hasText: "Ready" });
   await expect(orderItemsCard.locator("strong")).toHaveText("1");
   await expect(readyCard.locator("strong")).toHaveText("0 of 1");
 
@@ -1004,6 +1004,11 @@ test("shows piece totals and explicit ready design counts in the design status s
 
   await expect(orderItemsCard.locator("strong")).toHaveText("2");
   await expect(readyCard.locator("strong")).toHaveText("0 of 2");
+  const progressCard = statusSummary.locator("div").filter({ hasText: "In progress" });
+  const notStartedCard = statusSummary.locator("div").filter({ hasText: "Not started" });
+  const progress = Number(await progressCard.locator("strong").textContent());
+  const notStarted = Number(await notStartedCard.locator("strong").textContent());
+  expect(progress + notStarted).toBe(2);
 });
 
 test("All Candlepin keeps the What / do you / mean layout to at most two outline pieces", async ({ page }) => {
@@ -1670,7 +1675,7 @@ test("uses the refined desktop B1 workspace proportions", async ({ page }) => {
   expect(layout.queue.width / layout.workspace.width).toBeLessThan(0.31);
   expect(layout.previewWorkspace.width).toBeGreaterThan(layout.lineRail.width);
   expect(layout.previewPanel.height).toBeGreaterThan(420);
-  expect(layout.visibleStatCount).toBe(3);
+  expect(layout.visibleStatCount).toBe(4);
   expect(new Set(layout.statTops).size).toBe(1);
   expect(layout.hasBatchMenu).toBe(true);
 });
@@ -4231,7 +4236,7 @@ test("shows imported Etsy color and quantity below design text and highlights wh
 
   await clickButtonBySelector(page, "#importClipboardButton");
 
-  await expect(page.getByLabel("Design status summary").locator("div").filter({ hasText: "Pieces to produce" }).locator("strong")).toHaveText("4");
+  await expect(page.getByLabel("Design status summary").locator("div").filter({ hasText: "Pieces" }).locator("strong")).toHaveText("4");
   await expect(page.locator("#importedColorField")).toBeVisible();
   await expect(page.locator("#importedColorValue")).toHaveText("White Glitter");
   await expect(page.locator("#importedColorValue")).toHaveClass(/highlight-light-color/);
@@ -4481,7 +4486,7 @@ test("includes imported color, quantity, and Keychain flag without the product t
   await expect(page.locator("#importStatus")).toContainText("Imported 1 Etsy design and added 1 to the production batch.");
   await page.locator("#pasteSummaryDoneButton").click();
   await expect(page.locator("#pasteSummaryDialog")).not.toBeVisible();
-  await expect(page.locator("#orderList .order-row").filter({ hasText: "#4057600528" })).toContainText("In progress");
+  await expect(page.locator("#orderList .order-row").filter({ hasText: "#4057600528" })).toContainText("Not started");
   await page.locator("#backingInput").fill("3.2");
   await completeDesign(page, "#4057600528");
   await clickOrderItemByText(page, "#4057600528");

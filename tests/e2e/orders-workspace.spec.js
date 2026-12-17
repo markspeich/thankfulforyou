@@ -2662,3 +2662,36 @@ test("refreshes Orders list and selected order detail from the header button wit
   await expect(workspace.locator(".database-order-row")).toHaveCount(3);
   await expect(refreshButton).toBeFocused();
 });
+
+test("keeps unedited production batch designs Not started in the queue and summary", async ({ page }) => {
+  await installSupabaseSession(page);
+  const second = buildAdaProductionBatchOrderItem();
+  second.id = "item-2";
+  second.text = "Grace RN";
+  second.settings = { ...second.settings, text: "Grace RN", lines: [{ text: "Grace", fontId: "skywalk" }, { text: "RN", fontId: "somekind" }] };
+  second.source = { ...second.source, orderNumber: "1002", transactionId: "item-2" };
+  await installProductionBatchRoutes(page, {
+    orderItems: [buildAdaProductionBatchOrderItem(), second, buildDuplicateBatchOrderItem()],
+  });
+
+  await page.goto("/production-batch/item-1");
+  await expect(page.locator("#textInput")).toHaveValue("Ada RN");
+
+  const rows = page.locator("#orderList .order-row");
+  await rows.filter({ hasText: "Grace RN" }).locator(".order-item").click();
+  await expect(page.locator("#textInput")).toHaveValue("Grace RN");
+  await rows.filter({ hasText: "Katherine RN" }).locator(".order-item").click();
+
+  await expect(rows.filter({ hasText: "Ada RN" }).locator(".order-status")).toHaveText("Not started");
+  await expect(rows.filter({ hasText: "Grace RN" }).locator(".order-status")).toHaveText("Not started");
+  const summary = page.getByLabel("Design status summary");
+  await expect(summary.locator("div").filter({ hasText: "Not started" }).locator("strong")).toHaveText("2");
+  // The Katherine fixture has no saved geometry, so it loads as In progress.
+  await expect(summary.locator("div").filter({ hasText: "In progress" }).locator("strong")).toHaveText("1");
+
+  await rows.filter({ hasText: "Grace RN" }).locator(".order-item").click();
+  await page.locator("#textInput").fill("Grace BSN");
+  await rows.filter({ hasText: "Ada RN" }).locator(".order-item").click();
+  await expect(rows.filter({ hasText: "Grace BSN" }).locator(".order-status")).toHaveText("In progress");
+  await expect(summary.locator("div").filter({ hasText: "In progress" }).locator("strong")).toHaveText("2");
+});

@@ -983,6 +983,11 @@ For batch Etsy order sessions, the preferred workflow is:
 - Show readiness as `Designs ready` with a ready-design count out of the total design count (for example, `22 of 22`). Ready includes saved and exported designs. Quantities do not multiply design status counts.
 - Label the remaining status metric `Designs in progress` so all status counts have explicit units.
 
+### Production Batch status summary update (2026-12-17)
+
+- Show four tiles: `Pieces` (tooltip `Total quantity across all designs`), `Ready` (`X of Y` designs), `In progress`, and `Not started`. Ready + In progress + Not started equals the design count. Tiles sit in one row and fall back to a 2 by 2 grid when the batch panel is narrow.
+- A design stays `Not started` until someone edits it. Opening or viewing a design, or reloading the batch, must not move an unsaved, unedited design to `In progress`.
+
 ### Production Batch selected-item actions (2026-10-14)
 
 - Each Production Batch queue row must include a checkbox for selecting that individual batch item.

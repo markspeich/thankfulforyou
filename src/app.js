@@ -4347,6 +4347,10 @@ function hydrateStoredOrder(order, index) {
     if (status === "captured" || status === "exported" || analysisBadge?.state === "running") {
       analysisBadge = buildCompletedAnalysisBadge(savedCompletedBuild.analysis);
     }
+  } else if (status === "not-started" && !savedSettingsSignature) {
+    // A design nobody has saved yet is still untouched; keep it Not started
+    // so the batch summary does not count it as In progress.
+    analysisBadge = null;
   } else if (!settingsSignatureMatches(settings, savedSettingsSignature)) {
     status = "in-progress";
     analysisBadge = null;
@@ -10590,12 +10594,16 @@ function saveActiveOrderDraft() {
     return;
   }
 
+  const previousSignature = buildSettingsSignature(normalizeSettings({ ...order.settings, text: order.text }));
   order.text = textInput.value;
   order.settings = getCurrentSettings();
   if (!isAnyOrderMetadataFieldEditing()) {
     updateActiveOrderMetadataFromControls({ persist: false });
   }
-  if (order.status !== "captured" && order.status !== "exported") {
+  const designChanged = buildSettingsSignature(normalizeSettings({ ...order.settings, text: order.text })) !== previousSignature;
+  if (order.status === "not-started" && !designChanged) {
+    // Viewing a design without editing it leaves it Not started.
+  } else if (order.status !== "captured" && order.status !== "exported") {
     order.status = "in-progress";
     order.analysisBadge = null;
   }
@@ -12978,9 +12986,6 @@ function selectOrder(orderId, options = {}) {
   }
 
   activeOrderItemId = order.id;
-  if (order.status === "not-started") {
-    order.status = "in-progress";
-  }
 
   syncOrderPresetFromListing(order);
   applySettings(order.settings);

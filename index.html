@@ -313,19 +313,22 @@
           </div>
           <div class="order-stats" aria-label="Design status summary">
             <div>
-              <span title="Total quantity across all designs">Pieces to produce</span>
+              <span title="Total quantity across all designs">Pieces</span>
               <strong id="orderItemCountOutput">0</strong>
             </div>
             <div>
-              <span>Designs ready</span>
+              <span title="Designs saved or exported, out of all designs">Ready</span>
               <strong id="completeCountOutput">0 of 0</strong>
             </div>
             <div>
-              <span>Designs in progress</span>
+              <span title="Designs edited but not saved yet">In progress</span>
               <strong id="progressCountOutput">0</strong>
             </div>
+            <div>
+              <span title="Designs nobody has edited yet">Not started</span>
+              <strong id="notStartedCountOutput">0</strong>
+            </div>
           </div>
-          <output id="notStartedCountOutput" class="visually-hidden">0</output>
 
           <section class="order-batch" aria-label="production batch">
             <div class="section-heading">Batch <output id="orderCountOutput">0</output></div>

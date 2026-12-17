@@ -582,6 +582,7 @@ select {
   background: #fbfcfd;
   border-right: 1px solid var(--line);
   overflow: hidden;
+  container: orders-panel / inline-size;
 }
 
 .batch-header {
@@ -2270,15 +2271,22 @@ button:disabled {
 
 .order-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@container orders-panel (max-width: 340px) {
+  .order-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .order-stats div {
   display: grid;
   gap: 4px;
   justify-items: center;
-  padding: 8px 10px;
+  align-content: space-between;
+  padding: 8px 6px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: #fff;
@@ -2287,11 +2295,13 @@ button:disabled {
 .order-stats span {
   color: var(--muted);
   font-size: 0.77rem;
+  text-align: center;
 }
 
 .order-stats strong {
   color: #0a7e80;
   font-size: 1.28rem;
+  white-space: nowrap;
 }
 
 .search-field input {
