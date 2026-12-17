@@ -29,7 +29,7 @@ export function createDashboardMetricsHandler({
       const rawRange = normalizeQueryString(req.query?.range);
       const range = rawRange || "30d";
       if (!VALID_DASHBOARD_RANGES.has(range)) {
-        res.status(400).json({ error: "range must be today, 7d, 30d, mtd, or ytd." });
+        res.status(400).json({ error: "range must be today, 7d, 30d, mtd, ytd, or custom." });
         return;
       }
 
@@ -40,9 +40,14 @@ export function createDashboardMetricsHandler({
         return;
       }
 
+      const startDate = typeof req.query?.startDate === "string" ? req.query.startDate.trim() : null;
+      const endDate = typeof req.query?.endDate === "string" ? req.query.endDate.trim() : null;
+
       const payload = await loadMetrics({
         workspaceId: auth.workspaceId,
         range,
+        startDate,
+        endDate,
         channel,
         timeZone: DEFAULT_DASHBOARD_TIMEZONE,
       });

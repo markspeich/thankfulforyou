@@ -48,7 +48,7 @@ async function installSession(page) {
   });
 }
 
-function sampleMetrics({ range = "30d", channel = "all", revenueCents = 124500 } = {}) {
+function sampleMetrics({ range = "30d", startDate = null, endDate = null, channel = "all", revenueCents = 124500 } = {}) {
   return {
     range,
     channel,
@@ -56,8 +56,10 @@ function sampleMetrics({ range = "30d", channel = "all", revenueCents = 124500 }
     period: {
       start: "2026-11-17T06:00:00.000Z",
       end: "2026-12-16T23:00:00.000Z",
-      comparisonLabel: range === "7d" ? "vs. prior 7 days" : "vs. prior 30 days",
-      chartSubtitle: range === "7d" ? "Last 7 days · Daily totals" : "Last 30 days · Daily totals",
+      startDate: startDate || "2026-11-17",
+      endDate: endDate || "2026-12-16",
+      comparisonLabel: range === "custom" ? "vs. Oct 28 – Nov 4" : range === "7d" ? "vs. prior 7 days" : "vs. prior 30 days",
+      chartSubtitle: range === "custom" ? "Nov 5–12 · Daily totals" : range === "7d" ? "Last 7 days · Daily totals" : "Last 30 days · Daily totals",
     },
     revenueDefinition: "item_subtotal",
     kpis: {
@@ -118,8 +120,10 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await page.route("**/api/dashboard-metrics**", async (route) => {
     const url = new URL(route.request().url());
     const range = url.searchParams.get("range") || "30d";
+    const startDate = url.searchParams.get("startDate");
+    const endDate = url.searchParams.get("endDate");
     const channel = url.searchParams.get("channel") || "all";
-    requests.push({ range, channel });
+    requests.push({ range, startDate, endDate, channel });
     if (failNext) {
       failNext = false;
       await route.fulfill({
@@ -132,7 +136,7 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(sampleMetrics({ range, channel, revenueCents })),
+      body: JSON.stringify(sampleMetrics({ range, startDate, endDate, channel, revenueCents })),
     });
   });
 
@@ -144,6 +148,11 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await expect(dashboard.locator("#dashboardKpiRevenue")).toHaveText("$1,245");
   await expect(dashboard.locator("#dashboardKpiOrders")).toHaveText("58");
   await expect(dashboard.locator("#dashboardKpiQueue")).toHaveText("12 orders");
+
+  // Dashboard refresh icon matches the Orders page refresh icon.
+  const ordersRefreshPaths = await page.locator("#refreshOrdersButton svg path").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("d")));
+  const dashboardRefreshPaths = await dashboard.locator("#dashboardRefreshButton svg path").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("d")));
+  expect(dashboardRefreshPaths).toEqual(ordersRefreshPaths);
 
   // Switch date range and channel.
   await dashboard.locator('[data-dashboard-range="7d"]').click();
@@ -174,4 +183,40 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await expect(dashboard.locator("#dashboardRefreshButton")).toBeFocused();
   await expect(dashboard.locator("#dashboardErrorBanner")).toContainText("Dashboard database unavailable.");
   await expect(dashboard.locator("#dashboardRetryButton")).toBeVisible();
+
+  // Custom date range picker: inline validation, two-click calendar selection, apply, and Escape dismissal.
+  await dashboard.locator("#dashboardCustomRangeButton").click();
+  const popover = dashboard.locator("#dashboardDateRangePopover");
+  await expect(popover).toBeVisible();
+
+  // Inline red validation when start > end disables Apply.
+  await popover.locator("#dashboardCustomStartInput").fill("2026-11-20");
+  await popover.locator("#dashboardCustomEndInput").fill("2026-11-10");
+  await expect(popover.locator("#dashboardCustomRangeError")).toContainText("Start date must be on or before end date.");
+  await expect(popover.locator("#dashboardCustomRangeApply")).toBeDisabled();
+
+  // Pick a custom range directly on the visual calendar (Nov 5 -> Nov 12).
+  await popover.locator('[data-cal-date="2026-11-05"]').click();
+  await popover.locator('[data-cal-date="2026-11-12"]').click();
+  await expect(popover.locator("#dashboardCustomRangeError")).toHaveCount(0);
+  await expect(popover.locator("#dashboardCustomRangeSummary")).toContainText("8 days");
+
+  revenueCents = 212000;
+  await popover.locator("#dashboardCustomRangeApply").click();
+  await expect(popover).toHaveCount(0);
+  await expect(page.locator("#pasteSummaryDialog")).toBeHidden();
+  await expect.poll(() => requests.some((r) => r.range === "custom" && r.startDate === "2026-11-05" && r.endDate === "2026-11-12")).toBe(true);
+  await expect(dashboard.locator("#dashboardCustomRangeButton")).toHaveAttribute("aria-pressed", "true");
+  await expect(dashboard.locator("#dashboardCustomRangeButton")).toContainText("Nov 5–12");
+  await expect(dashboard.locator("#dashboardKpiRevenue")).toHaveText("$2,120");
+  await expect(dashboard.locator("#dashboardCustomRangeButton")).toBeFocused();
+
+  // Quick preset highlights range and Escape dismisses popover cleanly restoring focus.
+  await dashboard.locator("#dashboardCustomRangeButton").click();
+  await expect(dashboard.locator("#dashboardDateRangePopover")).toBeVisible();
+  await dashboard.locator('[data-cal-preset="last_month"]').click();
+  await expect(dashboard.locator('[data-cal-preset="last_month"]')).toHaveClass(/is-active/);
+  await page.keyboard.press("Escape");
+  await expect(dashboard.locator("#dashboardDateRangePopover")).toHaveCount(0);
+  await expect(dashboard.locator("#dashboardCustomRangeButton")).toBeFocused();
 });

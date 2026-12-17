@@ -1,5 +1,7 @@
 export async function fetchDashboardMetrics({
   range = "30d",
+  startDate = null,
+  endDate = null,
   channel = "all",
   accessToken,
   signal,
@@ -13,6 +15,10 @@ export async function fetchDashboardMetrics({
     range: String(range || "30d"),
     channel: String(channel || "all"),
   });
+  if (range === "custom" && startDate && endDate) {
+    params.set("startDate", String(startDate));
+    params.set("endDate", String(endDate));
+  }
 
   const response = await fetchImpl(`/api/dashboard-metrics?${params.toString()}`, {
     method: "GET",

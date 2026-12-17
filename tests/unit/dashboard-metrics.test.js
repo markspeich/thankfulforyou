@@ -178,5 +178,124 @@ describe("Dashboard metrics aggregation & API", () => {
       range: "30d",
       channel: "etsy",
     }));
+
+    const customOk = createResponse();
+    await handler({
+      method: "GET",
+      query: { range: "custom", startDate: "2026-11-01", endDate: "2026-11-30", channel: "all" },
+    }, customOk);
+    expect(customOk.statusCode).toBe(200);
+    expect(loadMetrics).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: "ws-1",
+      range: "custom",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      channel: "all",
+    }));
+  });
+
+  it("computes custom date range windows, smart bucketing, prior-period comparisons, and rejects invalid ranges", () => {
+    const now = new Date("2026-12-16T18:00:00.000Z");
+
+    // 1-day custom range uses 2-hour buckets.
+    const singleDay = computeDashboardWindows({
+      range: "custom",
+      startDate: "2026-11-15",
+      endDate: "2026-11-15",
+      now,
+      timeZone: "America/Chicago",
+    });
+    expect(singleDay.bucketGranularity).toBe("2hour");
+    expect(singleDay.comparisonLabel).toBe("vs. Nov 14");
+    expect(singleDay.chartSubtitle).toBe("Nov 15 · 2-hour buckets");
+
+    // 30-day custom range uses daily buckets and compares against immediately preceding 30 days.
+    const monthRange = computeDashboardWindows({
+      range: "custom",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      now,
+      timeZone: "America/Chicago",
+    });
+    expect(monthRange.bucketGranularity).toBe("day");
+    expect(monthRange.daySpan).toBe(30);
+    expect(monthRange.comparisonLabel).toBe("vs. Oct 2–31");
+    expect(monthRange.chartSubtitle).toBe("Nov 1–30 · Daily totals");
+    const monthMetrics = aggregateDashboardMetrics({
+      windows: monthRange,
+      currentOrders: [
+        {
+          id: "m1",
+          marketplace: "etsy",
+          order_date: "2026-11-10T18:00:00.000Z",
+          status: "shipped",
+          subtotal_cents: 4200,
+          shipping_cents: 0,
+          discount_cents: 0,
+          tax_cents: 0,
+          grand_total_cents: 4200,
+          refunded_cents: 0,
+          item_count: 1,
+          unit_count: 2,
+        },
+      ],
+      previousOrders: [],
+      currentItems: [],
+      openQueue: { openOrders: 0, openUnits: 0, acrylicOrders: 0, printedOrders: 0, needsTagOrders: 0, shipBy: { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0 } },
+    });
+    expect(monthMetrics.series).toHaveLength(30);
+    expect(monthMetrics.series.find((b) => b.key === "2026-11-10")?.etsy.revenueCents).toBe(4200);
+    expect(monthMetrics.period.startDate).toBe("2026-11-01");
+    expect(monthMetrics.period.endDate).toBe("2026-11-30");
+
+    // 91-day custom range uses weekly buckets.
+    const quarterRange = computeDashboardWindows({
+      range: "custom",
+      startDate: "2026-09-01",
+      endDate: "2026-11-30",
+      now,
+      timeZone: "America/Chicago",
+    });
+    expect(quarterRange.bucketGranularity).toBe("week");
+    const quarterMetrics = aggregateDashboardMetrics({
+      windows: quarterRange,
+      currentOrders: [
+        {
+          id: "q1",
+          marketplace: "amazon",
+          order_date: "2026-09-09T18:00:00.000Z",
+          status: "shipped",
+          subtotal_cents: 1900,
+          shipping_cents: 0,
+          discount_cents: 0,
+          tax_cents: 0,
+          grand_total_cents: 1900,
+          refunded_cents: 0,
+          item_count: 1,
+          unit_count: 1,
+        },
+      ],
+      previousOrders: [],
+      currentItems: [],
+      openQueue: { openOrders: 0, openUnits: 0, acrylicOrders: 0, printedOrders: 0, needsTagOrders: 0, shipBy: { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0 } },
+    });
+    expect(quarterMetrics.series).toHaveLength(13);
+    expect(quarterMetrics.series[1].amazon.revenueCents).toBe(1900);
+
+    // >180-day custom range uses monthly buckets.
+    const longRange = computeDashboardWindows({
+      range: "custom",
+      startDate: "2026-01-01",
+      endDate: "2026-11-30",
+      now,
+      timeZone: "America/Chicago",
+    });
+    expect(longRange.bucketGranularity).toBe("month");
+
+    // Validation errors.
+    expect(() => computeDashboardWindows({ range: "custom", startDate: "", endDate: "2026-11-30", now })).toThrow(/valid startDate and endDate/i);
+    expect(() => computeDashboardWindows({ range: "custom", startDate: "2026-02-30", endDate: "2026-03-01", now })).toThrow(/valid startDate and endDate/i);
+    expect(() => computeDashboardWindows({ range: "custom", startDate: "2026-11-20", endDate: "2026-11-10", now })).toThrow(/on or before/i);
+    expect(() => computeDashboardWindows({ range: "custom", startDate: "2024-01-01", endDate: "2026-12-01", now })).toThrow(/cannot exceed/i);
   });
 });

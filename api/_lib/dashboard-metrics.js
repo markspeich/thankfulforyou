@@ -3,9 +3,10 @@ import { resolveProductionMethod } from "../../src/production-method.js";
 import { SCHEDULED_ORDER_IMPORT_JOB_NAME } from "./marketplace-import-runner.js";
 import { SCHEDULED_SALES_SYNC_JOB_NAME } from "./sales-sync-service.js";
 
-export const VALID_DASHBOARD_RANGES = new Set(["today", "7d", "30d", "mtd", "ytd"]);
+export const VALID_DASHBOARD_RANGES = new Set(["today", "7d", "30d", "mtd", "ytd", "custom"]);
 export const VALID_DASHBOARD_CHANNELS = new Set(["all", "etsy", "amazon"]);
 export const DEFAULT_DASHBOARD_TIMEZONE = "America/Chicago";
+export const MAX_CUSTOM_RANGE_DAYS = 731;
 
 const PAGE_SIZE = 1000;
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -77,14 +78,72 @@ function formatShortDay(month, day) {
   return `${MONTH_LABELS[month - 1]} ${day}`;
 }
 
+export function parseCalendarDateKey(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year
+    || probe.getUTCMonth() + 1 !== month
+    || probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return {
+    year,
+    month,
+    day,
+    dateKey: formatDateKey(year, month, day),
+    utcDayIndex: Math.floor(Date.UTC(year, month - 1, day) / 86400000),
+  };
+}
+
+function calendarFromParts(year, month, day) {
+  return {
+    year,
+    month,
+    day,
+    dateKey: formatDateKey(year, month, day),
+    utcDayIndex: Math.floor(Date.UTC(year, month - 1, day) / 86400000),
+  };
+}
+
+function formatCalendarRangeLabel(startCal, endCal, referenceYear) {
+  const showYear = startCal.year !== endCal.year || startCal.year !== referenceYear;
+  if (startCal.dateKey === endCal.dateKey) {
+    return showYear
+      ? `${formatShortDay(startCal.month, startCal.day)}, ${startCal.year}`
+      : formatShortDay(startCal.month, startCal.day);
+  }
+  if (startCal.year === endCal.year && startCal.month === endCal.month) {
+    return showYear
+      ? `${MONTH_LABELS[startCal.month - 1]} ${startCal.day}–${endCal.day}, ${startCal.year}`
+      : `${MONTH_LABELS[startCal.month - 1]} ${startCal.day}–${endCal.day}`;
+  }
+  if (startCal.year === endCal.year) {
+    return showYear
+      ? `${formatShortDay(startCal.month, startCal.day)} – ${formatShortDay(endCal.month, endCal.day)}, ${startCal.year}`
+      : `${formatShortDay(startCal.month, startCal.day)} – ${formatShortDay(endCal.month, endCal.day)}`;
+  }
+  return `${formatShortDay(startCal.month, startCal.day)}, ${startCal.year} – ${formatShortDay(endCal.month, endCal.day)}, ${endCal.year}`;
+}
+
 export function computeDashboardWindows({
   range = "30d",
+  startDate = null,
+  endDate = null,
   now = new Date(),
   timeZone = DEFAULT_DASHBOARD_TIMEZONE,
 } = {}) {
   const normalizedRange = VALID_DASHBOARD_RANGES.has(range) ? range : "30d";
   const current = now instanceof Date ? now : new Date(now);
   const local = getLocalDateParts(current, timeZone);
+  const localCal = calendarFromParts(local.year, local.month, local.day);
 
   let start;
   let end = current;
@@ -92,23 +151,87 @@ export function computeDashboardWindows({
   let prevEnd;
   let comparisonLabel;
   let chartSubtitle;
+  let startCal;
+  let endCal = localCal;
+  let bucketGranularity;
 
-  if (normalizedRange === "today") {
+  if (normalizedRange === "custom") {
+    const parsedStart = parseCalendarDateKey(startDate);
+    const parsedEnd = parseCalendarDateKey(endDate);
+    if (!parsedStart || !parsedEnd) {
+      throw Object.assign(
+        new Error("Custom date range requires valid startDate and endDate in YYYY-MM-DD format."),
+        { statusCode: 400, expose: true },
+      );
+    }
+    if (parsedStart.utcDayIndex > parsedEnd.utcDayIndex) {
+      throw Object.assign(
+        new Error("Start date must be on or before end date."),
+        { statusCode: 400, expose: true },
+      );
+    }
+    const daySpan = parsedEnd.utcDayIndex - parsedStart.utcDayIndex + 1;
+    if (daySpan > MAX_CUSTOM_RANGE_DAYS) {
+      throw Object.assign(
+        new Error(`Custom date range cannot exceed ${MAX_CUSTOM_RANGE_DAYS} days.`),
+        { statusCode: 400, expose: true },
+      );
+    }
+
+    startCal = parsedStart;
+    endCal = parsedEnd;
+    start = zonedMidnightUtc(startCal.year, startCal.month, startCal.day, timeZone);
+    const dayAfterEnd = shiftCalendarDate(endCal.year, endCal.month, endCal.day, 1);
+    const endOfSelectedDay = new Date(
+      zonedMidnightUtc(dayAfterEnd.year, dayAfterEnd.month, dayAfterEnd.day, timeZone).getTime() - 1,
+    );
+    end = endCal.dateKey === local.dateKey ? current : endOfSelectedDay;
+
+    const prevStartRaw = shiftCalendarDate(startCal.year, startCal.month, startCal.day, -daySpan);
+    const prevEndRaw = shiftCalendarDate(startCal.year, startCal.month, startCal.day, -1);
+    const prevStartCal = calendarFromParts(prevStartRaw.year, prevStartRaw.month, prevStartRaw.day);
+    const prevEndCal = calendarFromParts(prevEndRaw.year, prevEndRaw.month, prevEndRaw.day);
+    prevStart = zonedMidnightUtc(prevStartCal.year, prevStartCal.month, prevStartCal.day, timeZone);
+    prevEnd = new Date(start.getTime() - 1);
+
+    let granularityLabel;
+    if (daySpan === 1) {
+      bucketGranularity = "2hour";
+      granularityLabel = "2-hour buckets";
+    } else if (daySpan <= 62) {
+      bucketGranularity = "day";
+      granularityLabel = "Daily totals";
+    } else if (daySpan <= 180) {
+      bucketGranularity = "week";
+      granularityLabel = "Weekly totals";
+    } else {
+      bucketGranularity = "month";
+      granularityLabel = "Monthly totals";
+    }
+
+    comparisonLabel = `vs. ${formatCalendarRangeLabel(prevStartCal, prevEndCal, local.year)}`;
+    chartSubtitle = `${formatCalendarRangeLabel(startCal, endCal, local.year)} · ${granularityLabel}`;
+  } else if (normalizedRange === "today") {
+    startCal = localCal;
     start = zonedMidnightUtc(local.year, local.month, local.day, timeZone);
     const prev = shiftCalendarDate(local.year, local.month, local.day, -1);
     prevStart = zonedMidnightUtc(prev.year, prev.month, prev.day, timeZone);
     prevEnd = new Date(prevStart.getTime() + (end.getTime() - start.getTime()));
     comparisonLabel = "vs. yesterday";
     chartSubtitle = `${formatShortDay(local.month, local.day)} · 2-hour buckets`;
+    bucketGranularity = "2hour";
   } else if (normalizedRange === "7d") {
-    const startCal = shiftCalendarDate(local.year, local.month, local.day, -6);
+    const startRaw = shiftCalendarDate(local.year, local.month, local.day, -6);
+    startCal = calendarFromParts(startRaw.year, startRaw.month, startRaw.day);
     start = zonedMidnightUtc(startCal.year, startCal.month, startCal.day, timeZone);
     const prevCal = shiftCalendarDate(local.year, local.month, local.day, -13);
     prevStart = zonedMidnightUtc(prevCal.year, prevCal.month, prevCal.day, timeZone);
     prevEnd = new Date(start.getTime() - 1);
     comparisonLabel = "vs. prior 7 days";
     chartSubtitle = "Last 7 days · Daily totals";
+    bucketGranularity = "day";
   } else if (normalizedRange === "mtd") {
+    startCal = calendarFromParts(local.year, local.month, 1);
     start = zonedMidnightUtc(local.year, local.month, 1, timeZone);
     const prevYear = local.month === 1 ? local.year - 1 : local.year;
     const prevMonth = local.month === 1 ? 12 : local.month - 1;
@@ -121,33 +244,43 @@ export function computeDashboardWindows({
     ));
     comparisonLabel = `vs. ${MONTH_LABELS[prevMonth - 1]} 1–${local.day}`;
     chartSubtitle = `${MONTH_LABELS[local.month - 1]} 1 – ${local.day} · Daily totals`;
+    bucketGranularity = "day";
   } else if (normalizedRange === "ytd") {
+    startCal = calendarFromParts(local.year, 1, 1);
     start = zonedMidnightUtc(local.year, 1, 1, timeZone);
     prevStart = zonedMidnightUtc(local.year - 1, 1, 1, timeZone);
     prevEnd = new Date(zonedMidnightUtc(local.year - 1, local.month, local.day, timeZone).getTime()
       + (end.getTime() - zonedMidnightUtc(local.year, local.month, local.day, timeZone).getTime()));
     comparisonLabel = `vs. ${local.year - 1} YTD`;
     chartSubtitle = `${local.year} Year to Date · Monthly totals`;
+    bucketGranularity = "month";
   } else {
-    const startCal = shiftCalendarDate(local.year, local.month, local.day, -29);
+    const startRaw = shiftCalendarDate(local.year, local.month, local.day, -29);
+    startCal = calendarFromParts(startRaw.year, startRaw.month, startRaw.day);
     start = zonedMidnightUtc(startCal.year, startCal.month, startCal.day, timeZone);
     const prevCal = shiftCalendarDate(local.year, local.month, local.day, -59);
     prevStart = zonedMidnightUtc(prevCal.year, prevCal.month, prevCal.day, timeZone);
     prevEnd = new Date(start.getTime() - 1);
     comparisonLabel = "vs. prior 30 days";
     chartSubtitle = "Last 30 days · Daily totals";
+    bucketGranularity = "day";
   }
+
+  const daySpan = endCal.utcDayIndex - startCal.utcDayIndex + 1;
+  const tomorrowCal = shiftCalendarDate(local.year, local.month, local.day, 1);
 
   return {
     range: normalizedRange,
     timeZone,
     localTodayKey: local.dateKey,
-    localTomorrowKey: formatDateKey(
-      shiftCalendarDate(local.year, local.month, local.day, 1).year,
-      shiftCalendarDate(local.year, local.month, local.day, 1).month,
-      shiftCalendarDate(local.year, local.month, local.day, 1).day,
-    ),
+    localTomorrowKey: formatDateKey(tomorrowCal.year, tomorrowCal.month, tomorrowCal.day),
     localParts: local,
+    startCal,
+    endCal,
+    startDate: startCal.dateKey,
+    endDate: endCal.dateKey,
+    daySpan,
+    bucketGranularity,
     start,
     end,
     prevStart,
@@ -158,7 +291,7 @@ export function computeDashboardWindows({
 }
 
 function buildEmptyBuckets(windows) {
-  const { range, localParts } = windows;
+  const { bucketGranularity, startCal, endCal, daySpan } = windows;
   const buckets = [];
   const indexByKey = new Map();
 
@@ -172,21 +305,34 @@ function buildEmptyBuckets(windows) {
     });
   };
 
-  if (range === "today") {
+  if (bucketGranularity === "2hour") {
     for (let h = 0; h < 24; h += 2) {
       const hour12 = h % 12 === 0 ? 12 : h % 12;
       const suffix = h < 12 ? "a" : "p";
       pushBucket(String(h), `${hour12}${suffix}`);
     }
-  } else if (range === "ytd") {
-    for (let m = 1; m <= localParts.month; m += 1) {
-      pushBucket(String(m).padStart(2, "0"), MONTH_LABELS[m - 1]);
+  } else if (bucketGranularity === "month") {
+    const multiYear = startCal.year !== endCal.year;
+    let y = startCal.year;
+    let m = startCal.month;
+    while (y < endCal.year || (y === endCal.year && m <= endCal.month)) {
+      const key = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+      const label = multiYear ? `${MONTH_LABELS[m - 1]} '${String(y).slice(-2)}` : MONTH_LABELS[m - 1];
+      pushBucket(key, label);
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+    }
+  } else if (bucketGranularity === "week") {
+    for (let offset = 0; offset < daySpan; offset += 7) {
+      const cal = shiftCalendarDate(startCal.year, startCal.month, startCal.day, offset);
+      pushBucket(`week:${Math.floor(offset / 7)}`, formatShortDay(cal.month, cal.day));
     }
   } else {
-    const dayCount = range === "7d" ? 7 : range === "mtd" ? localParts.day : 30;
-    const startOffset = range === "mtd" ? -(localParts.day - 1) : -(dayCount - 1);
-    for (let offset = startOffset; offset <= 0; offset += 1) {
-      const cal = shiftCalendarDate(localParts.year, localParts.month, localParts.day, offset);
+    for (let offset = 0; offset < daySpan; offset += 1) {
+      const cal = shiftCalendarDate(startCal.year, startCal.month, startCal.day, offset);
       pushBucket(formatDateKey(cal.year, cal.month, cal.day), formatShortDay(cal.month, cal.day));
     }
   }
@@ -196,11 +342,17 @@ function buildEmptyBuckets(windows) {
 
 function bucketKeyForOrder(orderDateIso, windows) {
   const parts = getLocalDateParts(new Date(orderDateIso), windows.timeZone);
-  if (windows.range === "today") {
+  if (windows.bucketGranularity === "2hour") {
     return String(Math.floor(parts.hour / 2) * 2);
   }
-  if (windows.range === "ytd") {
-    return String(parts.month).padStart(2, "0");
+  if (windows.bucketGranularity === "month") {
+    return `${String(parts.year).padStart(4, "0")}-${String(parts.month).padStart(2, "0")}`;
+  }
+  if (windows.bucketGranularity === "week") {
+    const orderDayIdx = Math.floor(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000);
+    const diff = orderDayIdx - windows.startCal.utcDayIndex;
+    if (diff < 0) return "";
+    return `week:${Math.floor(diff / 7)}`;
   }
   return parts.dateKey;
 }
@@ -449,6 +601,8 @@ export function aggregateDashboardMetrics({
     period: {
       start: windows.start.toISOString(),
       end: windows.end.toISOString(),
+      startDate: windows.startDate,
+      endDate: windows.endDate,
       comparisonLabel: windows.comparisonLabel,
       chartSubtitle: windows.chartSubtitle,
     },
@@ -495,13 +649,15 @@ async function fetchAllRows(buildQuery) {
 export async function loadDashboardMetrics({
   workspaceId,
   range = "30d",
+  startDate = null,
+  endDate = null,
   channel = "all",
   timeZone = DEFAULT_DASHBOARD_TIMEZONE,
   now = new Date(),
   supabase,
 } = {}) {
   const client = supabase ?? createSupabaseAdminClient();
-  const windows = computeDashboardWindows({ range, now, timeZone });
+  const windows = computeDashboardWindows({ range, startDate, endDate, now, timeZone });
   const earliestStartIso = windows.prevStart.toISOString();
   const endIso = windows.end.toISOString();
 
