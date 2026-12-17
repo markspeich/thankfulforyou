@@ -23,6 +23,7 @@ import { loadPresetSnapshot } from "./preset-store.js";
 import { listWorkspaceFonts } from "./font-store.js";
 import { listWorkspaceFontAliases } from "./font-alias-store.js";
 import { refreshOrderProductionTags } from "./production-tags.js";
+import { applyGlueNeededShipStationTags } from "./glue-needed-tags.js";
 import { recordBackgroundJobRun } from "./background-job-run-store.js";
 import { databaseErrorLogFields } from "./database-error-log.js";
 
@@ -84,6 +85,13 @@ function safeTagErrorCode(error) {
   if (error?.statusCode === 503) return "shipstation_not_configured";
   if (error?.statusCode === 502) return "shipstation_unavailable";
   return "production_tags_failed";
+}
+
+function safeGlueTagErrorCode(error) {
+  if (error?.statusCode === 503) return "shipstation_not_configured";
+  if (error?.statusCode === 502) return "shipstation_unavailable";
+  if (error?.code === "aborted") return "aborted";
+  return "glue_needed_tags_failed";
 }
 
 const SAFE_SHIPSTATION_V1_ERROR_CODES = new Set([
@@ -358,8 +366,41 @@ async function runProductionTagsStep({
   }
 }
 
-export function deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags }) {
-  const coreSteps = [etsy, amazon, productionTags];
+async function runGlueNeededTagsStep({
+  workspaceId,
+  signal,
+  env = process.env,
+  dependencies = {},
+  logError = console.error,
+}) {
+  try {
+    const applyTags = dependencies.applyGlueNeededShipStationTags || applyGlueNeededShipStationTags;
+    const result = await applyTags({ workspaceId, signal, env, logError });
+    const failedShipments = normalizeCount(result?.failedShipments);
+    return {
+      status: failedShipments > 0 ? "completed_with_issues" : "completed",
+      checkedShipments: normalizeCount(result?.checkedShipments),
+      alreadyTaggedShipments: normalizeCount(result?.alreadyTaggedShipments),
+      taggedShipments: normalizeCount(result?.taggedShipments),
+      failedShipments,
+    };
+  } catch (error) {
+    const code = safeGlueTagErrorCode(error);
+    if (code === "shipstation_not_configured") {
+      return { status: "skipped", reason: "shipstation_not_configured" };
+    }
+    logError("Scheduled ShipStation Glue Needed tagging failed", {
+      workspaceId,
+      code,
+      statusCode: Number.isInteger(error?.statusCode) ? error.statusCode : null,
+      ...databaseErrorLogFields(error),
+    });
+    return { status: "failed", code };
+  }
+}
+
+export function deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags, glueNeededTags }) {
+  const coreSteps = [etsy, amazon, productionTags, ...(glueNeededTags ? [glueNeededTags] : [])];
   const allSteps = shipStationRefresh ? [shipStationRefresh, ...coreSteps] : coreSteps;
   const failedCoreCount = coreSteps.filter((step) => step?.status === "failed").length;
   if (failedCoreCount === coreSteps.length) {
@@ -513,10 +554,18 @@ export async function runScheduledMarketplaceImportForWorkspace({
     logError,
   });
 
+  const glueNeededTags = await runGlueNeededTagsStep({
+    workspaceId,
+    signal,
+    env,
+    dependencies,
+    logError,
+  });
+
   const finishedAt = clock();
   const durationMs = Math.max(0, finishedAt.getTime() - startedAt.getTime());
-  const status = deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags });
-  const summary = { shipStationRefresh, etsy, amazon, productionTags };
+  const status = deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags, glueNeededTags });
+  const summary = { shipStationRefresh, etsy, amazon, productionTags, glueNeededTags };
 
   const recordRun = dependencies.recordBackgroundJobRun || recordBackgroundJobRun;
   let jobRunId = null;

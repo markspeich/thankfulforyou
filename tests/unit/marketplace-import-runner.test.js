@@ -47,6 +47,13 @@ function baseDependencies(overrides = {}) {
       taggedOrders: 1,
       untaggedOrders: 1,
     }),
+    applyGlueNeededShipStationTags: vi.fn().mockResolvedValue({
+      tagName: "Glue Needed",
+      checkedShipments: 2,
+      alreadyTaggedShipments: 1,
+      taggedShipments: 1,
+      failedShipments: 0,
+    }),
     recordBackgroundJobRun: vi.fn().mockResolvedValue({ id: "run-1" }),
     ...overrides,
   };
@@ -127,6 +134,17 @@ describe("Scheduled marketplace import runner", () => {
         order.push("tags:refresh");
         return { checkedOrders: 4, taggedOrders: 3, untaggedOrders: 1 };
       }),
+      applyGlueNeededShipStationTags: vi.fn(async ({ workspaceId }) => {
+        expect(workspaceId).toBe("ws-1");
+        order.push("tags:glue-needed");
+        return {
+          tagName: "Glue Needed",
+          checkedShipments: 5,
+          alreadyTaggedShipments: 2,
+          taggedShipments: 2,
+          failedShipments: 0,
+        };
+      }),
     });
 
     const timestamps = [
@@ -154,6 +172,7 @@ describe("Scheduled marketplace import runner", () => {
       "amazon:run",
       "amazon:release",
       "tags:refresh",
+      "tags:glue-needed",
     ]);
     expect(capturedLookup("12345")).toBe("preset-listing");
     expect(capturedLookup("99999")).toBe("preset-default");
@@ -186,6 +205,13 @@ describe("Scheduled marketplace import runner", () => {
         failed: 0,
       },
       productionTags: { status: "completed", checkedOrders: 4, taggedOrders: 3, untaggedOrders: 1 },
+      glueNeededTags: {
+        status: "completed",
+        checkedShipments: 5,
+        alreadyTaggedShipments: 2,
+        taggedShipments: 2,
+        failedShipments: 0,
+      },
     });
 
     expect(dependencies.recordBackgroundJobRun).toHaveBeenCalledWith(expect.objectContaining({
@@ -224,6 +250,7 @@ describe("Scheduled marketplace import runner", () => {
     expect(result.etsy).toEqual({ status: "skipped", reason: "reconnect_required" });
     expect(result.amazon.status).toBe("completed");
     expect(result.productionTags.status).toBe("completed");
+    expect(result.glueNeededTags.status).toBe("completed");
   });
 
   it("treats concurrent import locks as clean skips and releases locks on errors", async () => {
@@ -253,6 +280,7 @@ describe("Scheduled marketplace import runner", () => {
     expect(skipped.etsy).toEqual({ status: "skipped", reason: "import_in_progress" });
     expect(skipped.amazon).toEqual({ status: "skipped", reason: "import_in_progress" });
     expect(skipped.productionTags.status).toBe("completed");
+    expect(skipped.glueNeededTags.status).toBe("completed");
 
     const logError = vi.fn();
     const failing = await runScheduledMarketplaceImportForWorkspace({
@@ -272,6 +300,7 @@ describe("Scheduled marketplace import runner", () => {
       itemEnricherFactory: vi.fn(() => (item) => item),
       dependencies: baseDependencies({
         refreshOrderProductionTags: vi.fn().mockRejectedValue(Object.assign(new Error("shipstation-502"), { statusCode: 502 })),
+        applyGlueNeededShipStationTags: vi.fn().mockRejectedValue(Object.assign(new Error("raw-secret-glue"), { statusCode: 502 })),
         recordBackgroundJobRun: vi.fn().mockRejectedValue(new Error("db-log-down")),
       }),
       waitUntil: vi.fn(),
@@ -284,8 +313,66 @@ describe("Scheduled marketplace import runner", () => {
     expect(failing.etsy).toEqual({ status: "failed", code: "temporary" });
     expect(failing.amazon).toEqual({ status: "failed", code: "rate_limited" });
     expect(failing.productionTags).toEqual({ status: "failed", code: "shipstation_unavailable" });
+    expect(failing.glueNeededTags).toEqual({ status: "failed", code: "shipstation_unavailable" });
     expect(failing.jobRunId).toBeNull();
     expect(JSON.stringify(failing)).not.toContain("raw-secret-etsy");
+    expect(JSON.stringify(failing)).not.toContain("raw-secret-glue");
+  });
+
+  it("handles skipped and partial glueNeededTags outcomes cleanly", async () => {
+    const etsyServiceFactory = vi.fn(() => ({
+      prepare: async () => ({
+        run: async () => ({ imported: 0, existing: 0, customizationNeeded: 0, failed: 0 }),
+        release: vi.fn(),
+      }),
+    }));
+    const amazonServiceFactory = vi.fn(() => ({
+      prepare: async () => ({
+        run: async () => ({ processedShipments: 0, importedItems: 0, existingItems: 0, alreadyProcessedShipments: 0, customizationNeeded: 0, warnings: 0, failed: 0 }),
+        release: vi.fn(),
+      }),
+    }));
+
+    const unconfigured = await runScheduledMarketplaceImportForWorkspace({
+      workspaceId: "ws-1",
+      etsyServiceFactory,
+      amazonServiceFactory,
+      itemEnricherFactory: vi.fn(() => (item) => item),
+      dependencies: baseDependencies({
+        applyGlueNeededShipStationTags: vi.fn().mockRejectedValue(Object.assign(new Error("missing key"), { statusCode: 503 })),
+      }),
+      waitUntil: vi.fn(),
+    });
+    expect(unconfigured.status).toBe("completed");
+    expect(unconfigured.glueNeededTags).toEqual({
+      status: "skipped",
+      reason: "shipstation_not_configured",
+    });
+
+    const partial = await runScheduledMarketplaceImportForWorkspace({
+      workspaceId: "ws-1",
+      etsyServiceFactory,
+      amazonServiceFactory,
+      itemEnricherFactory: vi.fn(() => (item) => item),
+      dependencies: baseDependencies({
+        applyGlueNeededShipStationTags: vi.fn().mockResolvedValue({
+          tagName: "Glue Needed",
+          checkedShipments: 3,
+          alreadyTaggedShipments: 1,
+          taggedShipments: 1,
+          failedShipments: 1,
+        }),
+      }),
+      waitUntil: vi.fn(),
+    });
+    expect(partial.status).toBe("completed_with_issues");
+    expect(partial.glueNeededTags).toEqual({
+      status: "completed_with_issues",
+      checkedShipments: 3,
+      alreadyTaggedShipments: 1,
+      taggedShipments: 1,
+      failedShipments: 1,
+    });
   });
 
   it("skips ShipStation v1 refresh cleanly when unconfigured and isolates refresh errors without blocking imports", async () => {
@@ -344,18 +431,34 @@ describe("Scheduled marketplace import runner", () => {
       etsy: { status: "skipped", reason: "etsy_not_connected" },
       amazon: { status: "skipped", reason: "shipstation_not_configured" },
       productionTags: { status: "skipped", reason: "shipstation_not_configured" },
+      glueNeededTags: { status: "skipped", reason: "shipstation_not_configured" },
     })).toBe("completed");
 
     expect(deriveScheduledImportStatus({
       etsy: { status: "failed", code: "temporary" },
       amazon: { status: "completed" },
       productionTags: { status: "completed" },
+      glueNeededTags: { status: "completed" },
+    })).toBe("completed_with_issues");
+
+    expect(deriveScheduledImportStatus({
+      etsy: { status: "completed" },
+      amazon: { status: "completed" },
+      productionTags: { status: "completed" },
+      glueNeededTags: { status: "completed_with_issues" },
     })).toBe("completed_with_issues");
 
     expect(deriveScheduledImportStatus({
       etsy: { status: "failed", code: "temporary" },
       amazon: { status: "failed", code: "temporary" },
       productionTags: { status: "failed", code: "production_tags_failed" },
+    })).toBe("failed");
+
+    expect(deriveScheduledImportStatus({
+      etsy: { status: "failed", code: "temporary" },
+      amazon: { status: "failed", code: "temporary" },
+      productionTags: { status: "failed", code: "production_tags_failed" },
+      glueNeededTags: { status: "failed", code: "glue_needed_tags_failed" },
     })).toBe("failed");
   });
 });
