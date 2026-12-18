@@ -299,3 +299,20 @@ describe("Dashboard metrics aggregation & API", () => {
     expect(() => computeDashboardWindows({ range: "custom", startDate: "2024-01-01", endDate: "2026-12-01", now })).toThrow(/cannot exceed/i);
   });
 });
+
+describe("Dashboard yesterday range", () => {
+  it("covers the full prior local day and compares against the day before", () => {
+    const now = new Date("2026-12-16T18:00:00.000Z");
+    const w = computeDashboardWindows({ range: "yesterday", now, timeZone: "America/Chicago" });
+    expect(w.range).toBe("yesterday");
+    expect(w.startDate).toBe("2026-12-15");
+    expect(w.endDate).toBe("2026-12-15");
+    expect(w.daySpan).toBe(1);
+    expect(w.bucketGranularity).toBe("2hour");
+    expect(w.start.toISOString()).toBe("2026-12-15T06:00:00.000Z");
+    expect(w.end.toISOString()).toBe("2026-12-16T05:59:59.999Z");
+    expect(w.prevStart.toISOString()).toBe("2026-12-14T06:00:00.000Z");
+    expect(w.prevEnd.toISOString()).toBe("2026-12-15T05:59:59.999Z");
+    expect(w.comparisonLabel).toBe("vs. Dec 14");
+  });
+});

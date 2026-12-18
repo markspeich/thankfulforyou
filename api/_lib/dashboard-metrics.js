@@ -3,7 +3,7 @@ import { resolveProductionMethod } from "../../src/production-method.js";
 import { SCHEDULED_ORDER_IMPORT_JOB_NAME } from "./marketplace-import-runner.js";
 import { SCHEDULED_SALES_SYNC_JOB_NAME } from "./sales-sync-service.js";
 
-export const VALID_DASHBOARD_RANGES = new Set(["today", "7d", "30d", "mtd", "ytd", "custom"]);
+export const VALID_DASHBOARD_RANGES = new Set(["today", "yesterday", "7d", "30d", "mtd", "ytd", "custom"]);
 export const VALID_DASHBOARD_CHANNELS = new Set(["all", "etsy", "amazon"]);
 export const DEFAULT_DASHBOARD_TIMEZONE = "America/Chicago";
 export const MAX_CUSTOM_RANGE_DAYS = 731;
@@ -219,6 +219,18 @@ export function computeDashboardWindows({
     prevEnd = new Date(prevStart.getTime() + (end.getTime() - start.getTime()));
     comparisonLabel = "vs. yesterday";
     chartSubtitle = `${formatShortDay(local.month, local.day)} · 2-hour buckets`;
+    bucketGranularity = "2hour";
+  } else if (normalizedRange === "yesterday") {
+    const y = shiftCalendarDate(local.year, local.month, local.day, -1);
+    startCal = calendarFromParts(y.year, y.month, y.day);
+    endCal = startCal;
+    start = zonedMidnightUtc(y.year, y.month, y.day, timeZone);
+    end = new Date(zonedMidnightUtc(local.year, local.month, local.day, timeZone).getTime() - 1);
+    const prev = shiftCalendarDate(local.year, local.month, local.day, -2);
+    prevStart = zonedMidnightUtc(prev.year, prev.month, prev.day, timeZone);
+    prevEnd = new Date(start.getTime() - 1);
+    comparisonLabel = `vs. ${formatShortDay(prev.month, prev.day)}`;
+    chartSubtitle = `${formatShortDay(y.month, y.day)} · 2-hour buckets`;
     bucketGranularity = "2hour";
   } else if (normalizedRange === "7d") {
     const startRaw = shiftCalendarDate(local.year, local.month, local.day, -6);

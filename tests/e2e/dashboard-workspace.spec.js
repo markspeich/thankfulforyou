@@ -155,6 +155,9 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   expect(dashboardRefreshPaths).toEqual(ordersRefreshPaths);
 
   // Switch date range and channel.
+  await expect(dashboard.locator('[data-dashboard-range="yesterday"]')).toHaveText("Yesterday");
+  await dashboard.locator('[data-dashboard-range="yesterday"]').click();
+  await expect.poll(() => requests.some((r) => r.range === "yesterday")).toBe(true);
   await dashboard.locator('[data-dashboard-range="7d"]').click();
   await expect.poll(() => requests.some((r) => r.range === "7d")).toBe(true);
   await dashboard.locator('[data-dashboard-channel="etsy"]').click();

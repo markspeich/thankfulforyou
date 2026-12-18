@@ -3,6 +3,7 @@ import { fetchDashboardMetrics } from "./dashboard-api.js";
 
 const RANGE_OPTIONS = [
   { id: "today", label: "Today" },
+  { id: "yesterday", label: "Yesterday" },
   { id: "7d", label: "7D" },
   { id: "30d", label: "30D" },
   { id: "mtd", label: "This Month" },

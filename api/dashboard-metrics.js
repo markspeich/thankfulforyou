@@ -29,7 +29,7 @@ export function createDashboardMetricsHandler({
       const rawRange = normalizeQueryString(req.query?.range);
       const range = rawRange || "30d";
       if (!VALID_DASHBOARD_RANGES.has(range)) {
-        res.status(400).json({ error: "range must be today, 7d, 30d, mtd, ytd, or custom." });
+        res.status(400).json({ error: "range must be today, yesterday, 7d, 30d, mtd, ytd, or custom." });
         return;
       }
 
