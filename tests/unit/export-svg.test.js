@@ -221,6 +221,16 @@ describe("export_svg face tracing", () => {
     expect(savedAgain).not.toContain('backing-border');
   });
 
+  test("batch export keeps a fixed design with an opening grouped for LightBurn", () => {
+    const layout = { text: "", letters: [], widthMm: 30, heightMm: 30, backingMm: 3,
+      fixedSvgs: [{ id: "frame", name: "Frame", xMm: 5, yMm: 5, widthMm: 20, heightMm: 20, backingBorder: true, backingMm: 3,
+        svgText: '<svg viewBox="0 0 20 20"><path d="M0 0 H20 V20 H0 Z"/><path d="M5 5 H15 V15 H5 Z"/></svg>' }] };
+    const svg = exportSvg({ ...layout, analysis: analyzeLayout(layout) });
+    // Each column is one group, so both outlines move together after paste.
+    expect(svg).toMatch(/<g id="order-1-copy-1-name-group"[^>]*>\s*<path d=""\/>\s*<g id="order-1-copy-1-fixed-svg-frame"[^>]*>\s*<path d="M0 0 H20 V20 H0 Z" \/>\s*<path d="M5 5 H15 V15 H5 Z" \/>\s*<\/g>\s*<\/g>/);
+    expect(svg).toMatch(/<g id="order-1-copy-1-mirror-backing-group"[^>]*>\s*<path id="order-1-copy-1-mirror-fixed-svg-frame-backing-border"[^>]*\/>\s*<path id="order-1-copy-1-mirror-backing-border"[^>]*\/>\s*<\/g>/);
+  });
+
   test("fixed-design bounds follow curved outlines rather than their control points", () => {
     const svg = exportSvg({
       outputMode: "fixed-design", text: "Curve", widthMm: 40, heightMm: 40,
@@ -1033,15 +1043,15 @@ print(unary_union([Polygon(ring) for ring in rings]).area, worst)
     expect(svg).toContain('height="103.124mm"');
     expect(svg).toContain('id="order-1-copy-1-mirror-name-group" transform="translate(97.343 15.781) scale(-1 1)"');
     expect(svg).toContain('id="order-1-copy-1-name-group" transform="translate(108.905 15.781)"');
-    expect(svg).toContain('id="order-1-copy-1-fixed-svg-nurse-cross"');
-    expect(svg).toContain('transform="translate(125.905 19.781) scale(0.800000 0.800000)"');
+    // Fixed artwork sits inside the face group so LightBurn pastes it as one group.
+    expect(svg).toMatch(/id="order-1-copy-1-name-group" transform="translate\(108\.905 15\.781\)"[^>]*>\s*<path [^>]*\/>\s*<g id="order-1-copy-1-fixed-svg-nurse-cross"[^>]*transform="translate\(17\.000 4\.000\) scale\(0\.800000 0\.800000\)"/);
     expect(svg).toContain('id="cross-mark"');
     expect(svg).toContain('id="order-1-copy-1-mirror-backing-border" d="M20 0 L30 0 L30 10 Z" transform="translate(200.467 15.781) scale(-1 1)"');
     expect(svg).not.toContain('id="order-1-copy-1-backing-border"');
     expect(svg).toContain('id="order-1-copy-2-mirror-name-group" transform="translate(97.343 67.343) scale(-1 1)"');
     expect(svg).toContain('id="order-1-copy-2-name-group" transform="translate(108.905 67.343)"');
-    expect(svg).toContain('id="order-1-copy-2-fixed-svg-nurse-cross"');
-    expect(svg).toContain('transform="translate(125.905 71.343) scale(0.800000 0.800000)"');
+    expect(svg).toMatch(/id="order-1-copy-2-name-group" transform="translate\(108\.905 67\.343\)"[^>]*>\s*<path [^>]*\/>\s*<g id="order-1-copy-2-fixed-svg-nurse-cross"/);
+    expect(svg).toMatch(/<g id="order-1-copy-1-mirror-backing-group"[^>]*>\s*<path id="order-1-copy-1-mirror-backing-border"/);
     expect(svg).toContain('id="order-1-copy-2-mirror-backing-border" d="M20 0 L30 0 L30 10 Z" transform="translate(200.467 67.343) scale(-1 1)"');
     expect(svg).toContain('id="order-1-copy-1-color-label"');
     expect(svg).toContain('font-family="Arial"');

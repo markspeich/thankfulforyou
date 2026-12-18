@@ -2468,16 +2468,13 @@ def expand_export_instances(order_paths):
 def build_name_group(order, instance_id, x, y, mirrored=False):
     group_id = f"{instance_id}-mirror-name-group" if mirrored else f"{instance_id}-name-group"
     transform = f"translate({x + order['width']:.3f} {y:.3f}) scale(-1 1)" if mirrored else f"translate({x:.3f} {y:.3f})"
-    if mirrored:
-        fixed_svg_layers = build_fixed_svg_layers(order, instance_id, 0.0, 0.0, "-mirror")
-        if fixed_svg_layers:
-            fixed_svg_layers = "\n" + fixed_svg_layers
-        return f"""  <g id="{group_id}" transform="{transform}" fill="rgb(255, 0, 0)" stroke="none">
-    <path d="{order["face_path"]}"/>{fixed_svg_layers}
-  </g>"""
-
+    # Fixed artwork lives inside the face group so LightBurn pastes the face
+    # (text plus every artwork outline, including inner openings) as one group.
+    fixed_svg_layers = build_fixed_svg_layers(order, instance_id, 0.0, 0.0, "-mirror" if mirrored else "")
+    if fixed_svg_layers:
+        fixed_svg_layers = "\n" + fixed_svg_layers
     return f"""  <g id="{group_id}" transform="{transform}" fill="rgb(255, 0, 0)" stroke="none">
-    <path d="{order["face_path"]}"/>
+    <path d="{order["face_path"]}"/>{fixed_svg_layers}
   </g>"""
 
 
@@ -2490,6 +2487,29 @@ def build_backing_layer(order, instance_id, x, y, mirrored=False):
     layer_id = f"{instance_id}-mirror-backing-border" if mirrored else f"{instance_id}-backing-border"
     transform = f"translate({x + order['width']:.3f} {y:.3f}) scale(-1 1)" if mirrored else f"translate({x:.3f} {y:.3f})"
     return f"""  <path id="{layer_id}" d="{order["backing_path"]}" transform="{transform}" fill="rgb(255, 0, 0)" stroke="none"/>"""
+
+
+def build_backing_group(order, instance_id, x, y, mirrored=False):
+    # A backing with openings is one compound path, which LightBurn splits into
+    # separate shapes on paste. Wrapping the whole backing (plus any fixed
+    # artwork backing borders) in a group keeps those pieces together.
+    group_id = f"{instance_id}-mirror-backing-group" if mirrored else f"{instance_id}-backing-group"
+    parts = []
+    fixed_svg_backing_layers = build_fixed_svg_backing_layers(
+        order,
+        instance_id,
+        x,
+        y,
+        mirrored=mirrored,
+        id_suffix="-mirror" if mirrored else "",
+    )
+    if fixed_svg_backing_layers:
+        parts.append(fixed_svg_backing_layers)
+    parts.append(build_backing_layer(order, instance_id, x, y, mirrored=mirrored))
+    inner = "\n".join(parts)
+    return f"""  <g id="{group_id}" fill="rgb(255, 0, 0)" stroke="none">
+{inner}
+  </g>"""
 
 
 def build_svg_document(title, desc, instances, fixed_columns=False):
@@ -2545,31 +2565,12 @@ def build_svg_document(title, desc, instances, fixed_columns=False):
         if fixed_columns:
             parts.append(build_name_group(order, instance_id, mirror_face_x, item_y, mirrored=True))
             parts.append(build_name_group(order, instance_id, face_x, item_y))
-            fixed_svg_layers = build_fixed_svg_layers(order, instance_id, face_x, item_y)
-            if fixed_svg_layers:
-                parts.append(fixed_svg_layers)
             # Patterned acrylic has a printed face, so its backing must not be flipped.
             mirror_backing = not is_pattern_backing(order)
-            fixed_svg_backing_layers = build_fixed_svg_backing_layers(
-                order,
-                instance_id,
-                backing_x,
-                item_y,
-                mirrored=mirror_backing,
-                id_suffix="-mirror" if mirror_backing else "",
-            )
-            if fixed_svg_backing_layers:
-                parts.append(fixed_svg_backing_layers)
-            parts.append(build_backing_layer(order, instance_id, backing_x, item_y, mirrored=mirror_backing))
+            parts.append(build_backing_group(order, instance_id, backing_x, item_y, mirrored=mirror_backing))
         else:
             parts.append(build_name_group(order, instance_id, face_x, item_y))
-            fixed_svg_layers = build_fixed_svg_layers(order, instance_id, face_x, item_y)
-            if fixed_svg_layers:
-                parts.append(fixed_svg_layers)
-            fixed_svg_backing_layers = build_fixed_svg_backing_layers(order, instance_id, backing_x, item_y)
-            if fixed_svg_backing_layers:
-                parts.append(fixed_svg_backing_layers)
-            parts.append(build_backing_layer(order, instance_id, backing_x, item_y))
+            parts.append(build_backing_group(order, instance_id, backing_x, item_y))
 
         color_label = build_color_label(
             order,
