@@ -388,7 +388,7 @@ export function createDashboardWorkspace({
 } = {}) {
   const todayInitial = parseDateKey(getLocalTodayKey());
   const state = {
-    range: "30d",
+    range: "today",
     customStart: null,
     customEnd: null,
     pickerOpen: false,

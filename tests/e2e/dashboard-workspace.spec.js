@@ -154,6 +154,9 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   const dashboardRefreshPaths = await dashboard.locator("#dashboardRefreshButton svg path").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("d")));
   expect(dashboardRefreshPaths).toEqual(ordersRefreshPaths);
 
+  // Today is the default range.
+  await expect(dashboard.locator('[data-dashboard-range="today"]')).toHaveAttribute("aria-pressed", "true");
+  expect(requests[0].range).toBe("today");
   // Switch date range and channel.
   await expect(dashboard.locator('[data-dashboard-range="yesterday"]')).toHaveText("Yesterday");
   await dashboard.locator('[data-dashboard-range="yesterday"]').click();
