@@ -288,7 +288,7 @@ async function gotoAfterBatchLoads(page) {
   const batchReady = page.waitForResponse((response) => (
     response.url().includes("/api/production-batch?batchId=batch-1") && response.status() === 200
   ));
-  await page.goto("/");
+  await page.goto("/orders");
   await batchReady;
 }
 
@@ -305,8 +305,8 @@ test("manages fixed SVG designs from the Fixed Designs workspace", async ({ page
       buttons.map((button) => button.getAttribute("aria-label"))
     )),
   ).resolves.toEqual([
-    "Orders",
     "Dashboard",
+    "Orders",
     "Acrylic Batch",
     "Presets",
     "Fonts",

@@ -1,4 +1,4 @@
-export const DEFAULT_WORKSPACE = "databaseOrders";
+export const DEFAULT_WORKSPACE = "dashboard";
 export const NOT_FOUND_WORKSPACE = "notFound";
 
 export const WORKSPACE_ROUTE_SEGMENTS = Object.freeze({

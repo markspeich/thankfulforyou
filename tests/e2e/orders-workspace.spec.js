@@ -477,18 +477,31 @@ async function gotoAfterBatchLoads(page) {
   const batchReady = page.waitForResponse((response) => (
     response.url().includes("/api/production-batch?batchId=batch-1") && response.status() === 200
   ));
-  await page.goto("/");
+  await page.goto("/orders");
   await batchReady;
 }
 
-test("opens the Orders workspace shell by default", async ({ page }) => {
+test("opens the Dashboard by default with Dashboard first in the nav", async ({ page }) => {
   await installSupabaseSession(page);
   await installProductionBatchRoutes(page);
 
   await page.goto("/");
 
+  const dashboardNavButton = page.getByRole("button", { name: "Dashboard", exact: true });
+  await expect(page.locator(".workspace-nav .workspace-nav-item").first()).toHaveAttribute("aria-label", "Dashboard");
+  await expect(page.locator(".workspace-nav .workspace-nav-item").nth(1)).toHaveAttribute("aria-label", "Orders");
+  await expect(dashboardNavButton).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("region", { name: "Dashboard workspace" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Orders workspace" })).toBeHidden();
+});
+
+test("opens the Orders workspace shell at /orders", async ({ page }) => {
+  await installSupabaseSession(page);
+  await installProductionBatchRoutes(page);
+
+  await page.goto("/orders");
+
   const ordersNavButton = page.getByRole("button", { name: "Orders", exact: true });
-  await expect(page.locator(".workspace-nav .workspace-nav-item").first()).toHaveAttribute("aria-label", "Orders");
   await expect(ordersNavButton).toBeVisible();
 
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
@@ -731,7 +744,7 @@ test("does not let a stale selected Orders detail overwrite an add-to-batch delt
     staleDetailFulfilled = true;
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const workspace = page.getByRole("region", { name: "Orders workspace" });
   await expect.poll(() => typeof releaseStaleDetail).toBe("function");
@@ -784,7 +797,7 @@ test("does not let a stale selected Orders detail overwrite a bulk reopen delta"
     fulfilledDetailIndexes.push(detailIndex);
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const workspace = page.getByRole("region", { name: "Orders workspace" });
   await expect.poll(() => detailReleases).toHaveLength(1);
@@ -831,7 +844,7 @@ test("does not restore a filtered-out selected order from a stale detail after a
     fulfilledDetailIndexes.push(detailIndex);
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const workspace = page.getByRole("region", { name: "Orders workspace" });
   await expect.poll(() => detailReleases).toHaveLength(1);
@@ -911,7 +924,7 @@ test("keeps compact badge reel status accurate when detail hydration fails", asy
   await installProductionBatchRoutes(page);
   await installOrdersWorkspaceRoutes(page, { ordersPayload });
   await page.route("**/api/orders?*view=detail*", (route) => route.fulfill({ status: 500, json: { error: "Detail unavailable" } }));
-  await page.goto("/?workspace=orders");
+  await page.goto("/orders");
   const workspace = page.getByRole("region", { name: "Orders workspace" });
   await workspace.locator(".database-order-row").filter({ hasText: "Order 1001" }).getByRole("button").click();
   const cards = workspace.locator(".database-order-item-card");
@@ -994,7 +1007,7 @@ test("renders canonical badge reel type metadata in selected order item cards", 
   const batchReady = page.waitForResponse((response) => (
     response.url().includes("/api/production-batch?batchId=batch-1") && response.status() === 200
   ));
-  await page.goto("/");
+  await page.goto("/orders");
   await batchReady;
   await page.getByRole("button", { name: "Orders", exact: true }).click();
 
@@ -1349,7 +1362,7 @@ test("debounces server-filtered order searches and ignores an older response", a
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.locator("#databaseOrdersWorkspace");
   await expect(ordersWorkspace.locator(".database-order-row")).toContainText("Initial order");
@@ -1444,7 +1457,7 @@ test("appends another Orders page without losing the current rows, selection, ch
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   const ordersList = ordersWorkspace.getByLabel("Orders list");
@@ -1494,7 +1507,7 @@ test("keeps the loaded Orders page visible and offers retry when appending fails
     await route.fulfill({ status: 200, contentType: "application/json; charset=utf-8", body: JSON.stringify({ orders: firstPage, nextCursor: "page-1", hasMore: true }) });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.getByRole("region", { name: "Orders workspace" });
   const ordersList = ordersWorkspace.getByLabel("Orders list");
@@ -1544,7 +1557,7 @@ test("skips and reopens an order item from the Orders screen", async ({ page }) 
     },
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.locator("#databaseOrdersWorkspace");
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
@@ -1621,7 +1634,7 @@ test("skips and reopens an entire selected order from the Orders screen", async 
     },
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.locator("#databaseOrdersWorkspace");
   await expect(ordersWorkspace.locator(".database-order-item-card")).toHaveCount(2);
@@ -1705,7 +1718,7 @@ test("skips and reopens checked orders from the Orders column menu", async ({ pa
     },
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.locator("#databaseOrdersWorkspace");
   await ordersWorkspace.getByLabel("Select order 1001").check();
@@ -2372,7 +2385,7 @@ test("adds the selected order to the active production batch from the order acti
     },
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   const ordersWorkspace = page.locator("#databaseOrdersWorkspace");
   await ordersWorkspace.getByLabel("Order actions", { exact: true }).click();
@@ -2454,7 +2467,7 @@ for (const scope of ["item", "order", "checked"]) {
       target.items.forEach((item) => { if (ids.includes(item.id)) item.status = "open"; });
       return scope === "checked" ? { orderItemIds: ids, status: "open" } : ordersPayload;
     } });
-    await page.goto("/");
+    await page.goto("/orders");
     await page.locator("#databaseOrdersStatusFilter").selectOption("complete");
     const workspace = page.locator("#databaseOrdersWorkspace");
     await expect(workspace.locator(".database-order-item-card")).toHaveCount(2);
@@ -2489,7 +2502,7 @@ for (const terminal of ["complete", "skipped"]) {
       ordersPayload.orders[0].status = terminal === "complete" ? "archived" : "skipped";
       return ordersPayload;
     } });
-    await page.goto("/");
+    await page.goto("/orders");
     const workspace = page.locator("#databaseOrdersWorkspace");
     await expect(workspace.locator(".database-order-item-card")).toHaveCount(2);
     await workspace.getByLabel("Order actions", { exact: true }).click();

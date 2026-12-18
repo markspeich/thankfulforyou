@@ -429,7 +429,7 @@ test.beforeEach(async ({ page, request }) => {
 });
 
 test("switches between order items, presets, and size guides from the left nav", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/orders");
 
   const appShell = page.locator(".app-shell");
   const ordersWorkspace = page.locator("#ordersWorkspace");
@@ -571,7 +571,7 @@ test("loads workspace fonts into the Fonts workspace and line controls", async (
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.getByRole("textbox", { name: "Design Text" }).fill("Nurse Joy");
@@ -1582,7 +1582,7 @@ test("applies fixed design text in production when selected preset is not linked
       ));
     },
   });
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.locator("#textInput").fill("Custom name");
@@ -1765,7 +1765,7 @@ test("enables size guide saving only after editor changes", async ({ page }) => 
 
 test("preserves the size guide when saving and reloading a layout preset", async ({ page }) => {
   await installPresetRoutes(page);
-  await page.goto("/");
+  await page.goto("/orders");
   await clickBatchAction(page, "Add Design");
 
   await page.locator("#boundingSizePresetInput").selectOption("size-2-2x1-5");
@@ -1785,7 +1785,7 @@ test("saves a new preset from the design editor without switching to the preset 
   const createdPresetName = `Editor Save ${nonce}`;
 
   await installPresetRoutes(page);
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.locator("#textInput").fill("Morgan\nRN");
@@ -1902,7 +1902,7 @@ test("names a size guide and shows the name with its dimensions", async ({ page 
 });
 
 test("remembers the collapsed left nav state after refresh", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/orders");
 
   const appShell = page.locator(".app-shell");
   await expect(appShell).toHaveAttribute("data-nav-collapsed", "false");
@@ -1924,7 +1924,7 @@ test("applies the stored collapsed left nav state before the app module loads", 
     await new Promise(() => {});
   });
 
-  await page.goto("/", { waitUntil: "commit" });
+  await page.goto("/orders", { waitUntil: "commit" });
   await page.locator(".workspace-nav").waitFor();
 
   await expect(page.locator(".app-shell")).toHaveAttribute("data-nav-collapsed", "true");
@@ -1957,7 +1957,7 @@ test("can create a new preset from order settings and update an existing preset"
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.locator("#textInput").fill("Morgan\nRN");
@@ -2083,7 +2083,7 @@ test("assigning a preset to a completed imported order clears stale batch-export
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.locator("#textInput").fill("Avery\nRN");
@@ -2128,7 +2128,7 @@ test("renaming a preset while analysis is running still restores export readines
   await installPresetRoutes(page);
   const pendingAnalyses = await installDelayedAnalysisRoute(page);
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.locator("#textInput").fill("Jordan\nRN");
@@ -2190,7 +2190,7 @@ test("shows assigned listings for a preset and lets operators unassign them", as
       body: JSON.stringify(buildMockAnalysisResponse()),
     });
   });
-  await page.goto("/");
+  await page.goto("/orders");
 
   await setClipboardPayload(page, importPayload);
   await pasteProductionBatchClipboard(page);
@@ -2247,7 +2247,7 @@ test("confirms before moving a listing id link to a different preset", async ({ 
       body: JSON.stringify(buildMockAnalysisResponse()),
     });
   });
-  await page.goto("/");
+  await page.goto("/orders");
 
   await setClipboardPayload(page, importPayload);
   await pasteProductionBatchClipboard(page);
@@ -2309,7 +2309,7 @@ test("refresh restores imported listings to their assigned preset", async ({ pag
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   await expect(page.locator("#presetInput")).toHaveValue("preset-c3e8a1d7f520");
   await expect(page.locator("#presetListingIndicator")).toHaveText("Linked");
@@ -2335,7 +2335,7 @@ test("marks listing-assigned presets inline beside the preset name label", async
       body: JSON.stringify(buildMockAnalysisResponse()),
     });
   });
-  await page.goto("/");
+  await page.goto("/orders");
 
   await setClipboardPayload(page, importPayload);
   await pasteProductionBatchClipboard(page);
@@ -2363,7 +2363,7 @@ test("deletes a saved preset only after confirmation and migrates active uses aw
     });
   });
 
-  await page.goto("/");
+  await page.goto("/orders");
 
   await clickBatchAction(page, "Add Design");
   await page.locator("#textInput").fill("Morgan\nRN");
