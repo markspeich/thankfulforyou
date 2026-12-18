@@ -5215,6 +5215,7 @@ button:disabled {
   color: var(--muted);
   font-size: 0.78rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -6056,6 +6057,14 @@ button:disabled {
 @media (max-width: 680px) {
   .dashboard-shell {
     padding: 14px 12px 24px;
+  }
+  .dashboard-controls,
+  .dashboard-range-wrap,
+  .dashboard-segmented {
+    max-width: 100%;
+  }
+  .dashboard-segmented {
+    flex-wrap: wrap;
   }
   .dashboard-kpi-grid {
     grid-template-columns: 1fr;
