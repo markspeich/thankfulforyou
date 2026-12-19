@@ -147,4 +147,33 @@ describe("Sales normalizer", () => {
       lineTotalCents: 3390,
     });
   });
+
+  it("falls back to item tax and shipping when ShipStation's order amounts were zeroed", () => {
+    const normalized = normalizeShipStationOrderForSales({
+      orderNumber: "114-3932763-8445803",
+      orderStatus: "shipped",
+      orderDate: "2026-12-18T10:00:00",
+      orderTotal: 0,
+      amountPaid: 0,
+      taxAmount: 0,
+      shippingAmount: 0,
+      items: [
+        { orderItemId: 1, sku: "REEL", name: "Badge Reel", quantity: 1, unitPrice: 22.99, taxAmount: 1.84, shippingAmount: 0.5 },
+      ],
+    });
+    expect(normalized).toMatchObject({ subtotalCents: 2299, taxCents: 184, shippingCents: 50, grandTotalCents: 2533 });
+  });
+
+  it("uses amount paid when the order total is zero but the payment was restored", () => {
+    const normalized = normalizeShipStationOrderForSales({
+      orderNumber: "114-3932763-8445803",
+      orderStatus: "awaiting_shipment",
+      orderDate: "2026-12-18T10:00:00",
+      orderTotal: 0,
+      amountPaid: 24.83,
+      taxAmount: 1.84,
+      items: [{ orderItemId: 1, sku: "REEL", name: "Badge Reel", quantity: 1, unitPrice: 22.99, taxAmount: 1.84 }],
+    });
+    expect(normalized).toMatchObject({ taxCents: 184, grandTotalCents: 2483 });
+  });
 });

@@ -211,10 +211,25 @@ export function normalizeShipStationOrderForSales(order = {}, { resolveProductio
     });
   }
 
-  const shippingCents = Math.max(0, dollarsToCents(order?.shippingAmount));
-  const taxCents = Math.max(0, dollarsToCents(order?.taxAmount));
-  const grandTotalCents = Math.max(0, dollarsToCents(order?.orderTotal ?? order?.amountPaid));
+  // Before Dec 2026 the Amazon importer's shipment updates zeroed ShipStation's
+  // order-level amounts, while each item kept its own tax and shipping. When an
+  // order-level amount is 0, fall back to the item amounts.
+  const itemAmountCents = (field) => rawItems
+    .filter((item) => item.adjustment !== true)
+    .reduce((sum, item) => sum + Math.max(0, dollarsToCents(item?.[field])), 0);
+  const orderShippingCents = Math.max(0, dollarsToCents(order?.shippingAmount));
+  const shippingCents = orderShippingCents > 0 ? orderShippingCents : itemAmountCents("shippingAmount");
+  const orderTaxCents = Math.max(0, dollarsToCents(order?.taxAmount));
+  const taxCents = orderTaxCents > 0 ? orderTaxCents : itemAmountCents("taxAmount");
   const itemsGrossCents = items.reduce((sum, item) => sum + item.lineTotalCents, 0);
+  const reportedTotalCents = Math.max(
+    0,
+    dollarsToCents(order?.orderTotal),
+    dollarsToCents(order?.amountPaid),
+  );
+  const grandTotalCents = reportedTotalCents > 0
+    ? reportedTotalCents
+    : Math.max(0, itemsGrossCents - discountCents) + shippingCents + taxCents;
   const subtotalCents = itemsGrossCents > 0
     ? Math.max(0, itemsGrossCents - discountCents)
     : Math.max(0, grandTotalCents - shippingCents - taxCents);
