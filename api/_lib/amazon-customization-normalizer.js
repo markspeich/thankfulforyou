@@ -357,6 +357,46 @@ export function appendAmazonNoteBlocks({ existingNotes = "", items = [], maxLeng
   return { notes: compact, appended: true };
 }
 
+const CUSTOMIZED_URL_OPTION = "CustomizedURL";
+
+// Customization fields as ShipStation item options ({ name, value }), so the
+// packing slip prints them under the line item they belong to.
+export function buildAmazonItemOptions(fields = []) {
+  return fields
+    .map((response) => field(response?.name, response?.value))
+    .filter(Boolean)
+    .map((response) => ({ name: noteText(response.name), value: noteText(response.value) }))
+    .filter((response) => response.name && response.value);
+}
+
+// Returns a copy of the shipment items in which each customized item carries
+// its customization fields as options. Options with the same name are replaced,
+// so a repeat run does not duplicate them. When removeCustomizedUrl is true the
+// CustomizedURL option is dropped too, so the download link is not printed.
+// `changed` is false when the items already hold exactly these options.
+export function applyAmazonItemOptions({ items = [], optionsByIndex = new Map(), removeCustomizedUrl = false }) {
+  let changed = false;
+  const updated = items.map((item, index) => {
+    const additions = optionsByIndex.get(index);
+    if (!additions?.length || !item || typeof item !== "object") return item;
+    const existing = Array.isArray(item.options) ? item.options : [];
+    const added = new Set(additions.map((option) => option.name.toLowerCase()));
+    const kept = existing.filter((option) => {
+      const name = String(option?.name ?? "");
+      if (removeCustomizedUrl && name === CUSTOMIZED_URL_OPTION) return false;
+      return !added.has(name.toLowerCase());
+    });
+    const options = [...kept, ...additions.map((option) => ({ name: option.name, value: option.value }))];
+    const same = options.length === existing.length && options.every((option, position) => (
+      option?.name === existing[position]?.name && option?.value === existing[position]?.value
+    ));
+    if (same) return item;
+    changed = true;
+    return { ...item, options };
+  });
+  return { items: updated, changed };
+}
+
 function sourceString(value) { return value == null ? "" : String(value).trim(); }
 
 function structuredUnitPrice(value) {

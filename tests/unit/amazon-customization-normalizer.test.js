@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   appendAmazonNoteBlocks,
+  applyAmazonItemOptions,
+  buildAmazonItemOptions,
   buildAmazonNoteBlock,
   buildCompactAmazonNoteBlocks,
   extractAmazonCustomizationFields,
@@ -653,5 +655,29 @@ describe("Amazon customization normalizer", () => {
       },
       customization: {},
     })).toThrow(/order item ID/i);
+  });
+});
+
+describe("Amazon item options", () => {
+  it("cleans fields into options and skips URLs and blanks", () => {
+    expect(buildAmazonItemOptions([
+      { name: "Name", value: "Jane\r\nDoe" },
+      { name: "Color", value: "" },
+      { name: "Photo", value: "https://example.com/a.png" },
+    ])).toEqual([{ name: "Name", value: "Jane Doe" }]);
+  });
+
+  it("replaces same-named options, drops the link when asked, and reports no change on a repeat", () => {
+    const items = [
+      { name: "Reel", options: [{ name: "CustomizedURL", value: "https://zme-caps.amazon.com/a.zip" }, { name: "name", value: "Old" }] },
+      { name: "Other", options: [{ name: "Size", value: "L" }] },
+    ];
+    const optionsByIndex = new Map([[0, [{ name: "Name", value: "Jane" }]]]);
+    const first = applyAmazonItemOptions({ items, optionsByIndex, removeCustomizedUrl: true });
+    expect(first.changed).toBe(true);
+    expect(first.items[0].options).toEqual([{ name: "Name", value: "Jane" }]);
+    expect(first.items[1]).toBe(items[1]);
+    const again = applyAmazonItemOptions({ items: first.items, optionsByIndex, removeCustomizedUrl: true });
+    expect(again.changed).toBe(false);
   });
 });

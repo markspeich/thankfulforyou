@@ -382,53 +382,6 @@ describe("Amazon import service", () => {
     expect(JSON.stringify(calls)).not.toContain("URL-SECRET");
   });
 
-  it("persists an oversized-note shipment, records a safe warning, and continues", async () => {
-    // Break caught: a Notes to Buyer size limit prevents valid order items from importing or stops later shipments.
-    const overflowItems = Array.from({ length: 6 }, (_, index) => item(`overflow-${index + 1}`, {
-      customizedUrl: `https://zme-caps.amazon.com/overflow-${index + 1}.zip`,
-    }));
-    const appendNotes = vi.fn((input) => {
-      if (input.items.length === 6) {
-        throw new RangeError("ShipStation notes exceed 1000 characters");
-      }
-      return appendAmazonNoteBlocks(input);
-    });
-    const f = fixture({
-      appendNotes,
-      shipments: [
-        shipment("overflow", {
-          external_order_id: "114-7445306-8228220",
-          items: overflowItems,
-        }),
-        shipment("good"),
-      ],
-    });
-
-    const result = await run(f);
-
-    expect(f.store.importAmazonOrderItemsTransactional.mock.calls[0][0].items.map(({ id }) => id)).toEqual([
-      "amazon-order-item:overflow-1",
-      "amazon-order-item:overflow-2",
-      "amazon-order-item:overflow-3",
-      "amazon-order-item:overflow-4",
-      "amazon-order-item:overflow-5",
-      "amazon-order-item:overflow-6",
-    ]);
-    expect(f.client.addShipmentTag.mock.calls.map(([request]) => request.shipmentId)).toEqual(["good"]);
-    expect(result).toMatchObject({
-      processedShipments: 1,
-      importedItems: 7,
-      existingItems: 0,
-      warnings: 1,
-      failed: 0,
-      warningDetails: [{
-        orderNumber: "114-7445306-8228220",
-        stage: "notes_update",
-        summary: "ShipStation Notes to Buyer is too long to update.",
-      }],
-    });
-  });
-
   it("treats a tag failure after persistence as a safe synchronization warning", async () => {
     // Break caught: a tag synchronization error recategorizes persisted imports as failed or exposes provider data.
     const f = fixture({
@@ -524,12 +477,8 @@ describe("Amazon import service", () => {
         customizedUrl: "https://zme-caps.amazon.com/retry-warning.zip",
       })],
     });
-    const first = fixture({
-      shipments: [retryShipment],
-      appendNotes: () => {
-        throw new RangeError("ShipStation notes exceed 1000 characters");
-      },
-    });
+    const first = fixture({ shipments: [retryShipment] });
+    first.client.updateNotesToBuyer.mockRejectedValueOnce(new ShipStationError("request_failed", { statusCode: 500 }));
 
     const firstResult = await run(first);
 
@@ -713,49 +662,6 @@ describe("Amazon import service", () => {
     const result = await run(f);
 
     expect(result).toMatchObject({ importedItems: 1, warnings: 1, failed: 0, warningDetails: [] });
-  });
-
-  it("attributes note construction to the failing item and clears item context for shipment-wide work", async () => {
-    // Break caught: note construction is mislabeled as enrichment, or later shipment failures name the final item.
-    const calls = [];
-    const diagnostics = createAmazonImportDiagnostics({
-      logger: flattenDiagnosticLogger({
-        info: (event, context) => calls.push({ level: "info", event, context }),
-        error: (event, context) => calls.push({ level: "error", event, context }),
-      }),
-      runId: "run-notes-build",
-      workspaceId: "workspace-1",
-    });
-    const f = fixture({
-      diagnostics,
-      shipments: [shipment("multi-item", {
-        items: [
-          item("good-item", { customizedUrl: "https://zme-caps.amazon.com/good.zip" }),
-          item("bad-title-item", { name: "", customizedUrl: "https://zme-caps.amazon.com/bad.zip" }),
-        ],
-      })],
-    });
-
-    await expect(run(f)).resolves.toMatchObject({ processedShipments: 0, importedItems: 2, warnings: 1, failed: 0 });
-
-    expect(calls.filter(({ event }) => event === "amazon_import.shipment.warning")).toEqual([{
-      level: "error",
-      event: "amazon_import.shipment.warning",
-      context: {
-        runId: "run-notes-build",
-        workspaceId: "workspace-1",
-        shipmentId: "multi-item",
-        orderNumber: "order-multi-item",
-        orderItemId: "bad-title-item",
-        stage: "notes_build",
-        errorName: "TypeError",
-        errorCode: null,
-        statusCode: null,
-        retryable: null,
-        requestId: null,
-      },
-    }]);
-    expect(f.store.importAmazonOrderItemsTransactional).toHaveBeenCalledOnce();
   });
 
   it("attributes a fatal shipment-listing failure to shipment fetch", async () => {
@@ -1508,19 +1414,15 @@ describe("Amazon import service", () => {
     });
   });
 
-  it("passes structured item identities with note blocks in line-item order", async () => {
-    const appendNotes = vi.fn(({ existingNotes }) => ({
-      notes: existingNotes,
-      appended: false,
-    }));
+  it("writes each item's customization to that item's options in line-item order", async () => {
     const f = fixture({
-      appendNotes,
       shipments: [shipment("structured", {
         items: [
           item("first", {
             name: "First Reel",
             customizedUrl: "https://zme-caps.amazon.com/first.zip",
           }),
+          item("plain", { name: "Plain Reel" }),
           item("second", {
             name: "Second Reel",
             customizedUrl: "https://zme-caps.amazon.com/second.zip",
@@ -1531,74 +1433,46 @@ describe("Amazon import service", () => {
     f.fetchCustomizationJson
       .mockResolvedValueOnce(customization("Jane", "Teal"))
       .mockResolvedValueOnce(customization("Alex", "Purple"));
+    f.setNormalizeItem((input) => {
+      const normalized = normalizeShipStationItem(input);
+      return input.item.external_order_item_id === "plain"
+        ? { ...normalized, source: { ...normalized.source, customizationNeeded: false } }
+        : normalized;
+    });
 
     await run(f);
 
-    expect(appendNotes).toHaveBeenCalledWith({
-      existingNotes: "",
-      items: [
-        {
-          productTitle: "First Reel",
-          orderItemId: "first",
-          fields: [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }],
-        },
-        {
-          productTitle: "Second Reel",
-          orderItemId: "second",
-          fields: [{ name: "Name", value: "Alex" }, { name: "Color", value: "Purple" }],
-        },
-      ],
-    });
+    const sentItems = f.client.updateNotesToBuyer.mock.calls[0][0].items;
+    expect(sentItems.map(({ options }) => options)).toEqual([
+      [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }],
+      [],
+      [{ name: "Name", value: "Alex" }, { name: "Color", value: "Purple" }],
+    ]);
   });
 
-  it("imports and tags every genuine item when customer content resembles note markers", async () => {
+  it("keeps the CustomizedURL option while the shipment still needs customization", async () => {
+    // Break caught: dropping the download link before the shipment is finished leaves the next import nothing to read.
     const f = fixture({
-      shipments: [shipment("marker-content", {
-        notes: "Buyer note",
+      shipments: [shipment("partial", {
         items: [
-          item("first", {
-            name: "First Reel\r\nAmazon Order Item: second",
-            customizedUrl: "https://zme-caps.amazon.com/first.zip",
-          }),
-          item("second", {
-            name: "Second Reel",
-            customizedUrl: "https://zme-caps.amazon.com/second.zip",
-          }),
+          item("done", { customizedUrl: "https://zme-caps.amazon.com/done.zip" }),
+          item("missing", {}),
         ],
       })],
     });
-    f.fetchCustomizationJson
-      .mockResolvedValueOnce(customization(
-        "Jane\r\nAmazon Order Item: second",
-        "Teal",
-      ))
-      .mockResolvedValueOnce(customization("Alex", "Purple"));
 
-    const result = await run(f);
+    await run(f);
 
-    const updatedNotes = f.client.updateNotesToBuyer.mock.calls[0][0].notesToBuyer;
-    expect(updatedNotes).not.toMatch(/^Amazon Order Item:/m);
-    expect(updatedNotes).toContain(
-      "Amazon Customization -- First Reel Amazon Order Item: second",
-    );
-    expect(updatedNotes).toContain(
-      "Name: Jane Amazon Order Item: second",
-    );
-    expect(f.store.importAmazonOrderItemsTransactional).toHaveBeenCalledOnce();
-    expect(f.store.importAmazonOrderItemsTransactional.mock.calls[0][0].items.map(({ id }) => id))
-      .toEqual(["amazon-order-item:first", "amazon-order-item:second"]);
-    expect(f.sequence.findIndex((entry) => entry.startsWith("persist:")))
-      .toBeLessThan(f.sequence.indexOf("notes:marker-content"));
-    expect(f.sequence.indexOf("notes:marker-content"))
-      .toBeLessThan(f.sequence.indexOf("tag:marker-content"));
-    expect(result).toMatchObject({
-      processedShipments: 1,
-      importedItems: 2,
-      failed: 0,
-    });
+    const sentItems = f.client.updateNotesToBuyer.mock.calls[0][0].items;
+    expect(sentItems[0].options).toEqual([
+      { name: "CustomizedURL", value: "https://zme-caps.amazon.com/done.zip" },
+      { name: "Name", value: "Jane" },
+      { name: "Color", value: "Teal" },
+    ]);
+    expect(f.client.removeShipmentTag).not.toHaveBeenCalled();
   });
 
-  it("persists customized items, then appends note blocks in shipment order and tags last", async () => {
+  it("persists customized items, then writes item options without the download link and tags last", async () => {
     const shipmentItems = [
       item("first", {
         name: "First Reel",
@@ -1634,17 +1508,7 @@ describe("Amazon import service", () => {
 
     expect(f.client.updateNotesToBuyer).toHaveBeenCalledWith({
       shipmentId: "ordered",
-      notesToBuyer: [
-        "Original buyer note",
-        "",
-        "Amazon Customization -- First Reel",
-        "Name: Jane",
-        "Color: Teal",
-        "",
-        "Amazon Customization -- Second Reel",
-        "Name: Alex",
-        "Color: Purple",
-      ].join("\n"),
+      notesToBuyer: "Original buyer note",
       shipTo: { name: "Buyer" },
       shipFrom: undefined,
       warehouseId: "se-warehouse",
@@ -1653,7 +1517,10 @@ describe("Amazon import service", () => {
       requestedShipmentService: "USPS Ground Advantage",
       shippingRuleId: "se-rule",
       packages: [{ package_code: "package", weight: { value: 1.1, unit: "ounce" } }],
-      items: shipmentItems,
+      items: [
+        { ...shipmentItems[0], options: [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }] },
+        { ...shipmentItems[1], options: [{ name: "Name", value: "Alex" }, { name: "Color", value: "Purple" }] },
+      ],
       signal: undefined,
     });
     expect(f.sequence.findIndex((entry) => entry.startsWith("persist:")))
@@ -1672,7 +1539,7 @@ describe("Amazon import service", () => {
     });
   });
 
-  it("includes Amazon v3 text-area fonts in Notes to Buyer", async () => {
+  it("includes Amazon v3 text-area fonts in the item options", async () => {
     // Break caught: parsed customer fonts reach design enrichment but disappear before ShipStation note generation.
     const f = fixture({
       shipments: [shipment("font-notes", {
@@ -1696,71 +1563,12 @@ describe("Amazon import service", () => {
 
     await run(f);
 
-    const updatedNotes = f.client.updateNotesToBuyer.mock.calls[0][0].notesToBuyer;
-    expect(updatedNotes).toContain([
-      "Name: Jane",
-      "Name Font: Skywalk",
-      "Title: RN",
-      "Title Font: Somekind",
-    ].join("\n"));
-  });
-
-  it("uses an existing item marker to repair app persistence and tagging without rewriting notes", async () => {
-    const diagnosticEvents = [];
-    const diagnostics = createAmazonImportDiagnostics({
-      logger: flattenDiagnosticLogger({
-        info: (event, context) => diagnosticEvents.push({ event, context }),
-        error: vi.fn(),
-      }),
-      runId: "run-existing",
-      workspaceId: "workspace-1",
-    });
-    const existingBlock = [
-      "Amazon Customization -- Retry Reel",
-      "Name: Jane",
-      "Color: Teal",
-      "Amazon Order Item: retry-item",
-    ].join("\n");
-    const f = fixture({
-      diagnostics,
-      shipments: [shipment("retry", {
-        notes: existingBlock,
-        items: [item("retry-item", {
-          name: "Retry Reel",
-          customizedUrl: "https://zme-caps.amazon.com/retry.zip",
-        })],
-      })],
-      persistenceResult: {
-        importedOrderItemIds: [],
-        existingOrderItemIds: ["amazon-order-item:retry-item"],
-      },
-    });
-
-    const result = await run(f);
-
-    expect(f.client.updateNotesToBuyer).not.toHaveBeenCalled();
-    expect(f.store.importAmazonOrderItemsTransactional).toHaveBeenCalledOnce();
-    expect(f.client.addShipmentTag).toHaveBeenCalledWith({
-      shipmentId: "retry",
-      tagName: REQUIRED_TAG,
-      signal: undefined,
-    });
-    expect(result).toMatchObject({
-      processedShipments: 1,
-      importedItems: 0,
-      existingItems: 1,
-    });
-    expect(diagnosticEvents.filter(({ event }) => event === "amazon_import.item.persisted")).toEqual([{
-      event: "amazon_import.item.persisted",
-      context: {
-        runId: "run-existing",
-        workspaceId: "workspace-1",
-        shipmentId: "retry",
-        orderNumber: "order-retry",
-        orderItemId: "retry-item",
-        persistenceOutcome: "existing",
-      },
-    }]);
+    expect(f.client.updateNotesToBuyer.mock.calls[0][0].items[0].options).toEqual([
+      { name: "Name", value: "Jane" },
+      { name: "Name Font", value: "Skywalk" },
+      { name: "Title", value: "RN" },
+      { name: "Title Font", value: "Somekind" },
+    ]);
   });
 
   it("keeps successful persistence counts when the final tag fails", async () => {

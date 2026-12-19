@@ -1,6 +1,7 @@
 import { randomUUID as uuid } from "node:crypto";
 import {
-  buildAmazonNoteBlock,
+  applyAmazonItemOptions,
+  buildAmazonItemOptions,
   summarizeAmazonCustomization,
 } from "./amazon-customization-normalizer.js";
 import { readShipStationConfig } from "./shipstation-client.js";
@@ -196,7 +197,6 @@ export function createAmazonImportService({
   savePreviewImage = null,
   normalizeItem,
   enrichItem = (item) => item,
-  appendNoteBlocks,
   diagnostics,
   clock = () => new Date(),
   randomUUID = uuid,
@@ -578,31 +578,30 @@ export function createAmazonImportService({
               customizationNeeded += shipmentCustomizationNeeded;
 
               try {
-                const noteItems = [];
+                const optionsByIndex = new Map();
                 for (const record of itemRecords) {
                   if (!record.customizationUrl) continue;
                   currentStage = "notes_build";
                   currentFailureContext = record.context;
-                  const noteItem = {
-                    productTitle: record.sourceItem.name,
-                    orderItemId: record.sourceItem.external_order_item_id,
-                    fields: noteFieldsWithFonts(record.normalized),
-                  };
-                  buildAmazonNoteBlock(noteItem);
-                  noteItems.push(noteItem);
+                  const options = buildAmazonItemOptions(noteFieldsWithFonts(record.normalized));
+                  const index = shipment.items.indexOf(record.sourceItem);
+                  if (options.length && index >= 0) optionsByIndex.set(index, options);
                 }
                 currentFailureContext = {};
-                currentStage = "notes_build";
-                const existingNotes = shipment.notes_to_buyer ?? "";
                 currentStage = "notes_update";
-                const noteResult = appendNoteBlocks({
-                  existingNotes,
-                  items: noteItems,
+                // The download link is dropped only once every item is customized:
+                // the shipment then loses its Customization Needed tag and is not
+                // read again, while a shipment still needing work keeps its links
+                // for the next import.
+                const itemUpdate = applyAmazonItemOptions({
+                  items: shipment.items,
+                  optionsByIndex,
+                  removeCustomizedUrl: shipmentCustomizationNeeded === 0,
                 });
-                if (noteResult.notes !== existingNotes) {
+                if (itemUpdate.changed) {
                   await awaitActive(() => client.updateNotesToBuyer({
                     shipmentId: shipment.shipment_id,
-                    notesToBuyer: noteResult.notes,
+                    notesToBuyer: shipment.notes_to_buyer ?? "",
                     shipTo: shipment.ship_to,
                     shipFrom: shipment.ship_from,
                     warehouseId: shipment.warehouse_id,
@@ -611,7 +610,7 @@ export function createAmazonImportService({
                     requestedShipmentService: shipment.requested_shipment_service,
                     shippingRuleId: shipment.shipping_rule_id,
                     packages: shipment.packages,
-                    items: shipment.items,
+                    items: itemUpdate.items,
                     signal,
                   }));
                 }
@@ -629,7 +628,7 @@ export function createAmazonImportService({
                   ...shipmentContext,
                   importedItems: persistence.importedOrderItemIds.length,
                   existingItems: persistence.existingOrderItemIds.length,
-                  notesUpdated: noteResult.notes !== existingNotes,
+                  notesUpdated: itemUpdate.changed,
                   customizationTagRemoved: shipmentCustomizationNeeded === 0,
                 });
               } catch (error) {
