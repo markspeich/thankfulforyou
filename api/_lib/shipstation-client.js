@@ -109,6 +109,11 @@ function mutablePackage(packageDetails) {
     .map((field) => [field, packageDetails[field]]));
 }
 
+function isMoney(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+    && typeof value.amount === "number" && typeof value.currency === "string";
+}
+
 function validationFromPayload(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.errors) || payload.errors.length > 10) {
     return null;
@@ -306,6 +311,9 @@ export function createShipStationClient({
     shippingRuleId,
     items,
     packages,
+    amountPaid,
+    shippingPaid,
+    taxPaid,
     signal,
   } = {}) {
     const hasShipTo = shipTo && typeof shipTo === "object" && !Array.isArray(shipTo);
@@ -329,6 +337,10 @@ export function createShipStationClient({
         ...(typeof shippingRuleId === "string" && shippingRuleId ? { shipping_rule_id: shippingRuleId } : {}),
         ...(Array.isArray(items) ? { items } : {}),
         ...(Array.isArray(packages) ? { packages: packages.map(mutablePackage) } : {}),
+        // ShipStation clears order amounts a PUT leaves out, so send them back unchanged.
+        ...(isMoney(amountPaid) ? { amount_paid: amountPaid } : {}),
+        ...(isMoney(shippingPaid) ? { shipping_paid: shippingPaid } : {}),
+        ...(isMoney(taxPaid) ? { tax_paid: taxPaid } : {}),
       },
       signal,
       validate: assertShipment,

@@ -611,6 +611,9 @@ export function createAmazonImportService({
                     shippingRuleId: shipment.shipping_rule_id,
                     packages: shipment.packages,
                     items: itemUpdate.items,
+                    amountPaid: shipment.amount_paid,
+                    shippingPaid: shipment.shipping_paid,
+                    taxPaid: shipment.tax_paid,
                     signal,
                   }));
                 }

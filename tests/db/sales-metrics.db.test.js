@@ -81,6 +81,17 @@ describe("Sales metrics ledger database integration", () => {
     const secondUpsert = await upsertSalesOrders({ workspaceId: PRIMARY_WORKSPACE_ID, orders: [order] });
     expect(secondUpsert).toEqual({ ordersUpserted: 1, itemsUpserted: 1 });
 
+    // A re-keyed line (ShipStation issues a new orderItemId after an edit) replaces the old row.
+    const rekeyed = { ...order, items: [{ ...order.items[0], externalLineId: `line-${extId}-rekeyed` }] };
+    await upsertSalesOrders({ workspaceId: PRIMARY_WORKSPACE_ID, orders: [rekeyed] });
+    const { data: lineRows, error: lineError } = await createSupabaseAdminClient()
+      .from("sales_order_items")
+      .select("external_line_id, sales_orders!inner(external_order_id)")
+      .eq("sales_orders.external_order_id", extId);
+    expect(lineError).toBeNull();
+    expect(lineRows.map((row) => row.external_line_id)).toEqual([`line-${extId}-rekeyed`]);
+    await upsertSalesOrders({ workspaceId: PRIMARY_WORKSPACE_ID, orders: [order] });
+
     const metrics = await loadDashboardMetrics({
       workspaceId: PRIMARY_WORKSPACE_ID,
       range: "7d",

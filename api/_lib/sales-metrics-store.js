@@ -3,6 +3,7 @@ import { resolveProductionMethod } from "../../src/production-method.js";
 
 const SALES_SYNC_LEASE_MS = 10 * 60 * 1000;
 const UPSERT_CHUNK_SIZE = 200;
+const STALE_LINE_ORDER_GROUP = 50;
 
 function requireString(value, name) {
   if (typeof value !== "string" || !value.trim()) {
@@ -279,6 +280,34 @@ export async function upsertSalesOrders({ workspaceId, orders = [], now = new Da
         .upsert(itemChunk, { onConflict: "sales_order_id,external_line_id" });
       if (itemsError) throw itemsError;
       itemsUpserted += itemChunk.length;
+    }
+
+    // A marketplace can re-key an order's lines (ShipStation issues a new
+    // orderItemId whenever a shipment is edited), so lines no longer in the
+    // order are removed instead of being counted twice.
+    const currentLineIds = new Map();
+    for (const row of itemRows) {
+      if (!currentLineIds.has(row.sales_order_id)) currentLineIds.set(row.sales_order_id, new Set());
+      currentLineIds.get(row.sales_order_id).add(row.external_line_id);
+    }
+    const orderIds = [...currentLineIds.keys()];
+    // Small groups keep each read well under the API's row limit.
+    for (let orderStart = 0; orderStart < orderIds.length; orderStart += STALE_LINE_ORDER_GROUP) {
+      const { data: existingLines, error: existingError } = await client
+        .from("sales_order_items")
+        .select("id, sales_order_id, external_line_id")
+        .in("sales_order_id", orderIds.slice(orderStart, orderStart + STALE_LINE_ORDER_GROUP));
+      if (existingError) throw existingError;
+      const staleIds = (existingLines || [])
+        .filter((line) => !currentLineIds.get(line.sales_order_id)?.has(line.external_line_id))
+        .map((line) => line.id);
+      for (let staleStart = 0; staleStart < staleIds.length; staleStart += UPSERT_CHUNK_SIZE) {
+        const { error: deleteError } = await client
+          .from("sales_order_items")
+          .delete()
+          .in("id", staleIds.slice(staleStart, staleStart + UPSERT_CHUNK_SIZE));
+        if (deleteError) throw deleteError;
+      }
     }
   }
 

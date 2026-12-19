@@ -1492,6 +1492,8 @@ describe("Amazon import service", () => {
         service_code: "usps_ground_advantage",
         requested_shipment_service: "USPS Ground Advantage",
         shipping_rule_id: "se-rule",
+        amount_paid: { currency: "usd", amount: 24.83 },
+        tax_paid: { currency: "usd", amount: 1.84 },
         packages: [{ package_code: "package", weight: { value: 1.1, unit: "ounce" } }],
         items: shipmentItems,
       })],
@@ -1521,6 +1523,9 @@ describe("Amazon import service", () => {
         { ...shipmentItems[0], options: [{ name: "Name", value: "Jane" }, { name: "Color", value: "Teal" }] },
         { ...shipmentItems[1], options: [{ name: "Name", value: "Alex" }, { name: "Color", value: "Purple" }] },
       ],
+      amountPaid: { currency: "usd", amount: 24.83 },
+      shippingPaid: undefined,
+      taxPaid: { currency: "usd", amount: 1.84 },
       signal: undefined,
     });
     expect(f.sequence.findIndex((entry) => entry.startsWith("persist:")))

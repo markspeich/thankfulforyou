@@ -623,4 +623,16 @@ describe("ShipStation V2 client", () => {
     timeout.abort();
     await expect(pending).rejects.toMatchObject({ code: "temporary", retryable: true });
   });
+
+  it("sends the order amounts back so a shipment update does not clear them", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(response(shipment()));
+    const client = createShipStationClient({ apiKey: "secret", fetchImpl });
+    const amountPaid = { currency: "usd", amount: 24.83 };
+    const taxPaid = { currency: "usd", amount: 1.84 };
+    await client.updateNotesToBuyer({ shipmentId: "se-1", notesToBuyer: "", amountPaid, taxPaid, shippingPaid: null });
+    const body = JSON.parse(fetchImpl.mock.calls[0][1].body);
+    expect(body.amount_paid).toEqual(amountPaid);
+    expect(body.tax_paid).toEqual(taxPaid);
+    expect(body).not.toHaveProperty("shipping_paid");
+  });
 });
