@@ -26,6 +26,9 @@ describe("Sales metrics sync service & cron handler", () => {
     const recordBackgroundJobRun = vi.fn().mockResolvedValue({ id: "job-1" });
     let capturedEtsyFilters;
     let capturedAmazonFilters;
+    const closeFinishedOrderItemsMock = vi.fn().mockResolvedValue({
+      checkedOrders: 3, closedItems: 1, shippedOrders: ["1001"], canceledOrders: [], heldInBatchOrders: [],
+    });
 
     const result = await syncSalesMetricsForWorkspace({
       workspaceId: "ws-1",
@@ -83,6 +86,7 @@ describe("Sales metrics sync service & cron handler", () => {
             };
           },
         },
+        closeFinishedOrderItems: closeFinishedOrderItemsMock,
         upsertSalesOrders: vi.fn(async ({ orders }) => {
           upserted.push(...orders);
           return { ordersUpserted: orders.length, itemsUpserted: orders.reduce((s, o) => s + o.items.length, 0) };
@@ -104,6 +108,8 @@ describe("Sales metrics sync service & cron handler", () => {
       workspaceId: "ws-1",
       backfillCompletedThrough: "2026-12-16T23:00:00.000Z",
     }));
+    expect(closeFinishedOrderItemsMock).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "ws-1" }));
+    expect(result.closeFinishedItems).toMatchObject({ status: "completed", closedItems: 1, shippedOrders: ["1001"] });
     expect(releaseSalesSyncLock).toHaveBeenCalledTimes(1);
     expect(recordBackgroundJobRun).toHaveBeenCalledWith(expect.objectContaining({
       jobName: SCHEDULED_SALES_SYNC_JOB_NAME,

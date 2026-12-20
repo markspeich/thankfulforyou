@@ -22,6 +22,7 @@ import {
   upsertSalesOrders,
 } from "./sales-metrics-store.js";
 import { recordBackgroundJobRun } from "./background-job-run-store.js";
+import { closeFinishedOrderItems } from "./close-finished-order-items.js";
 import { databaseErrorLogFields } from "./database-error-log.js";
 
 export const SCHEDULED_SALES_SYNC_JOB_NAME = "scheduled_sales_metrics_sync";
@@ -81,12 +82,13 @@ function resolveSinceDate({ mode, since, now }) {
   return new Date(now.getTime() - DEFAULT_INCREMENTAL_LOOKBACK_DAYS * DAY_MS);
 }
 
-export function deriveSalesSyncStatus({ etsy, amazon }) {
+export function deriveSalesSyncStatus({ etsy, amazon, closeFinishedItems }) {
   const steps = [etsy, amazon];
   const failed = steps.filter((step) => step?.status === "failed").length;
   if (failed === steps.length) return "failed";
   const hasIssues = failed > 0
     || steps.some((step) => step?.status === "completed_with_issues")
+    || closeFinishedItems?.status === "failed"
     || etsy?.reason === "reconnect_required";
   return hasIssues ? "completed_with_issues" : "completed";
 }
@@ -294,6 +296,20 @@ async function syncAmazonSales({
   }
 }
 
+async function runCloseFinishedItemsStep({ workspaceId, dependencies = {}, clock, logError = console.error }) {
+  try {
+    const close = dependencies.closeFinishedOrderItems || closeFinishedOrderItems;
+    const result = await close({ workspaceId, now: clock });
+    return { status: "completed", ...result };
+  } catch (error) {
+    logError("Sales sync could not close finished order items", {
+      workspaceId,
+      ...databaseErrorLogFields(error),
+    });
+    return { status: "failed", code: "close_finished_items_failed" };
+  }
+}
+
 export async function syncSalesMetricsForWorkspace({
   workspaceId,
   mode = "incremental",
@@ -341,6 +357,7 @@ export async function syncSalesMetricsForWorkspace({
 
   let etsy;
   let amazon;
+  let closeFinishedItems;
   try {
     let resolveProductionMethod = () => null;
     try {
@@ -398,6 +415,10 @@ export async function syncSalesMetricsForWorkspace({
         });
       }
     }
+
+    // With the ledger current, close open app items whose order has shipped
+    // or was cancelled, so the open counts match ShipStation.
+    closeFinishedItems = await runCloseFinishedItemsStep({ workspaceId, dependencies, clock, logError });
   } finally {
     try {
       await releaseLock({ workspaceId, lockToken });
@@ -411,12 +432,13 @@ export async function syncSalesMetricsForWorkspace({
 
   const finishedAt = clock();
   const durationMs = Math.max(0, finishedAt.getTime() - startedAt.getTime());
-  const status = deriveSalesSyncStatus({ etsy, amazon });
+  const status = deriveSalesSyncStatus({ etsy, amazon, closeFinishedItems });
   const summary = {
     mode: normalizedMode,
     since: sinceDate.toISOString(),
     etsy,
     amazon,
+    closeFinishedItems,
   };
 
   let jobRunId = null;
