@@ -164,6 +164,17 @@ describe("Dashboard metrics aggregation & API", () => {
           { date: "2026-12-19", count: 1 },
         ],
       },
+      shipByItems: {
+        overdue: 2,
+        dueToday: 1,
+        dueTomorrow: 1,
+        later: 1,
+        unscheduled: 0,
+        upcomingDays: [
+          { date: "2026-12-18", count: 1 },
+          { date: "2026-12-19", count: 1 },
+        ],
+      },
     });
   });
 

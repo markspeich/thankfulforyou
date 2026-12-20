@@ -98,6 +98,7 @@ function sampleMetrics({ range = "30d", startDate = null, endDate = null, channe
       printedOrders: 3,
       needsTagOrders: 1,
       shipBy: { overdue: 1, dueToday: 3, dueTomorrow: 4, later: 5, unscheduled: 0, upcomingDays: [{ date: "2026-12-22", count: 2 }, { date: "2026-12-23", count: 1 }] },
+      shipByItems: { overdue: 2, dueToday: 7, dueTomorrow: 30, later: 9, unscheduled: 0, upcomingDays: [{ date: "2026-12-22", count: 4 }, { date: "2026-12-23", count: 1 }] },
     },
     jobs: {
       orderImport: { status: "completed", finishedAt: new Date().toISOString(), summary: { etsy: { imported: 1 }, amazon: { importedItems: 2 } } },
@@ -151,7 +152,7 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await expect(dashboard.locator(".dashboard-urgency-tile span")).toHaveText([
     "Overdue", "Today", "Tomorrow", "Tue Dec 22", "Wed Dec 23", "After",
   ]);
-  await expect(dashboard.locator(".dashboard-urgency-tile strong")).toHaveText(["1", "3", "4", "2", "1", "5"]);
+  await expect(dashboard.locator(".dashboard-urgency-tile strong")).toHaveText(["2", "7", "30", "4", "1", "9"]);
   if (process.env.URGENCY_SHOT) {
     await dashboard.locator(".dashboard-health-card").screenshot({ path: process.env.URGENCY_SHOT });
   }

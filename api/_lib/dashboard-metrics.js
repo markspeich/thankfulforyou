@@ -418,6 +418,7 @@ export function aggregateOpenQueue({
   tomorrowKey,
 }) {
   const byOrder = new Map();
+  const itemShipBy = [];
   let openUnits = 0;
 
   for (const item of openOrderItems) {
@@ -447,6 +448,7 @@ export function aggregateOpenQueue({
     const shipBy = typeof item.ship_by_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.ship_by_date)
       ? item.ship_by_date
       : null;
+    itemShipBy.push({ shipBy, qty });
     if (shipBy && (!entry.earliestShipBy || shipBy < entry.earliestShipBy)) {
       entry.earliestShipBy = shipBy;
     }
@@ -456,7 +458,6 @@ export function aggregateOpenQueue({
   let acrylicOrders = 0;
   let printedOrders = 0;
   let needsTagOrders = 0;
-  const shipBy = { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0, upcomingDays: [] };
   // The two calendar days after tomorrow get their own tiles (named by weekday in the UI);
   // anything past them counts as "later".
   const upcomingKeys = [];
@@ -467,22 +468,37 @@ export function aggregateOpenQueue({
       upcomingKeys.push(next.toISOString().slice(0, 10));
     }
   }
-  shipBy.upcomingDays = upcomingKeys.map((date) => ({ date, count: 0 }));
+  const createShipByBuckets = () => ({
+    overdue: 0,
+    dueToday: 0,
+    dueTomorrow: 0,
+    later: 0,
+    unscheduled: 0,
+    upcomingDays: upcomingKeys.map((date) => ({ date, count: 0 })),
+  });
+  const addToShipBy = (buckets, shipByDate, amount) => {
+    if (!shipByDate) buckets.unscheduled += amount;
+    else if (shipByDate < todayKey) buckets.overdue += amount;
+    else if (shipByDate === todayKey) buckets.dueToday += amount;
+    else if (shipByDate === tomorrowKey) buckets.dueTomorrow += amount;
+    else {
+      const upcoming = buckets.upcomingDays.find((day) => day.date === shipByDate);
+      if (upcoming) upcoming.count += amount;
+      else buckets.later += amount;
+    }
+  };
+  // shipBy counts orders by their earliest ship-by date; shipByItems counts order item
+  // units (quantity) by each item's own ship-by date.
+  const shipBy = createShipByBuckets();
+  const shipByItems = createShipByBuckets();
+  for (const entry of itemShipBy) addToShipBy(shipByItems, entry.shipBy, entry.qty);
 
   for (const entry of byOrder.values()) {
     if (entry.methods.has("acrylic")) acrylicOrders += 1;
     if (entry.methods.has("printed")) printedOrders += 1;
     if (entry.needsTag) needsTagOrders += 1;
 
-    if (!entry.earliestShipBy) shipBy.unscheduled += 1;
-    else if (entry.earliestShipBy < todayKey) shipBy.overdue += 1;
-    else if (entry.earliestShipBy === todayKey) shipBy.dueToday += 1;
-    else if (entry.earliestShipBy === tomorrowKey) shipBy.dueTomorrow += 1;
-    else {
-      const upcoming = shipBy.upcomingDays.find((day) => day.date === entry.earliestShipBy);
-      if (upcoming) upcoming.count += 1;
-      else shipBy.later += 1;
-    }
+    addToShipBy(shipBy, entry.earliestShipBy, 1);
   }
 
   return {
@@ -492,6 +508,7 @@ export function aggregateOpenQueue({
     printedOrders,
     needsTagOrders,
     shipBy,
+    shipByItems,
   };
 }
 
