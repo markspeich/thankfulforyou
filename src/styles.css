@@ -5677,6 +5677,13 @@ img.database-order-row-thumbnail {
   color: var(--muted);
 }
 
+.dashboard-kpi-value-secondary {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .dashboard-kpi-value {
   font-size: 1.55rem;
   font-weight: 700;

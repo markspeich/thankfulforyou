@@ -564,11 +564,13 @@ export function createDashboardWorkspace({
     });
 
     const comparisonLabel = data?.period?.comparisonLabel || "vs. prior period";
-    const urgentCount = (queue.shipBy?.overdue || 0) + (queue.shipBy?.dueToday || 0);
-    const urgentLabel = queue.shipBy?.overdue > 0
-      ? `${queue.shipBy.overdue} overdue`
-      : `${queue.shipBy?.dueToday || 0} due today`;
-    const urgentClass = queue.shipBy?.overdue > 0 ? "is-negative" : urgentCount > 0 ? "is-warning" : "is-neutral";
+    // Matches the ship-by tiles, which count units.
+    const urgentShipBy = queue.shipByItems || queue.shipBy || {};
+    const urgentCount = (urgentShipBy.overdue || 0) + (urgentShipBy.dueToday || 0);
+    const urgentLabel = urgentShipBy.overdue > 0
+      ? `${formatInteger(urgentShipBy.overdue)} units overdue`
+      : `${formatInteger(urgentShipBy.dueToday || 0)} units due today`;
+    const urgentClass = urgentShipBy.overdue > 0 ? "is-negative" : urgentCount > 0 ? "is-warning" : "is-neutral";
     const unitsPerOrder = kpis.orders > 0 ? (kpis.units / kpis.orders).toFixed(2) : "0.00";
 
     const noSalesSyncedYet = Boolean(
@@ -828,7 +830,10 @@ export function createDashboardWorkspace({
               <span class="dashboard-kpi-label">Open Queue</span>
               <span class="dashboard-delta ${urgentClass}">${escapeHtml(urgentLabel)}</span>
             </div>
-            <div id="dashboardKpiQueue" class="dashboard-kpi-value">${escapeHtml(formatInteger(queue.openOrders))} orders</div>
+            <div class="dashboard-kpi-value">
+              <span id="dashboardKpiQueue">${escapeHtml(formatInteger(queue.openOrders))} orders</span>
+              <span class="dashboard-kpi-value-secondary">· <span id="dashboardKpiQueueUnits">${escapeHtml(formatInteger(queue.openUnits))} units</span></span>
+            </div>
             <p class="dashboard-kpi-sub">${escapeHtml(formatInteger(queue.acrylicOrders))} Acrylic · ${escapeHtml(formatInteger(queue.printedOrders))} 3D Printed · ${escapeHtml(formatInteger(queue.needsTagOrders))} Needs Tag</p>
           </article>
         </section>

@@ -149,6 +149,10 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await expect(dashboard.locator("#dashboardKpiRevenue")).toHaveText("$1,245");
   await expect(dashboard.locator("#dashboardKpiOrders")).toHaveText("58");
   await expect(dashboard.locator("#dashboardKpiQueue")).toHaveText("12 orders");
+  await expect(dashboard.locator("#dashboardKpiQueueUnits")).toHaveText("16 units");
+  if (process.env.QUEUE_SHOT) {
+    await dashboard.locator(".dashboard-kpi-card").last().screenshot({ path: process.env.QUEUE_SHOT });
+  }
   await expect(dashboard.locator(".dashboard-urgency-tile span")).toHaveText([
     "Overdue", "Today", "Tomorrow", "Tue Dec 22", "Wed Dec 23", "After",
   ]);
