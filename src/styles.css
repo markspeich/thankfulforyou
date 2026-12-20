@@ -5954,7 +5954,7 @@ img.database-order-row-thumbnail {
 
 .dashboard-urgency-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -5974,6 +5974,12 @@ img.database-order-row-thumbnail {
   font-size: 1.1rem;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+}
+
+.dashboard-urgency-hint {
+  font-size: 0.7rem;
+  color: var(--muted);
+  opacity: 0.8;
 }
 
 .dashboard-urgency-tile strong.is-error { color: #b42318; }

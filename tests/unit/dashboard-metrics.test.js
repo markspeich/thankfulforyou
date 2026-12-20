@@ -116,6 +116,9 @@ describe("Dashboard metrics aggregation & API", () => {
         { id: "i1", order_number: "9001", quantity: 2, ship_by_date: "2026-12-15", production_tags: ["Laser Cut Acrylic"] },
         { id: "i2", order_number: "9002", quantity: 1, ship_by_date: "2026-12-16", production_tags: ["3d Printed"] },
         { id: "i3", order_number: "9003", quantity: 1, ship_by_date: "2026-12-17", production_tags: [] },
+        { id: "i4", order_number: "9004", quantity: 1, ship_by_date: "2026-12-18", production_tags: ["3d Printed"] },
+        { id: "i5", order_number: "9005", quantity: 1, ship_by_date: "2026-12-19", production_tags: ["3d Printed"] },
+        { id: "i6", order_number: "9006", quantity: 1, ship_by_date: "2026-12-20", production_tags: ["3d Printed"] },
       ],
       listingMethods: new Map(),
       todayKey: windows.localTodayKey,
@@ -145,12 +148,22 @@ describe("Dashboard metrics aggregation & API", () => {
     expect(metrics.productionLines.printed).toEqual({ revenueCents: 2000, units: 1 });
     expect(metrics.topProducts[0]).toMatchObject({ title: "Custom Acrylic Reel", revenueCents: 3000, units: 2 });
     expect(metrics.queue).toEqual({
-      openOrders: 3,
-      openUnits: 4,
+      openOrders: 6,
+      openUnits: 7,
       acrylicOrders: 1,
-      printedOrders: 1,
+      printedOrders: 4,
       needsTagOrders: 1,
-      shipBy: { overdue: 1, dueToday: 1, dueTomorrow: 1, later: 0, unscheduled: 0 },
+      shipBy: {
+        overdue: 1,
+        dueToday: 1,
+        dueTomorrow: 1,
+        later: 1,
+        unscheduled: 0,
+        upcomingDays: [
+          { date: "2026-12-18", count: 1 },
+          { date: "2026-12-19", count: 1 },
+        ],
+      },
     });
   });
 

@@ -97,7 +97,7 @@ function sampleMetrics({ range = "30d", startDate = null, endDate = null, channe
       acrylicOrders: 8,
       printedOrders: 3,
       needsTagOrders: 1,
-      shipBy: { overdue: 0, dueToday: 3, dueTomorrow: 4, later: 5, unscheduled: 0 },
+      shipBy: { overdue: 1, dueToday: 3, dueTomorrow: 4, later: 5, unscheduled: 0, upcomingDays: [{ date: "2026-12-22", count: 2 }, { date: "2026-12-23", count: 1 }] },
     },
     jobs: {
       orderImport: { status: "completed", finishedAt: new Date().toISOString(), summary: { etsy: { imported: 1 }, amazon: { importedItems: 2 } } },
@@ -148,6 +148,13 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await expect(dashboard.locator("#dashboardKpiRevenue")).toHaveText("$1,245");
   await expect(dashboard.locator("#dashboardKpiOrders")).toHaveText("58");
   await expect(dashboard.locator("#dashboardKpiQueue")).toHaveText("12 orders");
+  await expect(dashboard.locator(".dashboard-urgency-tile span")).toHaveText([
+    "Overdue", "Today", "Tomorrow", "Tue Dec 22", "Wed Dec 23", "After",
+  ]);
+  await expect(dashboard.locator(".dashboard-urgency-tile strong")).toHaveText(["1", "3", "4", "2", "1", "5"]);
+  if (process.env.URGENCY_SHOT) {
+    await dashboard.locator(".dashboard-health-card").screenshot({ path: process.env.URGENCY_SHOT });
+  }
 
   // Dashboard refresh icon matches the Orders page refresh icon.
   const ordersRefreshPaths = await page.locator("#refreshOrdersButton svg path").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("d")));

@@ -456,7 +456,18 @@ export function aggregateOpenQueue({
   let acrylicOrders = 0;
   let printedOrders = 0;
   let needsTagOrders = 0;
-  const shipBy = { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0 };
+  const shipBy = { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0, upcomingDays: [] };
+  // The two calendar days after tomorrow get their own tiles (named by weekday in the UI);
+  // anything past them counts as "later".
+  const upcomingKeys = [];
+  if (typeof tomorrowKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(tomorrowKey)) {
+    const [y, m, d] = tomorrowKey.split("-").map(Number);
+    for (let offset = 1; offset <= 2; offset += 1) {
+      const next = new Date(Date.UTC(y, m - 1, d + offset));
+      upcomingKeys.push(next.toISOString().slice(0, 10));
+    }
+  }
+  shipBy.upcomingDays = upcomingKeys.map((date) => ({ date, count: 0 }));
 
   for (const entry of byOrder.values()) {
     if (entry.methods.has("acrylic")) acrylicOrders += 1;
@@ -467,7 +478,11 @@ export function aggregateOpenQueue({
     else if (entry.earliestShipBy < todayKey) shipBy.overdue += 1;
     else if (entry.earliestShipBy === todayKey) shipBy.dueToday += 1;
     else if (entry.earliestShipBy === tomorrowKey) shipBy.dueTomorrow += 1;
-    else shipBy.later += 1;
+    else {
+      const upcoming = shipBy.upcomingDays.find((day) => day.date === entry.earliestShipBy);
+      if (upcoming) upcoming.count += 1;
+      else shipBy.later += 1;
+    }
   }
 
   return {

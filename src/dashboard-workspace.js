@@ -264,6 +264,40 @@ function renderDeltaBadge(pct) {
   return `<span class="dashboard-delta ${cls}">${num >= 0 ? "+" : ""}${num.toFixed(1)}%</span>`;
 }
 
+const URGENCY_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const URGENCY_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function parseUrgencyDateKey(key) {
+  if (typeof key !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return null;
+  const [year, month, day] = key.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function renderShipByTiles(shipBy = {}) {
+  const upcoming = Array.isArray(shipBy.upcomingDays) ? shipBy.upcomingDays.slice(0, 2) : [];
+  const tiles = [
+    { label: "Overdue", count: shipBy.overdue, tone: shipBy.overdue > 0 ? "is-error" : "" },
+    { label: "Today", count: shipBy.dueToday, tone: shipBy.dueToday > 0 ? "is-warning" : "" },
+    { label: "Tomorrow", count: shipBy.dueTomorrow, tone: "" },
+  ];
+  for (const day of upcoming) {
+    const date = parseUrgencyDateKey(day?.date);
+    tiles.push({
+      label: date ? URGENCY_WEEKDAYS[date.getUTCDay()] : "Upcoming",
+      hint: date ? `${URGENCY_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}` : "",
+      count: day?.count,
+      tone: "",
+    });
+  }
+  tiles.push({ label: "After", count: shipBy.later, tone: "" });
+  return tiles.map((tile) => `
+                <div class="dashboard-urgency-tile">
+                  <span>${escapeHtml(tile.label)}${tile.hint ? ` <small class="dashboard-urgency-hint">${escapeHtml(tile.hint)}</small>` : ""}</span>
+                  <strong class="${tile.tone}">${escapeHtml(formatInteger(tile.count || 0))}</strong>
+                </div>`).join("");
+}
+
 function renderJobPill(job) {
   if (!job) {
     return `<span class="dashboard-job-pill is-idle">Not run yet</span>`;
@@ -500,7 +534,7 @@ export function createDashboardWorkspace({
       acrylicOrders: 0,
       printedOrders: 0,
       needsTagOrders: 0,
-      shipBy: { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0 },
+      shipBy: { overdue: 0, dueToday: 0, dueTomorrow: 0, later: 0, unscheduled: 0, upcomingDays: [] },
     };
     const channels = data?.channels || {
       etsy: { revenueCents: 0, orders: 0, units: 0 },
@@ -947,22 +981,7 @@ export function createDashboardWorkspace({
             <div class="dashboard-health-section">
               <p class="dashboard-health-label">Ship-By Urgency (Open Orders)</p>
               <div class="dashboard-urgency-grid">
-                <div class="dashboard-urgency-tile">
-                  <span>Overdue</span>
-                  <strong class="${queue.shipBy.overdue > 0 ? "is-error" : ""}">${escapeHtml(formatInteger(queue.shipBy.overdue))}</strong>
-                </div>
-                <div class="dashboard-urgency-tile">
-                  <span>Due Today</span>
-                  <strong class="${queue.shipBy.dueToday > 0 ? "is-warning" : ""}">${escapeHtml(formatInteger(queue.shipBy.dueToday))}</strong>
-                </div>
-                <div class="dashboard-urgency-tile">
-                  <span>Due Tomorrow</span>
-                  <strong>${escapeHtml(formatInteger(queue.shipBy.dueTomorrow))}</strong>
-                </div>
-                <div class="dashboard-urgency-tile">
-                  <span>Later</span>
-                  <strong>${escapeHtml(formatInteger(queue.shipBy.later))}</strong>
-                </div>
+                ${renderShipByTiles(queue.shipBy)}
               </div>
             </div>
 
