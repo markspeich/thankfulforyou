@@ -6,7 +6,7 @@ import {
   keychainNameFor,
   keychainTitleFor,
 } from "../../src/keychains/keychain-orders.js";
-import { resolveProductionMethod } from "../../src/production-method.js";
+import { itemNeedsProductionTag, resolveProductionMethod } from "../../src/production-method.js";
 
 describe("keychain names", () => {
   it("prefers the operator's correction, then the design text", () => {
@@ -85,6 +85,13 @@ describe("production method", () => {
 
   it("asks the operator when there is neither", () => {
     expect(resolveProductionMethod({ productionTags: null })).toMatchObject({ method: null, needsChoice: true, tagState: "unchecked" });
+  });
+
+  it("flags only items with no production tag as needing one", () => {
+    expect(itemNeedsProductionTag("untagged")).toBe(true);
+    expect(itemNeedsProductionTag("unchecked")).toBe(true);
+    expect(itemNeedsProductionTag("tagged")).toBe(false);
+    expect(itemNeedsProductionTag("conflict")).toBe(false);
   });
 });
 

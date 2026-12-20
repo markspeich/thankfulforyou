@@ -118,7 +118,7 @@ describe("Dashboard metrics aggregation & API", () => {
         { id: "i3", order_number: "9003", quantity: 1, ship_by_date: "2026-12-17", production_tags: [] },
         { id: "i4", order_number: "9004", quantity: 1, ship_by_date: "2026-12-18", production_tags: ["3d Printed"] },
         { id: "i5", order_number: "9005", quantity: 1, ship_by_date: "2026-12-19", production_tags: ["3d Printed"] },
-        { id: "i6", order_number: "9006", quantity: 1, ship_by_date: "2026-12-20", production_tags: ["3d Printed"] },
+        { id: "i6", order_number: "9006", quantity: 1, ship_by_date: "2026-12-20", production_tags: ["3d Printed", "Laser Cut Acrylic"] },
       ],
       listingMethods: new Map(),
       todayKey: windows.localTodayKey,
@@ -151,7 +151,7 @@ describe("Dashboard metrics aggregation & API", () => {
       openOrders: 6,
       openUnits: 7,
       acrylicOrders: 1,
-      printedOrders: 4,
+      printedOrders: 3,
       needsTagOrders: 1,
       shipBy: {
         overdue: 1,

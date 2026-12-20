@@ -52,3 +52,13 @@ export function resolveProductionMethod({ productionTags = null, listingMethod =
   }
   return { method: null, source: null, tagState, needsChoice: true };
 }
+
+/**
+ * Whether an item should be flagged as needing a production tag: only when it
+ * has none (or its tags have not been read from ShipStation yet). An item
+ * tagged both ways is a mixed order, since ShipStation tags are per order,
+ * so it is not flagged.
+ */
+export function itemNeedsProductionTag(tagState) {
+  return tagState === "untagged" || tagState === "unchecked";
+}

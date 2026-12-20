@@ -97,7 +97,7 @@ import {
   refreshOrderProductionTags,
   updateOrderItemLifecycleStatus,
 } from "./orders-api.js";
-import { PRODUCTION_METHOD_LABELS, resolveProductionMethod } from "./production-method.js";
+import { itemNeedsProductionTag, PRODUCTION_METHOD_LABELS, resolveProductionMethod } from "./production-method.js";
 import {
   beginEtsyAuthorization,
   fetchEtsyConnection,
@@ -7560,8 +7560,7 @@ function createDatabaseOrderProductionCell(order) {
   const items = getDatabaseOrderItems(order);
   const resolved = items.map(getDatabaseOrderItemProduction);
   const methods = [...new Set(resolved.map((entry) => entry.method).filter(Boolean))];
-  const missingTag = resolved.some((entry) => entry.tagState !== "tagged");
-  const conflict = resolved.some((entry) => entry.tagState === "conflict");
+  const missingTag = resolved.some((entry) => itemNeedsProductionTag(entry.tagState));
   const wrap = document.createElement("span");
   wrap.className = "database-order-production";
   const label = document.createElement("span");
@@ -7572,12 +7571,10 @@ function createDatabaseOrderProductionCell(order) {
   if (missingTag) {
     const warning = document.createElement("span");
     warning.className = "database-order-tag-warning";
-    const reason = conflict
-      ? "Tagged both Laser Cut Acrylic and 3d Printed in ShipStation"
-      : resolved.some((entry) => entry.tagState === "unchecked")
-        ? "ShipStation production tag not checked yet; press Import"
-        : "No production tag in ShipStation";
-    warning.textContent = conflict ? "⚠ Both tags" : "⚠ No tag";
+    const reason = resolved.some((entry) => entry.tagState === "unchecked")
+      ? "ShipStation production tag not checked yet; press Import"
+      : "No production tag in ShipStation";
+    warning.textContent = "⚠ No tag";
     warning.title = `${reason}.${methods.length ? " Using the listing's saved method." : ""}`;
     warning.setAttribute("aria-label", warning.title);
     wrap.append(warning);

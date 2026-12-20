@@ -1,5 +1,5 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
-import { resolveProductionMethod } from "../../src/production-method.js";
+import { itemNeedsProductionTag, resolveProductionMethod } from "../../src/production-method.js";
 import { SCHEDULED_ORDER_IMPORT_JOB_NAME } from "./marketplace-import-runner.js";
 import { SCHEDULED_SALES_SYNC_JOB_NAME } from "./sales-sync-service.js";
 
@@ -436,7 +436,7 @@ export function aggregateOpenQueue({
       listingMethod,
     });
     const method = resolved?.method === "acrylic" || resolved?.method === "printed" ? resolved.method : "unknown";
-    const needsTag = resolved?.tagState !== "tagged";
+    const needsTag = itemNeedsProductionTag(resolved?.tagState);
 
     const entry = byOrder.get(orderKey) || {
       methods: new Set(),
