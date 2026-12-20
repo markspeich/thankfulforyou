@@ -16,6 +16,7 @@
     "db:prod:orders:count": "node tools/db_admin/order_data.mjs orders:count --target=production",
     "db:prod:orders:purge": "node tools/db_admin/order_data.mjs orders:purge --target=production",
     "db:prod:order:inspect": "node tools/db_admin/order_inspect.mjs",
+    "db:prod:orders:open-report": "node tools/db_admin/open_orders_report.mjs",
     "db:etsy:attempts": "node tools/db_admin/etsy_import_attempts.mjs",
     "db:prod:migrations:check": "node tools/check_migration_drift.mjs",
     "sales:backfill:2026": "node tools/run_with_supabase_env.mjs --env remote -- node tools/backfill_sales_metrics.mjs --since=2026-01-01",
