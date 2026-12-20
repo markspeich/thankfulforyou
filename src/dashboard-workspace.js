@@ -979,7 +979,7 @@ export function createDashboardWorkspace({
             </div>
 
             <div class="dashboard-health-section">
-              <p class="dashboard-health-label">Ship-By Urgency (Open Order Items)</p>
+              <p class="dashboard-health-label">Ship-By Urgency (Open Units)</p>
               <div class="dashboard-urgency-grid">
                 ${renderShipByTiles(queue.shipByItems || queue.shipBy)}
               </div>
