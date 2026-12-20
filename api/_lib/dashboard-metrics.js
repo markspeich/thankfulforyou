@@ -422,9 +422,12 @@ export function aggregateOpenQueue({
   let openUnits = 0;
 
   for (const item of openOrderItems) {
-    const orderKey = (typeof item.order_number === "string" && item.order_number.trim())
-      ? `order:${item.order_number.trim()}`
-      : `item:${item.id}`;
+    // Items added by hand to a batch have no marketplace order number. They
+    // are not orders waiting to ship, so they stay out of the queue and its
+    // Needs Tag count, which keeps it in step with ShipStation.
+    const orderNumber = typeof item.order_number === "string" ? item.order_number.trim() : "";
+    if (!orderNumber) continue;
+    const orderKey = `order:${orderNumber}`;
     const qty = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
     openUnits += qty;
 

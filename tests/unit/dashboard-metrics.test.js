@@ -119,6 +119,9 @@ describe("Dashboard metrics aggregation & API", () => {
         { id: "i4", order_number: "9004", quantity: 1, ship_by_date: "2026-12-18", production_tags: ["3d Printed"] },
         { id: "i5", order_number: "9005", quantity: 1, ship_by_date: "2026-12-19", production_tags: ["3d Printed"] },
         { id: "i6", order_number: "9006", quantity: 1, ship_by_date: "2026-12-20", production_tags: ["3d Printed", "Laser Cut Acrylic"] },
+        // Hand-added batch items have no order number and are left out.
+        { id: "m1", order_number: null, quantity: 1, ship_by_date: null, production_tags: null },
+        { id: "m2", order_number: "  ", quantity: 2, ship_by_date: null, production_tags: null },
       ],
       listingMethods: new Map(),
       todayKey: windows.localTodayKey,
