@@ -1305,22 +1305,40 @@ select {
 .customer-font-selection {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 3px 2px 9px;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 
 .customer-font-map-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 26px;
-  padding: 3px 8px;
+  min-height: 22px;
+  padding: 2px 8px;
+  white-space: nowrap;
   color: #315c70;
   font-size: 0.76rem;
   font-weight: 750;
   background: #f4f8fa;
   border: 1px solid #cbdce4;
   border-radius: 999px;
+}
+
+.customer-font-map-button:has(svg) {
+  padding: 2px 5px;
+  background: none;
+  border-color: transparent;
+}
+
+.customer-font-map-button:has(svg):hover {
+  background: #edf7f7;
+  border-color: #8fc2c0;
 }
 
 .customer-font-map-button svg {
@@ -1770,9 +1788,10 @@ h2 {
 }
 
 .customer-font-selections {
-  display: grid;
-  gap: 3px;
-  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 6px 8px;
   color: var(--muted);
   font-size: 0.78rem;
   font-weight: 600;
@@ -2356,15 +2375,22 @@ button:disabled {
 }
 
 .editor-top-card {
+  container: order-card / inline-size;
   margin-top: 4px;
   padding: 0;
 }
 
+/* The order details sit in several wrappers; display: contents puts them all on this one grid. */
 .editor-top-grid {
   display: grid;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-  gap: 16px;
-  padding: 14px;
+  grid-template-columns: auto auto minmax(206px, 0.58fr) minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  grid-template-areas:
+    "title title title text"
+    "image amazon details text"
+    "image amazon fonts fonts";
+  gap: 8px 0;
+  padding: 12px 14px;
   background: #fbfcfd;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -2377,12 +2403,79 @@ button:disabled {
   gap: 12px;
 }
 
+.top-card-section.top-card-reference,
+.top-card-reference .listing-reference-card:not(.is-hidden),
+.top-card-reference .listing-reference-meta {
+  display: contents;
+}
+
+.top-card-reference .listing-reference-header {
+  grid-area: title;
+}
+
+.top-card-reference .listing-reference-image {
+  grid-area: image;
+  margin-right: 14px;
+}
+
+.top-card-reference .amazon-preview-figure {
+  grid-area: amazon;
+  margin-right: 14px;
+}
+
+.top-card-reference:has(.amazon-preview-figure:not([hidden])) .listing-reference-image {
+  width: 64px;
+}
+
+.top-card-reference .listing-reference-details {
+  grid-area: details;
+  align-content: start;
+}
+
+.top-card-reference .order-metadata-row {
+  grid-template-columns: 78px minmax(0, 1fr) auto;
+}
+
+.top-card-reference .customer-font-selections {
+  grid-area: fonts;
+}
+
 .top-card-text {
+  grid-area: text;
+  margin-left: 14px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .top-card-text .field {
   min-width: 0;
+}
+
+@container order-card (max-width: 700px) {
+  .editor-top-grid {
+    grid-template-columns: auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr auto;
+    grid-template-areas:
+      "title title title"
+      "image amazon details"
+      "image amazon fonts"
+      "text text text";
+  }
+
+  .top-card-text {
+    margin-left: 0;
+  }
+}
+
+@container order-card (max-width: 460px) {
+  .editor-top-grid {
+    grid-template-rows: auto;
+    grid-template-areas:
+      "title title title"
+      "image amazon ."
+      "details details details"
+      "fonts fonts fonts"
+      "text text text";
+  }
 }
 
 .listing-reference-header {
@@ -2595,10 +2688,11 @@ button:disabled {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 12px;
   min-height: 0;
   min-width: 0;
+  overflow-y: auto;
 }
 
 .line-controls-rail {
@@ -2910,8 +3004,8 @@ button:disabled {
 
 .preview-workspace {
   display: grid;
-  grid-row: 3;
-  grid-template-rows: minmax(440px, 1fr) auto;
+  grid-row: 2;
+  grid-template-rows: minmax(320px, 1fr) auto;
   height: 100%;
   align-self: stretch;
   min-height: 0;
@@ -4595,7 +4689,6 @@ img.database-order-row-thumbnail {
     grid-template-rows: minmax(0, 1fr);
   }
 
-  .editor-top-grid,
   .editor-workspace {
     grid-template-columns: 1fr;
   }

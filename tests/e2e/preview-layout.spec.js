@@ -3828,6 +3828,31 @@ test(PRODUCTION_BATCH_AMAZON_FONT_TEST_TITLE, async ({ page }) => {
   ].join(""));
   await expect(page.locator('.line-control-card[data-line-index="0"] select[data-setting="fontId"]')).toHaveValue("skywalk");
   await expect(page.locator('.line-control-card[data-line-index="1"] select[data-setting="fontId"]')).toHaveValue("somekind");
+
+  const box = (selector) => page.locator(selector).boundingBox();
+  await page.setViewportSize({ width: 1920, height: 912 });
+  const details = await box(".listing-reference-details");
+  const text = await box("#textInput");
+  expect(details.x + details.width).toBeLessThanOrEqual(text.x);
+  expect((await box(".editor-top-card")).height).toBeLessThan(240);
+  const status = await box("#connectionStatus");
+  expect(status.y + status.height).toBeLessThanOrEqual(912);
+  const expectGuideLabelsInsidePanel = () => expect.poll(() => page.evaluate(() => {
+    const panel = document.querySelector(".preview-panel").getBoundingClientRect();
+    return Array.from(document.querySelectorAll("#preview .preview-guide-label, #preview .preview-guide-box")).every((node) => {
+      const rect = node.getBoundingClientRect();
+      return rect.top >= panel.top && rect.bottom <= panel.bottom && rect.left >= panel.left && rect.right <= panel.right;
+    });
+  })).toBe(true);
+  await expectGuideLabelsInsidePanel();
+
+  await page.setViewportSize({ width: 1536, height: 730 });
+  const narrowDetails = await box(".listing-reference-details");
+  const narrowText = await box("#textInput");
+  const narrowNotes = await box("#customNotesInput");
+  expect(narrowText.y).toBeGreaterThan(narrowDetails.y + narrowDetails.height);
+  expect(narrowNotes.y).toBe(narrowText.y);
+  await expectGuideLabelsInsidePanel();
 });
 
 test(FONT_ALIAS_DIALOG_TEST_TITLE, async ({ page }) => {

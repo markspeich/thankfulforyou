@@ -221,6 +221,8 @@ const PREVIEW_INNER_GUIDE_HEIGHT_MM = 1.1 * 25.4;
 const PREVIEW_INNER_GUIDE_INSET_X_MM = (PREVIEW_BOX_WIDTH_MM - PREVIEW_INNER_GUIDE_WIDTH_MM) / 2;
 const PREVIEW_INNER_GUIDE_INSET_Y_MM = (PREVIEW_BOX_HEIGHT_MM - PREVIEW_INNER_GUIDE_HEIGHT_MM) / 2;
 const DEFAULT_ZOOM = 3;
+// Room the automatic zoom keeps around the size guide for its labels and the backing border.
+const PREVIEW_FIT_INSETS_MM = { top: 5.5, right: 6.5, bottom: 4.5, left: 4.5 };
 const DEFAULT_WELD_EXPORTED_DESIGN = true;
 const DEFAULT_UPPERCASE_TEXT = false;
 const TEXT_HEIGHT_MIN_MM = 5;
@@ -619,6 +621,7 @@ const OUTLINE_BRIDGE_SAFETY_MM = 1 / (PX_PER_MM * MASK_SCALE);
 const measuredLineCache = new Map();
 let lastLayout = null;
 let zoom = DEFAULT_ZOOM;
+let previewZoomIsManual = false;
 let previewMiddlePan = null;
 const previewTouchPointers = new Map();
 let previewPinchState = null;
@@ -9688,7 +9691,43 @@ function updateZoom(nextZoom, anchor = null) {
   }
 }
 
+function getPreviewFitRegionMm() {
+  const { previewBoxX, previewBoxY, guide } = lastLayout;
+  const { top, right, bottom, left } = PREVIEW_FIT_INSETS_MM;
+  return {
+    x: previewBoxX - left,
+    y: previewBoxY - top,
+    width: guide.maxWidthMm + left + right,
+    height: guide.maxHeightMm + top + bottom,
+  };
+}
+
+/** Shrinks the preview until the guide and its labels fit the panel, unless the operator chose a zoom. */
+function updateAutomaticZoom() {
+  if (previewZoomIsManual || !lastLayout?.guide || !previewPanel.clientWidth || !previewPanel.clientHeight) {
+    updateZoom(zoom);
+    return;
+  }
+
+  const region = getPreviewFitRegionMm();
+  updateZoom(Math.min(
+    DEFAULT_ZOOM,
+    previewPanel.clientWidth / (region.width * PX_PER_MM),
+    previewPanel.clientHeight / (region.height * PX_PER_MM),
+  ));
+}
+
 function centerPreviewViewport() {
+  if (!previewZoomIsManual && lastLayout?.guide) {
+    const region = getPreviewFitRegionMm();
+    const scale = PX_PER_MM * zoom;
+    const panelRect = previewPanel.getBoundingClientRect();
+    const previewRect = preview.getBoundingClientRect();
+    previewPanel.scrollLeft += previewRect.left - panelRect.left + (region.x + region.width / 2) * scale - panelRect.width / 2;
+    previewPanel.scrollTop += previewRect.top - panelRect.top + (region.y + region.height / 2) * scale - panelRect.height / 2;
+    return;
+  }
+
   const hasLayout = Boolean(lastLayout);
   const previewWidthMm = hasLayout ? lastLayout.previewWidthMm : DEFAULT_PREVIEW_WIDTH_MM;
   const previewHeightMm = hasLayout ? lastLayout.previewHeightMm : DEFAULT_PREVIEW_HEIGHT_MM;
@@ -9779,6 +9818,7 @@ function updatePreviewPinchState() {
   }
 
   if (previewPinchState) {
+    previewZoomIsManual = true;
     updateZoom(zoom * (nextPinch.distance / previewPinchState.distance), nextPinch.anchor);
   }
 
@@ -9884,7 +9924,7 @@ function renderPreviewGuideOnly() {
     previewBoxY,
     guide,
   };
-  updateZoom(zoom);
+  updateAutomaticZoom();
   appendPreviewGuide(previewBoxX, previewBoxY, guide);
   updateConnectionStatus("pending", "Connectedness pending", "Enter text to analyze whether the face layer cuts as one acrylic piece.");
 }
@@ -11316,6 +11356,7 @@ function getCustomerFontResolutionDisplay(selection) {
     font,
     label: archived ? `${displayName} — archived` : displayName,
     resolved: true,
+    archived,
   };
 }
 
@@ -11878,7 +11919,12 @@ function renderCustomerFontSelections(order) {
     row.className = "customer-font-selection";
     const display = getCustomerFontResolutionDisplay(selection);
     const copy = document.createElement("span");
-    copy.textContent = `${formatCustomerFontSelection(selection)} (${display.label})`;
+    const mapping = document.createElement("span");
+    mapping.textContent = ` (${display.label})`;
+    // A working mapping is already shown in the line's Font control; only problems need the space.
+    mapping.classList.toggle("visually-hidden", display.resolved && !display.archived);
+    copy.append(formatCustomerFontSelection(selection), mapping);
+    row.title = copy.textContent;
     const action = document.createElement("button");
     action.type = "button";
     action.className = "customer-font-map-button";
@@ -15167,7 +15213,7 @@ function renderPreviewFromLayout(layout) {
 
   preview.replaceChildren();
   preview.setAttribute("viewBox", `0 0 ${frame.previewWidthMm} ${frame.previewHeightMm}`);
-  updateZoom(zoom);
+  updateAutomaticZoom();
 
   const backingLayer = analysis && !useRasterTextPreview
     ? makeSvgElement("path", {
@@ -16697,8 +16743,14 @@ previewPanel.addEventListener("wheel", (event) => {
     y: event.clientY - rect.top,
   };
   const direction = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+  previewZoomIsManual = true;
   updateZoom(zoom * direction, anchor);
 }, { passive: false });
+new ResizeObserver(() => {
+  if (!previewZoomIsManual) {
+    updateAutomaticZoom();
+  }
+}).observe(previewPanel);
 window.addEventListener("mousemove", updatePreviewMiddlePan);
 window.addEventListener("mouseup", (event) => {
   if (event.button === 1) {
