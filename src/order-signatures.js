@@ -1,3 +1,5 @@
+import { isNoSizeGuideId } from "./bounding-size-presets.js";
+
 function normalizeLines(lines) {
   return Array.isArray(lines) ? lines : [];
 }
@@ -130,6 +132,11 @@ function resolvedFontAssetPath(fingerprint) {
 }
 
 export function cachedBuildMatchesResolvedFontAssets(cachedBuild, settings = {}) {
+  // Size guide None ignores design text, so its build has no letters to check.
+  if (isNoSizeGuideId(settings.boundingSizePresetId)) {
+    return true;
+  }
+
   const expectedPaths = new Map();
   for (const line of normalizeLines(settings.lines)) {
     if (line?.kind === "fixedSvg") {

@@ -183,6 +183,17 @@ describe("order signatures", () => {
     })).toBe(false);
   });
 
+  it("accepts a size guide None build with no letters even when leftover text lines remain", () => {
+    const settings = {
+      text: "Leftover",
+      boundingSizePresetId: "none",
+      lines: [{ fontId: "candlepin", fontAssetFingerprint: "candlepin|1|public/fonts/Candlepin-Laser.otf" }],
+    };
+    const build = { layout: { letters: [] }, analysis: {} };
+    expect(cachedBuildMatchesResolvedFontAssets(build, settings)).toBe(true);
+    expect(cachedBuildMatchesResolvedFontAssets(build, { ...settings, boundingSizePresetId: "size-2-2x1-5" })).toBe(false);
+  });
+
   it("requires corrected font resolution before reusing uploaded-font geometry", () => {
     const fontPath = "https://example.com/fonts/upload.ttf";
     const settings = { lines: [{ fontId: "uploaded", fontAssetFingerprint: `uploaded|1|${fontPath}` }] };
