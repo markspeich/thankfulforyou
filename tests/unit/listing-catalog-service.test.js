@@ -77,6 +77,24 @@ describe("listing catalog refresh", () => {
     const { service: missing } = setup({ getConnectionStatus: async () => null });
     expect((await missing.describe({ workspaceId: "w" })).etsyReconnect).toContain("not connected");
   });
+  it("hides private listings, including sold ones that only ShipStation still has", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const products = ["44444444", "55555555", "66666666", "SKU"].map((sku) => ({ productId: sku, sku, name: sku }));
+    const { service, etsyClient } = setup({
+      etsyListings: [{ listing_id: 44444444, title: "Private", skus: [], is_private: true }, { listing_id: 1, title: "One", skus: [] }],
+      createShipStation: () => ({ listProducts: async () => products }),
+    });
+    const ended = [{ listing_id: 55555555, title: "Sold private", is_private: true }, { listing_id: 66666666, title: "Ended", is_private: false }];
+    etsyClient.getListingsWithImages.mockImplementation(async ({ listingIds }) => ended.filter((listing) => listingIds.includes(String(listing.listing_id))));
+    const visible = ["amazon:A", "etsy:1", "product:66666666", "product:SKU"];
+    const first = await service.refresh({ workspaceId: "w" });
+    expect(etsyClient.getListingsWithImages.mock.lastCall[0].listingIds).toEqual(["55555555", "66666666"]);
+    expect(first.rows.map((row) => row.key).sort()).toEqual(visible);
+    expect(first.etsyListings.map((listing) => listing.listingId)).toEqual(["1"]);
+    expect(first.warnings).toEqual([]);
+    etsyClient.getListingsWithImages.mockRejectedValue(new EtsyApiError("temporary"));
+    expect((await service.refresh({ workspaceId: "w" })).rows.map((row) => row.key).sort()).toEqual(visible);
+  });
   it("still lists Etsy products when photos cannot be read", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { service, etsyClient } = setup();

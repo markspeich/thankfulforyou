@@ -40,6 +40,15 @@ describe("catalog rows", () => {
     expect(rows.map((row) => row.key).sort()).toEqual(["etsy:2", "etsy:4540892669"]);
     expect(rows.find((row) => row.key === "etsy:4540892669")).toMatchObject({ sku: "4540892669", etsy: { forSale: true } });
   });
+  it("hides private listings and their products unless they have an Amazon listing or draft", () => {
+    const hidden = { ...etsy("11111111", []), isPrivate: true };
+    const ended = { ...etsy("22222222", []), isPrivate: true, isEnded: true };
+    const products = [product("11111111"), product("22222222"), product("33333333")];
+    expect(buildCatalogRows({ products, etsyListings: [hidden, ended] }).map((row) => row.sku)).toEqual(["33333333"]);
+    const kept = byKey(buildCatalogRows({ etsyListings: [hidden, ended], amazonListings: [amazon("A")], matches: [{ amazonSku: "A", etsyListingId: "22222222" }], drafts: [draft("d", "11111111")] }));
+    expect(kept["amazon:A"].etsy.forSale).toBe(false);
+    expect(kept["etsy:11111111"].draft.id).toBe("d");
+  });
   it("does not guess when several Etsy listings share a SKU", () => {
     const rows = byKey(buildCatalogRows({ products: [product("A")], etsyListings: [etsy("1", ["A"]), etsy("2", ["A"])], amazonListings: [amazon("A")] }));
     expect(Object.keys(rows).sort()).toEqual(["amazon:A", "etsy:1", "etsy:2"]);
