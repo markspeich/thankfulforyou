@@ -35,6 +35,11 @@ describe("catalog rows", () => {
     expect(separate["amazon:A"]).toMatchObject({ etsy: null, matchState: "not_on_etsy" });
     expect(separate["etsy:1"].amazon).toBeNull();
   });
+  it("joins a ShipStation product whose SKU is the Etsy listing ID, and uses that ID before a shared SKU", () => {
+    const rows = buildCatalogRows({ products: [product("4540892669")], etsyListings: [etsy("4540892669", []), etsy("2", ["4540892669"])] });
+    expect(rows.map((row) => row.key).sort()).toEqual(["etsy:2", "etsy:4540892669"]);
+    expect(rows.find((row) => row.key === "etsy:4540892669")).toMatchObject({ sku: "4540892669", etsy: { forSale: true } });
+  });
   it("does not guess when several Etsy listings share a SKU", () => {
     const rows = byKey(buildCatalogRows({ products: [product("A")], etsyListings: [etsy("1", ["A"]), etsy("2", ["A"])], amazonListings: [amazon("A")] }));
     expect(Object.keys(rows).sort()).toEqual(["amazon:A", "etsy:1", "etsy:2"]);
@@ -108,6 +113,9 @@ describe("marketplace normalizers", () => {
     expect(isSaleActive(sale, new Date("2026-11-30T12:00:00Z"))).toBe(false);
     expect(isSaleActive(sale, new Date("2026-12-31T12:00:00Z"))).toBe(true);
     expect(isSaleActive(sale, new Date("2027-01-02T00:00:00Z"))).toBe(false);
+  });
+  it("shows quotation marks and apostrophes that Etsy sends as codes", () => {
+    expect(normalizeEtsyListing({ listing_id: 1, title: "3.5&quot; I&#39;ve A &amp; B" }).title).toBe("3.5\" I've A & B");
   });
   it("reads Etsy money, SKUs, and the first photo", () => {
     expect(normalizeEtsyListing({ listing_id: 7, title: "Reel", skus: [" A ", "A", ""], price: { amount: 1899, divisor: 100 }, quantity: 3 }, [{ url_170x135: "https://i.etsystatic.com/x.jpg" }]))

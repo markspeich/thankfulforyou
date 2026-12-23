@@ -1,6 +1,8 @@
 // Pure helpers for the combined Listings page: they turn marketplace responses into
 // small records and join products, Etsy listings, and Amazon SKUs into page rows.
 
+import { normalizeImportedText } from "../../src/etsy-import.js";
+
 const MARKETPLACE = "ATVPDKIKX0DER";
 const PROBLEM_SEVERITIES = new Set(["ERROR", "WARNING"]);
 
@@ -20,7 +22,7 @@ export function normalizeEtsyListing(listing, images = []) {
   const price = listing.price && Number(listing.price.divisor) > 0 ? Math.round((Number(listing.price.amount) / Number(listing.price.divisor)) * 100) : null;
   return {
     listingId: String(listing.listing_id),
-    title: text(listing.title, 500),
+    title: text(normalizeImportedText(listing.title), 500),
     url: `https://www.etsy.com/listing/${listing.listing_id}`,
     skus: [...new Set(list(listing.skus).map((sku) => text(sku, 100)).filter(Boolean))],
     priceCents: Number.isFinite(price) ? price : null,
@@ -143,8 +145,9 @@ function createGroups() {
 /**
  * Builds one row per Amazon SKU, and one row for each remaining product or Etsy
  * listing. Links, strongest first: a saved match, the app draft that created the
- * Amazon SKU, then an identical SKU. A SKU used by several Etsy listings cannot
- * identify one design, so it links nothing and is reported as a problem.
+ * Amazon SKU, a SKU that is an Etsy listing ID (ShipStation uses the ID when the
+ * listing has no SKU), then an identical SKU. A SKU used by several Etsy listings
+ * cannot identify one design, so it links nothing and is reported as a problem.
  */
 export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], now = new Date() }) {
   const etsyById = new Map(etsyListings.map((listing) => [listing.listingId, listing]));
@@ -158,6 +161,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
   const etsyLinkForSku = (sku) => {
     if (matchBySku.has(sku)) return { listingId: matchBySku.get(sku).etsyListingId, matched: true };
     if (draftBySku.has(sku)) return { listingId: draftBySku.get(sku).etsyListingId };
+    if (etsyById.has(sku)) return { listingId: sku };
     const candidates = listingIdsBySku.get(sku) || [];
     return candidates.length === 1 ? { listingId: candidates[0] } : { listingId: null, sharedBy: candidates.length };
   };

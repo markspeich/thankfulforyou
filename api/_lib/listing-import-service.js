@@ -1,3 +1,4 @@
+import { normalizeImportedText } from "../../src/etsy-import.js";
 import { parseEtsyListingSource, listingError } from "./listing-store.js";
 import { downloadTrustedEtsyRaster } from "./listing-assets.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
@@ -10,7 +11,7 @@ export function normalizeListingSource(listing, etsyListingId, shopId, now = new
   }
   return {
     sourceUrl: `https://www.etsy.com/listing/${etsyListingId}`,
-    title: String(listing.title || ""), description: String(listing.description || ""), facts,
+    title: normalizeImportedText(listing.title), description: normalizeImportedText(listing.description), facts,
     warnings: ["Confirm product dimensions from the source description and structured measurements before approving copy.", "Apply the Amazon customization template manually; reel surcharges are separate from the topper-only base price."], images: [],
   };
 }
