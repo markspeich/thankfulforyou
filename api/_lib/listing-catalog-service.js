@@ -1,7 +1,7 @@
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { createEtsyClient } from "./etsy-client.js";
-import { getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
+import { getEtsyConnection, getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
 import { buildCatalogRows, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "./listing-catalog.js";
 import { createListingCatalogStore } from "./listing-catalog-store.js";
@@ -10,6 +10,7 @@ import { createShipStationV1Client, readShipStationV1Config } from "./shipstatio
 
 export const CATALOG_SOURCES = Object.freeze(["shipstation", "etsy", "amazon"]);
 const AMAZON_SEARCH_LIMIT = 1000;
+const ETSY_LISTINGS_SCOPE = "listings_r";
 const IMAGE_BATCH_SIZE = 100;
 const REFRESH_TIMEOUT_MS = 150_000;
 
@@ -19,7 +20,7 @@ const SHIPSTATION_ERRORS = {
   rate_limited: "ShipStation is limiting requests. Wait a minute and refresh again.",
 };
 const ETSY_ERRORS = {
-  reauthorize: "Etsy needs to be reconnected on the Orders page.",
+  reauthorize: "Etsy needs to be reconnected.",
   rate_limited: "Etsy is limiting requests. Wait a minute and refresh again.",
   invalid_response: "Etsy answered, but the app could not read its listings. Refresh once more. If this message returns, the app needs a fix.",
 };
@@ -31,6 +32,16 @@ function sourceErrorMessage(source, error) {
   return "Amazon did not respond. Try again in a few minutes.";
 }
 
+const hasListingsScope = (connection) => Boolean(connection?.scopes?.includes(ETSY_LISTINGS_SCOPE));
+
+// Null when Etsy is ready; otherwise why the operator has to connect it again.
+function etsyReconnectReason(connection) {
+  if (!connection) return "Etsy is not connected.";
+  if (connection.status !== "connected") return "Etsy needs to be reconnected.";
+  if (!hasListingsScope(connection)) return "Etsy shares only your first 100 listings, without their SKUs, until you let this app read your listings. Reconnect Etsy and approve it there.";
+  return null;
+}
+
 export function createListingCatalogService({
   store = createListingCatalogStore(),
   env = process.env,
@@ -39,6 +50,7 @@ export function createListingCatalogService({
   createAmazon = () => createAmazonProductionClient({ env }),
   amazonConfigured = () => hasAmazonProductionConfig(env),
   getConnection = getEtsyConnectionCredentials,
+  getConnectionStatus = getEtsyConnection,
   refreshAccess = refreshEtsyAuthorization,
   markReconnect = markEtsyConnectionReconnectRequired,
   clock = () => new Date(),
@@ -50,7 +62,7 @@ export function createListingCatalogService({
 
   async function readEtsy({ workspaceId, signal }) {
     const connection = await getConnection({ workspaceId });
-    if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy is not connected. Connect it on the Orders page.");
+    if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy is not connected.");
     try {
       let token = connection.accessToken;
       if (Date.parse(connection.accessTokenExpiresAt) <= clock().getTime() + 300_000) {
@@ -58,7 +70,7 @@ export function createListingCatalogService({
         token = (await refreshAccess({ workspaceId, refreshToken: connection.refreshToken, now: clock() })).accessToken;
       }
       const client = createEtsy({ getAccessToken: async () => token });
-      const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, signal });
+      const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, ownerAccess: hasListingsScope(connection), signal });
       const images = new Map();
       for (let start = 0; start < listings.length; start += IMAGE_BATCH_SIZE) {
         const listingIds = listings.slice(start, start + IMAGE_BATCH_SIZE).map((listing) => String(listing.listing_id));
@@ -90,7 +102,7 @@ export function createListingCatalogService({
   const readers = { shipstation: readShipStation, etsy: readEtsy, amazon: readAmazon };
 
   async function describe({ workspaceId }) {
-    const [snapshots, matches, drafts] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId })]);
+    const [snapshots, matches, drafts, connection] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId })]);
     const items = (source) => snapshots[source]?.items || [];
     const amazonTotal = snapshots.amazon?.totalAvailable || 0;
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
@@ -98,6 +110,7 @@ export function createListingCatalogService({
       rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, now: clock() }),
       etsyListings: items("etsy").map(({ listingId, title, skus, imageUrl }) => ({ listingId, title, skus, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
+      etsyReconnect: etsyReconnectReason(connection),
       warnings: [
         ...(etsyTotal > items("etsy").length ? [`Etsy reports ${etsyTotal.toLocaleString("en-US")} active listings but shared ${items("etsy").length.toLocaleString("en-US")}. Some listings are missing.`] : []),
         ...(amazonTotal > Math.max(AMAZON_SEARCH_LIMIT, items("amazon").length)

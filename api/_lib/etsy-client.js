@@ -108,16 +108,17 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
     if (!payload || !Array.isArray(payload.results)) throw new EtsyApiError("invalid_response", "HTTP 200: no results list");
     return { count: Number(payload.count), received: payload.results.length, listings: payload.results.filter((listing) => usableId(listing?.listing_id)) };
   };
-  // Etsy serves active listings without the listings_r scope, so the shop does not need to reconnect.
-  async function listActiveListings({ shopId, signal, maxPages = 100 }) {
+  // The owner endpoint needs the listings_r scope and includes SKUs. Without it, Etsy's public
+  // endpoint shares only the first 100 listings and refuses any later page.
+  async function listActiveListings({ shopId, ownerAccess = false, signal, maxPages = 100 }) {
     const listings = new Map();
     let total = null;
     let offset = 0;
     for (let page = 0; page < maxPages; page += 1) {
-      const query = new URLSearchParams({ limit: "100", offset: String(offset) });
+      const query = new URLSearchParams({ ...(ownerAccess ? { state: "active" } : {}), limit: "100", offset: String(offset) });
       let result;
       try {
-        result = await request(`/shops/${encodeURIComponent(shopId)}/listings/active?${query}`, listingResults, signal);
+        result = await request(`/shops/${encodeURIComponent(shopId)}/listings${ownerAccess ? "" : "/active"}?${query}`, listingResults, signal);
       } catch (error) {
         if (error instanceof EtsyApiError) error.detail = `active listings at offset ${offset}, ${error.detail || error.code}`;
         // Etsy refused a later page. Return what it did share; the caller reports the shortfall.

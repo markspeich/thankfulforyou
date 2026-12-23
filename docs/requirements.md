@@ -409,7 +409,7 @@ The current browser-rendered preview confirms that the modified Candlepin font c
 - Temporary Etsy order persistence failures must receive up to two automatic retries with one- and two-second delays. Validation/authorization failures must not be retried automatically, and cancellation or loss of the import lease must stop the run.
 - Retrying an order must safely recover a missing design or untouched draft with no saved lines. Design initialization and line creation must be transactional, preserve operator edits and protected designs, and not create duplicate order items.
 - Failed Etsy order numbers must be visible in the import result, with guidance to run Import again to retry unresolved orders. Import remains on demand; retries during a run do not introduce background scheduling.
-- Etsy API access must use server-side OAuth 2.0 Authorization Code with PKCE and request only the `transactions_r` and `shops_r` scopes.
+- Etsy API access must use server-side OAuth 2.0 Authorization Code with PKCE and request only the `transactions_r`, `shops_r`, and `listings_r` scopes. All three are read only.
 - Etsy Keystring, Shared Secret, token-encryption key, and decrypted OAuth tokens must remain server-side and must never be exposed to browser code, logs, or version control.
 - Workspace Etsy OAuth tokens should be encrypted before database storage, and the Etsy connection table should be inaccessible to ordinary browser database clients.
 - The Etsy API importer must support multiple transaction variation values with `property_id: 54`, must not require the question name to be `Personalization`, and must preserve question labels and values in source metadata.
@@ -601,7 +601,7 @@ Reference-pair observations (public pages inspected on 2026-09-15; observations 
 
 Discovery findings and proposed assumptions, pending operator confirmation:
 
-- Reuse the existing Etsy connection and listing/image retrieval client; evaluate additional read scopes for inventory, variations, and non-public listings. Current authorization requests only `transactions_r shops_r`.
+- Reuse the existing Etsy connection and listing/image retrieval client; evaluate additional read scopes for inventory, variations, and non-public listings. Current authorization requests only `transactions_r shops_r listings_r`.
 - Amazon publishing needs a separate SP-API connection; the current ShipStation-backed Amazon order importer does not provide listing publication access.
 - Proposed initial workflow: one listing at a time with editable copy and image review before submission. Batch conversion and ongoing synchronization remain undecided.
 - Implement the confirmed inactive-listing outcome using verified account/category behavior. Amazon documents `LISTING_PRODUCT_ONLY` for creating inactive items without sales terms; `VALIDATION_PREVIEW` does not persist a listing. A Seller Central UI draft is a distinct state and is not required by the confirmed outcome.
@@ -1177,7 +1177,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Matching, strongest first: the operator's saved match, the app draft that created the Amazon SKU, then an identical SKU. A SKU used by more than one Etsy listing is never matched automatically and is reported as a problem. `Match to Etsy` saves the operator's choice of Etsy listing, or `Not on Etsy`, in this app only (`listing_marketplace_matches`). Nothing changes on Etsy or Amazon.
 - When Etsy returns a listing without a SKU, SKUs from that listing's past orders in the sales ledger are used.
 - A listing Etsy sends without a title is kept, and a refused later page keeps the earlier ones; the page warns when Etsy shares fewer listings than it reports.
-- Assumption: only active Etsy listings are read. Etsy provides these without the `listings_r` permission, so the shop does not reconnect. Ended Etsy listings show as `Not for sale`.
+- Only active Etsy listings are read. Reading all of them, with SKUs, needs the `listings_r` permission: without it Etsy shares only the first 100 and no SKUs. A shop connected before this permission was requested sees why and a `Reconnect Etsy` button. After the operator approves on Etsy, they return to Listings and it refreshes by itself. Order imports keep working whether or not they reconnect. Ended Etsy listings show as `Not for sale`.
 - Amazon's listing search returns at most 1,000 SKUs. The page warns when the account has more.
 - A listing that Amazon reports as buyable is shown as `For sale`, not as an error.
 - Changing a live Amazon listing is out of scope for this page until separately approved. It will need a preview, a Confirm click, price limits, and a change log.

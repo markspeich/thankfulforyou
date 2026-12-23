@@ -143,7 +143,7 @@ test("refresh shows progress, and one failed service keeps the rest", async ({ p
   await openApp(page, "/listings", { refreshCatalog: async (route) => {
     await new Promise((resolve) => { release = resolve; });
     const next = catalog();
-    next.sources[1].error = "Etsy needs to be reconnected on the Orders page.";
+    next.sources[1].error = "Etsy needs to be reconnected.";
     return route.fulfill({ json: next });
   } });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -152,6 +152,33 @@ test("refresh shows progress, and one failed service keeps the rest", async ({ p
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("alert")).toContainText("Etsy could not be checked. Etsy needs to be reconnected");
   await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+});
+
+test("reconnecting Etsy returns to Listings and refreshes once", async ({ page }, testInfo) => {
+  let approved = false;
+  const reason = "Etsy shares only your first 100 listings.";
+  const starts = [];
+  const posts = await openApp(page, "/listings", { catalog: (route) => route.fulfill({ json: { ...catalog(), etsyReconnect: approved ? null : reason } }) });
+  await page.route("**/api/etsy-connection", (route) => {
+    if (route.request().method() === "POST") starts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { authorizeUrl: "https://www.etsy.com/oauth/connect?state=x" } });
+  });
+  await page.route("https://www.etsy.com/**", (route) => route.fulfill({ contentType: "text/html", body: "<h1>Etsy approval</h1>" }));
+  await expect(page.getByRole("alert")).toContainText(reason);
+  await page.screenshot({ path: testInfo.outputPath("reconnect.png") });
+  await page.getByRole("button", { name: "Reconnect Etsy" }).click();
+  await expect(page.getByRole("heading", { name: "Etsy approval" })).toBeVisible();
+  expect(starts).toEqual([{ action: "beginAuthorization", returnTo: "listings" }]);
+  await page.goto("/listings?etsy=connection-error");
+  await expect(page.getByRole("alert")).toContainText("Etsy did not finish connecting. Try again.");
+  expect(posts).toEqual([]);
+  await page.getByRole("button", { name: "Reconnect Etsy" }).click();
+  await expect(page.getByRole("heading", { name: "Etsy approval" })).toBeVisible();
+  approved = true;
+  await page.goto("/listings?etsy=connected");
+  await expect.poll(() => posts).toEqual([{ action: "refreshCatalog" }]);
+  await expect(page.getByRole("button", { name: "Reconnect Etsy" })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/listings$/);
 });
 
 test("a failed refresh shows a dismissible error and returns focus", async ({ page }) => {

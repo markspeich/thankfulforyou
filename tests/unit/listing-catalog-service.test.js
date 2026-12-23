@@ -24,7 +24,8 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
   const markReconnect = vi.fn();
   const service = createListingCatalogService({
     store, markReconnect, amazonConfigured: () => true,
-    getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z" }),
+    getConnectionStatus: async () => ({ status: "connected", scopes: ["listings_r"] }),
+    getConnection: async () => ({ status: "connected", scopes: ["listings_r"], etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z" }),
     createShipStation: () => ({ listProducts: async () => [{ productId: "1", sku: "P", name: "P" }] }),
     createEtsy: () => etsyClient,
     createAmazon: () => ({ searchAll: async () => ({ items: [amazonItem("A")], total: 1 }), read: async () => amazonItem("A") }),
@@ -62,6 +63,19 @@ describe("listing catalog refresh", () => {
     const result = await service.refresh({ workspaceId: "w" });
     expect(markReconnect).toHaveBeenCalledWith({ workspaceId: "w" });
     expect(result.sources[1].error).toContain("reconnected");
+  });
+  it("asks for a reconnect until the connection may read listings", async () => {
+    const { service, etsyClient } = setup();
+    expect((await service.refresh({ workspaceId: "w" })).etsyReconnect).toBeNull();
+    expect(etsyClient.listActiveListings.mock.lastCall[0].ownerAccess).toBe(true);
+    const connection = { status: "connected", scopes: ["transactions_r", "shops_r"], etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z" };
+    const limited = setup({ getConnection: async () => connection, getConnectionStatus: async () => connection });
+    expect((await limited.service.refresh({ workspaceId: "w" })).etsyReconnect).toContain("first 100");
+    expect(limited.etsyClient.listActiveListings.mock.lastCall[0].ownerAccess).toBe(false);
+    const { service: expired } = setup({ getConnectionStatus: async () => ({ ...connection, status: "reconnect_required" }) });
+    expect((await expired.describe({ workspaceId: "w" })).etsyReconnect).toContain("reconnected");
+    const { service: missing } = setup({ getConnectionStatus: async () => null });
+    expect((await missing.describe({ workspaceId: "w" })).etsyReconnect).toContain("not connected");
   });
   it("still lists Etsy products when photos cannot be read", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -153,10 +167,10 @@ describe("read-only clients", () => {
     const page = (start, size) => json({ count: 101, results: Array.from({ length: size }, (_, index) => ({ listing_id: start + index, title: "T" })) });
     const fetchImpl = vi.fn().mockResolvedValueOnce(page(1, 100)).mockResolvedValueOnce(page(101, 1));
     const client = createEtsyClient({ fetchImpl, getAccessToken: async () => "t", env: { ETSY_API_KEY_KEYSTRING: "k", ETSY_API_SHARED_SECRET: "s" } });
-    const result = await client.listActiveListings({ shopId: "9" });
+    const result = await client.listActiveListings({ shopId: "9", ownerAccess: true });
     expect(result.listings).toHaveLength(101);
     expect(result.total).toBe(101);
-    expect(fetchImpl.mock.calls[1][0]).toContain("/shops/9/listings/active?limit=100&offset=100");
+    expect(fetchImpl.mock.calls[1][0]).toContain("/shops/9/listings?state=active&limit=100&offset=100");
   });
   const etsyClientFor = (...responses) => {
     const fetchImpl = vi.fn();

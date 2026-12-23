@@ -1,9 +1,11 @@
+import { beginEtsyAuthorization } from "./etsy-api.js";
 import { fetchAmazonListing, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const AMAZON_ROUTE_PREFIX = "amazon:";
 const DRAFTS_ROUTE = "drafts";
+const ETSY_RETURN_KEY = "listings-etsy-reconnect";
 const SOURCE_NAMES = { shipstation: "ShipStation", etsy: "Etsy", amazon: "Amazon" };
 
 export const CATALOG_FILTERS = Object.freeze([
@@ -140,10 +142,13 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         const payload = await send((accessToken) => fetchListingCatalog({ accessToken }));
         if (requestEpoch !== epoch) return;
         catalog = payload;
-        catalogError = "";
+        const returnedFromEtsy = !itemId && sessionStorage.getItem(ETSY_RETURN_KEY) !== null;
+        if (returnedFromEtsy) sessionStorage.removeItem(ETSY_RETURN_KEY);
+        catalogError = returnedFromEtsy && payload.etsyReconnect ? "Etsy did not finish connecting. Try again." : "";
         renderCatalog();
         // First visit: nothing has been read from the marketplaces yet.
-        if (!itemId && !root.hidden && payload.sources.every((source) => !source.fetchedAt && !source.error)) void refreshCatalog();
+        const firstVisit = payload.sources.every((source) => !source.fetchedAt && !source.error);
+        if (!itemId && !root.hidden && (firstVisit || (returnedFromEtsy && !payload.etsyReconnect))) void refreshCatalog();
       } catch (error) {
         if (requestEpoch !== epoch) return;
         if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
@@ -166,13 +171,22 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     root.querySelector('[data-action="refresh"]')?.focus({ preventScroll: true });
   }
 
+  async function reconnectEtsy() {
+    const authorizeUrl = await runAction({ title: "Opening Etsy", description: "Etsy will ask you to let this app read your listings, then bring you back here.", progressLabel: "Opening Etsy...", failure: "Unable to open Etsy.", focus: '[data-action="reconnect-etsy"]' },
+      (accessToken) => beginEtsyAuthorization({ accessToken, returnTo: "listings" }));
+    if (!authorizeUrl) return;
+    sessionStorage.setItem(ETSY_RETURN_KEY, "1");
+    window.location.assign(authorizeUrl);
+  }
+
   function notices() {
     const messages = [
       ...(catalogError ? [catalogError] : []),
       ...(catalog?.sources || []).filter((source) => source.error).map((source) => `${SOURCE_NAMES[source.source]} could not be checked. ${source.error}${source.fetchedAt ? ` Showing what it reported ${formatTime(source.fetchedAt)}.` : ""}`),
       ...(catalog?.warnings || []),
     ];
-    return messages.length ? `<div class="catalog-notices" role="alert">${messages.map((message) => `<p>${escapeHtml(message)}</p>`).join("")}</div>` : "";
+    const reconnect = catalog?.etsyReconnect ? `<p>${escapeHtml(catalog.etsyReconnect)}</p><p><button type="button" class="catalog-button" data-action="reconnect-etsy">Reconnect Etsy</button></p>` : "";
+    return messages.length || reconnect ? `<div class="catalog-notices" role="alert">${messages.map((message) => `<p>${escapeHtml(message)}</p>`).join("")}${reconnect}</div>` : "";
   }
 
   function lastChecked() {
@@ -350,6 +364,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     else if (control.dataset.create) void createDraft(control.dataset.create);
     else if (control.dataset.action === "refresh") void refreshCatalog();
     else if (control.dataset.action === "csv") downloadCsv();
+    else if (control.dataset.action === "reconnect-etsy") void reconnectEtsy();
     else if (control.dataset.action === "reload-amazon") show();
   });
 
