@@ -135,6 +135,7 @@ function fixture({
       return acquire;
     }),
     renewAmazonImportLock: vi.fn().mockResolvedValue(true),
+    findImportedAmazonOrderItemIds: vi.fn(async () => []),
     releaseAmazonImportLock: vi.fn(async () => {
       sequence.push("release");
       return true;
@@ -1470,6 +1471,63 @@ describe("Amazon import service", () => {
       { name: "Color", value: "Teal" },
     ]);
     expect(f.client.removeShipmentTag).not.toHaveBeenCalled();
+  });
+
+  describe("customization overwritten by a later ShipStation sync", () => {
+    const money = (amount) => ({ currency: "usd", amount });
+    const overwritten = () => shipment("shipment-1", {
+      tags: [],
+      amazon_order_id: "111-2366020-6868222",
+      amount_paid: money(24.83),
+      tax_paid: money(1.84),
+      shipping_paid: money(0),
+    });
+    const imported = async ({ orderItemIds }) => orderItemIds;
+
+    it("writes the fields back without re-importing or retagging, and keeps the amounts", async () => {
+      const setup = fixture({ shipments: [overwritten()] });
+      setup.store.findImportedAmazonOrderItemIds.mockImplementation(imported);
+      const result = await run(setup);
+      expect(setup.client.updateNotesToBuyer).toHaveBeenCalledOnce();
+      const update = setup.client.updateNotesToBuyer.mock.calls[0][0];
+      expect(update.items[0].options).toEqual([
+        { name: "Name", value: "Jane" },
+        { name: "Color", value: "Teal" },
+      ]);
+      expect(update).toMatchObject({ amountPaid: money(24.83), taxPaid: money(1.84), shippingPaid: money(0) });
+      expect(setup.store.importAmazonOrderItemsTransactional).not.toHaveBeenCalled();
+      expect(setup.client.removeShipmentTag).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ alreadyProcessedShipments: 1, warnings: 0, failed: 0 });
+    });
+
+    it("leaves an untagged order alone until it has been imported", async () => {
+      const setup = fixture({ shipments: [overwritten()] });
+      await run(setup);
+      expect(setup.fetchCustomizationJson).not.toHaveBeenCalled();
+      expect(setup.client.updateNotesToBuyer).not.toHaveBeenCalled();
+    });
+
+    it("does nothing when the fields are still present", async () => {
+      const current = overwritten();
+      current.items[0].options.push({ name: "Name", value: "Jane" });
+      const setup = fixture({ shipments: [current] });
+      setup.store.findImportedAmazonOrderItemIds.mockImplementation(imported);
+      await run(setup);
+      expect(setup.fetchCustomizationJson).not.toHaveBeenCalled();
+      expect(setup.client.updateNotesToBuyer).not.toHaveBeenCalled();
+    });
+
+    it("continues the import when the link has expired, and warns only when the write fails", async () => {
+      const setup = fixture({ shipments: [overwritten(), shipment("shipment-2")] });
+      setup.store.findImportedAmazonOrderItemIds.mockImplementation(imported);
+      setup.fetchCustomizationJson.mockRejectedValueOnce(new Error("expired"));
+      expect(await run(setup)).toMatchObject({ processedShipments: 1, warnings: 0, failed: 0 });
+
+      const failing = fixture({ shipments: [overwritten()] });
+      failing.store.findImportedAmazonOrderItemIds.mockImplementation(imported);
+      failing.client.updateNotesToBuyer.mockRejectedValueOnce(new Error("rejected"));
+      expect(await run(failing)).toMatchObject({ warnings: 1, failed: 0 });
+    });
   });
 
   it("persists customized items, then writes item options without the download link and tags last", async () => {
