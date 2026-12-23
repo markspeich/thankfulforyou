@@ -34,6 +34,10 @@
     {
       "path": "/api/cron/sync-sales-metrics",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/refresh-listings",
+      "schedule": "25 * * * *"
     }
   ],
   "functions": {
@@ -41,6 +45,9 @@
       "maxDuration": 300
     },
     "api/cron/sync-sales-metrics.js": {
+      "maxDuration": 300
+    },
+    "api/cron/refresh-listings.js": {
       "maxDuration": 300
     },
     "api/etsy-connection.js": {

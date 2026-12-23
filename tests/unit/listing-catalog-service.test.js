@@ -20,7 +20,7 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     listDrafts: vi.fn(async () => []),
     listOrderedEtsySkus: vi.fn(async () => new Map([["1", new Set(["FROM-ORDER"])]])),
   };
-  const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []) };
+  const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []), listEndedListings: vi.fn(async () => ({ listings: [], total: 0 })) };
   const markReconnect = vi.fn();
   const service = createListingCatalogService({
     store, markReconnect, amazonConfigured: () => true,
@@ -85,14 +85,15 @@ describe("listing catalog refresh", () => {
       createShipStation: () => ({ listProducts: async () => products }),
     });
     const ended = [{ listing_id: 55555555, title: "Sold private", is_private: true }, { listing_id: 66666666, title: "Ended", is_private: false }];
-    etsyClient.getListingsWithImages.mockImplementation(async ({ listingIds }) => ended.filter((listing) => listingIds.includes(String(listing.listing_id))));
+    etsyClient.listEndedListings.mockImplementation(async ({ state }) => (state === "sold_out" ? { listings: [ended[0], { listing_id: 77777777, title: "Never ordered", is_private: true }], total: 2 } : { listings: state === "expired" ? [ended[1]] : [], total: 1 }));
     const visible = ["amazon:A", "etsy:1", "product:66666666", "product:SKU"];
     const first = await service.refresh({ workspaceId: "w" });
-    expect(etsyClient.getListingsWithImages.mock.lastCall[0].listingIds).toEqual(["55555555", "66666666"]);
+    expect(etsyClient.listEndedListings.mock.calls.map(([options]) => options.state)).toEqual(["sold_out", "inactive", "expired"]);
+    expect(first.endedListings).toMatchObject({ unknown: 2, found: 2, private: 1 });
     expect(first.rows.map((row) => row.key).sort()).toEqual(visible);
     expect(first.etsyListings.map((listing) => listing.listingId)).toEqual(["1"]);
     expect(first.warnings).toEqual([]);
-    etsyClient.getListingsWithImages.mockRejectedValue(new EtsyApiError("temporary"));
+    etsyClient.listEndedListings.mockRejectedValue(new EtsyApiError("temporary"));
     expect((await service.refresh({ workspaceId: "w" })).rows.map((row) => row.key).sort()).toEqual(visible);
   });
   it("still lists Etsy products when photos cannot be read", async () => {
@@ -189,6 +190,12 @@ describe("read-only clients", () => {
     expect(result.listings).toHaveLength(101);
     expect(result.total).toBe(101);
     expect(fetchImpl.mock.calls[1][0]).toContain("/shops/9/listings?state=active&limit=100&offset=100");
+  });
+  it("reads ended Etsy listings by state from the owner endpoint", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(json({ count: 1, results: [{ listing_id: 1, title: "T", is_private: true }] }));
+    const client = createEtsyClient({ fetchImpl, getAccessToken: async () => "t", env: { ETSY_API_KEY_KEYSTRING: "k", ETSY_API_SHARED_SECRET: "s" } });
+    expect((await client.listEndedListings({ shopId: "9", state: "sold_out" })).listings).toHaveLength(1);
+    expect(fetchImpl.mock.calls[0][0]).toContain("/shops/9/listings?state=sold_out&limit=100&offset=0");
   });
   const etsyClientFor = (...responses) => {
     const fetchImpl = vi.fn();

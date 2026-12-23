@@ -11,6 +11,7 @@ import { createShipStationV1Client, readShipStationV1Config } from "./shipstatio
 export const CATALOG_SOURCES = Object.freeze(["shipstation", "etsy", "amazon"]);
 const AMAZON_SEARCH_LIMIT = 1000;
 const ETSY_LISTINGS_SCOPE = "listings_r";
+const ENDED_STATES = ["sold_out", "inactive", "expired"];
 const LISTING_BATCH_SIZE = 100;
 const REFRESH_TIMEOUT_MS = 150_000;
 
@@ -61,21 +62,27 @@ export function createListingCatalogService({
   }
 
   // ShipStation keeps products for private listings that have sold or ended. Etsy's active
-  // listings no longer include those, so ask Etsy about each unknown listing ID.
-  async function readEndedPrivateListings({ workspaceId, client, activeIds, signal }) {
+  // listings no longer include those, so look for the unknown listing IDs among the ended ones.
+  async function readEndedPrivateListings({ workspaceId, client, shopId, activeIds, signal }) {
     const snapshots = await store.getSnapshots({ workspaceId });
-    const listingIds = [...new Set((snapshots.shipstation?.items || []).map((product) => product.sku))]
-      .filter((sku) => /^\d{8,15}$/.test(sku) && !activeIds.has(sku));
-    try {
-      const found = [];
-      for (let start = 0; start < listingIds.length; start += LISTING_BATCH_SIZE) {
-        found.push(...await client.getListingsWithImages({ listingIds: listingIds.slice(start, start + LISTING_BATCH_SIZE), signal }));
+    const wanted = new Set((snapshots.shipstation?.items || []).map((product) => product.sku).filter((sku) => /^\d{8,15}$/.test(sku) && !activeIds.has(sku)));
+    const found = new Map();
+    let complete = true;
+    for (const state of ENDED_STATES) {
+      if (found.size >= wanted.size) break;
+      try {
+        const { listings, total } = await client.listEndedListings({ shopId, state, signal });
+        if (total > listings.length) complete = false;
+        for (const listing of listings) if (wanted.has(String(listing.listing_id))) found.set(String(listing.listing_id), { ...normalizeEtsyListing(listing), isEnded: true });
+      } catch (error) {
+        complete = false;
+        console.warn("Etsy ended listings unavailable", state, error?.code || error?.name || "Error", error?.detail || "");
       }
-      return found.map((listing) => ({ ...normalizeEtsyListing(listing), isEnded: true })).filter((listing) => listing.isPrivate);
-    } catch (error) {
-      console.warn("Etsy ended listings unavailable", error?.code || error?.name || "Error", error?.detail || "");
-      return (snapshots.etsy?.items || []).filter((listing) => listing.isEnded && !activeIds.has(listing.listingId));
     }
+    // Keep what the last refresh knew about the listings Etsy did not answer for this time.
+    if (!complete) for (const listing of snapshots.etsy?.items || []) if (listing.isEnded && wanted.has(listing.listingId) && !found.has(listing.listingId)) found.set(listing.listingId, listing);
+    const items = [...found.values()].filter((listing) => listing.isPrivate);
+    return { items, check: { complete, unknown: wanted.size, found: found.size, private: items.length } };
   }
 
   async function readEtsy({ workspaceId, signal, shipStationRead }) {
@@ -105,8 +112,9 @@ export function createListingCatalogService({
         for (const item of items) if (!item.skus.length) item.skus = [...(ordered.get(item.listingId) || [])];
       }
       await shipStationRead;
-      const endedPrivate = await readEndedPrivateListings({ workspaceId, client, activeIds: new Set(items.map((item) => item.listingId)), signal });
-      return { items: [...items, ...endedPrivate], totalAvailable: total };
+      const ended = await readEndedPrivateListings({ workspaceId, client, shopId: connection.etsyShopId, activeIds: new Set(items.map((item) => item.listingId)), signal });
+      console.info("Etsy ended listings checked", JSON.stringify(ended.check));
+      return { items: [...items, ...ended.items], totalAvailable: total, endedCheck: ended.check };
     } catch (error) {
       if (error?.code === "reauthorize") await markReconnect({ workspaceId });
       throw error;
@@ -144,6 +152,7 @@ export function createListingCatalogService({
     describe,
     async refresh({ workspaceId }) {
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
+      let endedListings = null;
       const refreshSource = async (source, context = {}) => {
         let result;
         try {
@@ -153,11 +162,13 @@ export function createListingCatalogService({
           await store.saveFailure({ workspaceId, source, message: sourceErrorMessage(source, error) });
           return;
         }
-        await store.saveSnapshot({ workspaceId, source, ...result });
+        const { endedCheck, ...snapshot } = result;
+        if (endedCheck) endedListings = endedCheck;
+        await store.saveSnapshot({ workspaceId, source, ...snapshot });
       };
       const shipStationRead = refreshSource("shipstation");
       await Promise.all([shipStationRead, refreshSource("etsy", { shipStationRead }), refreshSource("amazon")]);
-      return describe({ workspaceId });
+      return { ...await describe({ workspaceId }), endedListings };
     },
     async getAmazonListing({ workspaceId, sku }) {
       if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");

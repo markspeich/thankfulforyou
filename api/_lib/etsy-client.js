@@ -109,21 +109,22 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
     return { count: Number(payload.count), received: payload.results.length, listings: payload.results.filter((listing) => usableId(listing?.listing_id)) };
   };
   // The owner endpoint needs the listings_r scope and includes SKUs. Without it, Etsy's public
-  // endpoint shares only the first 100 listings and refuses any later page.
-  async function listActiveListings({ shopId, ownerAccess = false, signal, maxPages = 100 }) {
+  // endpoint shares only the first 100 listings and refuses any later page. Other states than
+  // `active` exist only on the owner endpoint.
+  async function listShopListings({ shopId, ownerAccess = false, state = "active", signal, maxPages = 100 }) {
     const listings = new Map();
     let total = null;
     let offset = 0;
     for (let page = 0; page < maxPages; page += 1) {
-      const query = new URLSearchParams({ ...(ownerAccess ? { state: "active" } : {}), limit: "100", offset: String(offset) });
+      const query = new URLSearchParams({ ...(ownerAccess ? { state } : {}), limit: "100", offset: String(offset) });
       let result;
       try {
         result = await request(`/shops/${encodeURIComponent(shopId)}/listings${ownerAccess ? "" : "/active"}?${query}`, listingResults, signal);
       } catch (error) {
-        if (error instanceof EtsyApiError) error.detail = `active listings at offset ${offset}, ${error.detail || error.code}`;
+        if (error instanceof EtsyApiError) error.detail = `${state} listings at offset ${offset}, ${error.detail || error.code}`;
         // Etsy refused a later page. Return what it did share; the caller reports the shortfall.
         if (offset > 0 && error?.code === "invalid_response") {
-          console.warn("Etsy active listings incomplete", error.detail);
+          console.warn("Etsy listings incomplete", error.detail);
           return { listings: [...listings.values()], total };
         }
         throw error;
@@ -133,8 +134,10 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
       if (Number.isFinite(result.count)) total = result.count;
       if (!result.received || (total == null ? result.received < 100 : offset >= total)) return { listings: [...listings.values()], total: total ?? listings.size };
     }
-    throw new EtsyApiError("invalid_response", "active listings never ended");
+    throw new EtsyApiError("invalid_response", `${state} listings never ended`);
   }
+  const listActiveListings = ({ shopId, ownerAccess, signal, maxPages }) => listShopListings({ shopId, ownerAccess, signal, maxPages });
+  const listEndedListings = ({ shopId, state, signal }) => listShopListings({ shopId, ownerAccess: true, state, signal });
   const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, listActiveListings, getListingsWithImages });
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, listActiveListings, listEndedListings, getListingsWithImages });
 }

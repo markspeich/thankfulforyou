@@ -192,6 +192,7 @@ const server = createServer(async (request, response) => {
     || requestUrl.pathname === "/api/etsy-callback"
     || requestUrl.pathname === "/api/cron/import-orders"
     || requestUrl.pathname === "/api/cron/sync-sales-metrics"
+    || requestUrl.pathname === "/api/cron/refresh-listings"
     || requestUrl.pathname === "/api/dashboard-metrics"
   ) {
     const requestId = randomUUID();
@@ -225,6 +226,7 @@ const server = createServer(async (request, response) => {
         "/api/etsy-callback": "../api/etsy-callback.js",
         "/api/cron/import-orders": "../api/cron/import-orders.js",
         "/api/cron/sync-sales-metrics": "../api/cron/sync-sales-metrics.js",
+        "/api/cron/refresh-listings": "../api/cron/refresh-listings.js",
         "/api/dashboard-metrics": "../api/dashboard-metrics.js",
       };
       const modulePath = modulePathByPathname[requestUrl.pathname];
