@@ -556,6 +556,69 @@ test("renders inserted fixed SVG artwork even when the order text is blank", asy
   ]);
 });
 
+test("size guide None hides the guide, disables and ignores design text, and keeps the text for later", async ({ page }) => {
+  const analyzedLayouts = [];
+  await page.route("**/api/layout-analyze", async (route) => {
+    analyzedLayouts.push(route.request().postDataJSON()?.layout);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json; charset=utf-8",
+      body: JSON.stringify({
+        text: "",
+        widthMm: 40,
+        heightMm: 20,
+        backingMm: 3.1,
+        facePath: "",
+        faceBoundsMm: { left: 0, top: 0, width: 0, height: 0 },
+        exportFacePath: "",
+        backingPath: "",
+        connectedComponentCount: 0,
+        isConnected: true,
+      }),
+    });
+  });
+
+  await page.goto("/production-batch");
+  await expect(page.locator("#initialBatchLoading")).toBeHidden();
+  await expect(page.locator("#textInput")).toHaveValue("Ava");
+  await expect(page.locator("#textInput")).toBeEnabled();
+  await expect(page.locator("#boundingSizePresetInput option[value='none']")).toHaveText("None");
+
+  await page.locator("#boundingSizePresetInput").selectOption("none");
+  await expect(page.locator("#textInput")).toBeDisabled();
+  await expect(page.locator("#textInput")).toHaveValue("Ava");
+  await expect(page.locator("#designTextNoneHint")).toBeVisible();
+  await expect(page.locator("#preview .preview-guide-box")).toHaveCount(0);
+  await expect(page.locator(".line-control-card[data-line-kind='text']")).toHaveCount(0);
+  await expect(page.locator("#lineControlCards .line-control-empty")).toContainText("Size Guide is None");
+
+  await openPresetTools(page);
+  await page.getByRole("button", { name: "Insert Fixed Design" }).click();
+  const dialog = page.locator("#insertFixedDesignDialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Paw Print v1 - paw-print.svg" }).click();
+  await dialog.getByRole("button", { name: "Insert Fixed Design" }).click();
+  await expect(dialog).not.toBeVisible();
+
+  await expect(page.locator(".line-control-card", { hasText: "Fixed Design: Paw Print" })).toBeVisible();
+  await expect(page.locator(".line-control-card[data-line-kind='text']")).toHaveCount(0);
+  await expect(page.locator('#preview [data-fixed-svg-id="fixed-design-2"]')).toBeVisible();
+  await expect(page.locator("#preview .preview-guide-box")).toHaveCount(0);
+
+  await page.locator("#captureButton").click();
+  await expect.poll(() => analyzedLayouts.length).toBe(1);
+  expect(analyzedLayouts[0].text).toBe("");
+  expect(analyzedLayouts[0].letters).toEqual([]);
+  expect(analyzedLayouts[0].fixedSvgs).toEqual([expect.objectContaining({ id: "fixed-design-2" })]);
+
+  await page.locator("#boundingSizePresetInput").selectOption("size-2-2x1-5");
+  await expect(page.locator("#textInput")).toBeEnabled();
+  await expect(page.locator("#textInput")).toHaveValue("Ava");
+  await expect(page.locator("#designTextNoneHint")).toBeHidden();
+  await expect(page.locator(".line-control-card[data-line-kind='text']")).toHaveCount(1);
+  await expect(page.locator("#preview .preview-guide-box").first()).toBeVisible();
+});
+
 test("renders a preset fixed SVG on a blank manual design", async ({ page }) => {
   await installPresetWithFixedDesignRoute(page);
   await page.unroute("**/api/production-batch**");

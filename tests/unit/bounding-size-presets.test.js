@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   DEFAULT_BOUNDING_SIZE_PRESET_ID,
+  NO_SIZE_GUIDE_ID,
   buildBoundingSizePresetFingerprint,
   formatBoundingSizePresetDisplayLabel,
   getBoundingSizePresetDefinitions,
   getBoundingSizePresetOptions,
   isBuiltInBoundingSizePresetId,
+  isNoSizeGuideId,
   isValidBoundingSizePresetId,
   normalizeBoundingSizePresetDefinition,
   resolveBoundingSizePreset,
@@ -84,7 +86,25 @@ describe("size guides", () => {
         id: "size-2-2x1-5",
         label: "2.2 x 1.5 in",
       },
+      { id: "none", label: "None" },
     ]);
+  });
+
+  it("offers a None size guide that has no geometry and is never stored as a definition", () => {
+    expect(NO_SIZE_GUIDE_ID).toBe("none");
+    expect(isNoSizeGuideId("none")).toBe(true);
+    expect(isNoSizeGuideId(DEFAULT_BOUNDING_SIZE_PRESET_ID)).toBe(false);
+    expect(isValidBoundingSizePresetId("none")).toBe(true);
+    expect(isBuiltInBoundingSizePresetId("none")).toBe(false);
+    expect(resolveBoundingSizePreset("none")).toMatchObject({
+      id: "none",
+      isNone: true,
+      maxWidthMm: 0,
+      maxHeightMm: 0,
+      circleDiameterMm: null,
+    });
+    expect(buildBoundingSizePresetFingerprint("none")).toBe("none");
+    expect(getBoundingSizePresetDefinitions().map((definition) => definition.id)).not.toContain("none");
   });
 
   it("normalizes custom inch definitions for snapshot persistence", () => {
@@ -173,6 +193,7 @@ describe("size guides", () => {
     expect(getBoundingSizePresetOptions()).toEqual([
       { id: "size-2-2x1-5", label: "2.2 x 1.5 in" },
       { id: "size-custom", label: "Custom Test" },
+      { id: "none", label: "None" },
     ]);
     expect(resolveBoundingSizePreset("size-custom")).toMatchObject({
       id: "size-custom",

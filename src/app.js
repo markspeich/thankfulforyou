@@ -156,6 +156,7 @@ import {
   DEFAULT_BOUNDING_SIZE_PRESET_ID,
   getBoundingSizePresetOptions,
   isBuiltInBoundingSizePresetId,
+  isNoSizeGuideId,
   isValidBoundingSizePresetId,
   normalizeBoundingSizePresetDefinition,
   resolveBoundingSizePreset,
@@ -477,6 +478,7 @@ const amazonPreviewLink = document.querySelector("#amazonPreviewLink");
 const amazonPreviewImage = document.querySelector("#amazonPreviewImage");
 const amazonPreviewCaption = document.querySelector("#amazonPreviewCaption");
 const textInput = document.querySelector("#textInput");
+const designTextNoneHint = document.querySelector("#designTextNoneHint");
 const customNotesInput = document.querySelector("#customNotesInput");
 const customerFontSelections = document.querySelector("#customerFontSelections");
 const fontAliasDialog = document.querySelector("#fontAliasDialog");
@@ -1530,8 +1532,36 @@ function settingsIncludeFixedSvg(settings = {}) {
   return normalizeSettings(settings).lines.some(isFixedSvgLineSettings);
 }
 
+// Size guide "None" is for listings without personalized text: the design text is
+// kept (switching back restores it) but left out of the preview, build and export.
+function settingsIgnoreDesignText(settings = {}) {
+  return isNoSizeGuideId(normalizeSettings(settings).boundingSizePresetId);
+}
+
+function getLayoutSourceSettings(settings = {}) {
+  const normalized = normalizeSettings(settings);
+  if (!isNoSizeGuideId(normalized.boundingSizePresetId)) {
+    return normalized;
+  }
+
+  return {
+    ...normalized,
+    text: "",
+    lines: normalized.lines.filter(isFixedSvgLineSettings),
+  };
+}
+
+function getEffectiveDesignText(settings = {}, fallbackText = settings?.text) {
+  if (settingsIgnoreDesignText(settings)) {
+    return "";
+  }
+
+  return typeof fallbackText === "string" ? fallbackText : "";
+}
+
 function orderHasRenderableDesign(order) {
-  return Boolean(order?.text?.trim() || settingsIncludeFixedSvg(order?.settings));
+  const text = getEffectiveDesignText(order?.settings || {}, order?.text);
+  return Boolean(text.trim() || settingsIncludeFixedSvg(order?.settings));
 }
 
 function restoredOrdersIncludeFixedSvgs() {
@@ -9694,11 +9724,14 @@ function updateZoom(nextZoom, anchor = null) {
 function getPreviewFitRegionMm() {
   const { previewBoxX, previewBoxY, guide } = lastLayout;
   const { top, right, bottom, left } = PREVIEW_FIT_INSETS_MM;
+  // Size guide "None" has no box: fit the design itself.
+  const regionWidthMm = guide.isNone ? lastLayout.widthMm || 0 : guide.maxWidthMm;
+  const regionHeightMm = guide.isNone ? lastLayout.heightMm || 0 : guide.maxHeightMm;
   return {
     x: previewBoxX - left,
     y: previewBoxY - top,
-    width: guide.maxWidthMm + left + right,
-    height: guide.maxHeightMm + top + bottom,
+    width: regionWidthMm + left + right,
+    height: regionHeightMm + top + bottom,
   };
 }
 
@@ -9909,7 +9942,9 @@ function endPreviewPointerGesture(event) {
 }
 
 function renderPreviewGuideOnly() {
-  const guide = resolveBoundingSizePreset(boundingSizePresetInput?.value || DEFAULT_BOUNDING_SIZE_PRESET_ID);
+  const selectedGuide = resolveBoundingSizePreset(boundingSizePresetInput?.value || DEFAULT_BOUNDING_SIZE_PRESET_ID);
+  // "None" draws no guide but keeps the empty preview its usual size.
+  const guide = selectedGuide.isNone ? resolveBoundingSizePreset(DEFAULT_BOUNDING_SIZE_PRESET_ID) : selectedGuide;
   const previewWidthMm = guide.maxWidthMm + PREVIEW_MARGIN_MM * 2 + PREVIEW_LABEL_RIGHT_MM;
   const previewHeightMm = guide.maxHeightMm + PREVIEW_MARGIN_MM * 2;
   const previewBoxX = (previewWidthMm - PREVIEW_LABEL_RIGHT_MM - guide.maxWidthMm) / 2;
@@ -9925,11 +9960,19 @@ function renderPreviewGuideOnly() {
     guide,
   };
   updateAutomaticZoom();
-  appendPreviewGuide(previewBoxX, previewBoxY, guide);
+  appendPreviewGuide(previewBoxX, previewBoxY, selectedGuide);
+  if (selectedGuide.isNone) {
+    updateConnectionStatus("pending", "No design yet", "Size Guide is None, so design text is not used. Add a fixed design to build this item.");
+    return;
+  }
   updateConnectionStatus("pending", "Connectedness pending", "Enter text to analyze whether the face layer cuts as one acrylic piece.");
 }
 
 function appendPreviewGuide(previewBoxX, previewBoxY, guide = resolveBoundingSizePreset(DEFAULT_BOUNDING_SIZE_PRESET_ID)) {
+  if (guide?.isNone) {
+    return;
+  }
+
   const guideCenterX = previewBoxX + guide.maxWidthMm / 2;
   const guideCenterY = previewBoxY + guide.maxHeightMm / 2;
   const minBoxX = guideCenterX - guide.minWidthMm / 2;
@@ -10326,11 +10369,18 @@ function renderLineControls(settings = getCurrentSettings()) {
   const normalized = normalizeSettings(settings);
   lineControlCards.replaceChildren();
 
-  if (!normalized.lines.length) {
+  const ignoreDesignText = isNoSizeGuideId(normalized.boundingSizePresetId);
+  const appendEmptyState = () => {
     const empty = document.createElement("p");
     empty.className = "line-control-empty";
-    empty.textContent = "Add text lines to generate one font and slider group per line.";
+    empty.textContent = ignoreDesignText
+      ? "Size Guide is None, so design text is not used. Add a fixed design to build this item."
+      : "Add text lines to generate one font and slider group per line.";
     lineControlCards.append(empty);
+  };
+
+  if (!normalized.lines.length || (ignoreDesignText && !normalized.lines.some(isFixedSvgLineSettings))) {
+    appendEmptyState();
     return;
   }
 
@@ -10371,6 +10421,12 @@ function renderLineControls(settings = getCurrentSettings()) {
       );
       card.append(grid);
       lineControlCards.append(card);
+      return;
+    }
+
+    if (ignoreDesignText) {
+      // Text line settings are kept for when a size guide is picked again.
+      textLineIndex += 1;
       return;
     }
 
@@ -10681,6 +10737,15 @@ function getCurrentSettings() {
   });
 }
 
+function updateDesignTextAvailability(sizeGuideId = boundingSizePresetInput?.value) {
+  const ignoreText = isNoSizeGuideId(sizeGuideId);
+  textInput.disabled = ignoreText;
+  textInput.title = ignoreText ? "Size Guide is None, so design text is not used. Pick a size guide to edit it." : "";
+  if (designTextNoneHint) {
+    designTextNoneHint.hidden = !ignoreText;
+  }
+}
+
 function applySettings(settings) {
   const normalized = normalizeSettings(settings);
   textInput.value = normalized.text;
@@ -10689,6 +10754,7 @@ function applySettings(settings) {
   if (boundingSizePresetInput) {
     boundingSizePresetInput.value = normalized.boundingSizePresetId;
   }
+  updateDesignTextAvailability(normalized.boundingSizePresetId);
   weldExportedDesignInput.checked = normalized.weldExportedDesign;
   notchFillInput.checked = normalized.notchFill;
   uppercaseTextInput.checked = normalized.uppercaseText;
@@ -15295,7 +15361,7 @@ function render() {
   const activeOrder = getActiveOrder();
   const signature = buildSettingsSignature(settings);
 
-  if (!settings.text.trim() && !settingsIncludeFixedSvg(settings)) {
+  if (!getEffectiveDesignText(settings).trim() && !settingsIncludeFixedSvg(settings)) {
     lastLayout = null;
     renderPreviewGuideOnly();
     updateFittedTextHeightOutputs(null);
@@ -15811,8 +15877,10 @@ function assembleOrderLayout(normalized, sourceLines, fitScale, fitted, guide) {
 }
 
 function buildOrderLayout(settings) {
-  const normalized = normalizeSettings(settings);
-  const guide = resolveBoundingSizePreset(normalized.boundingSizePresetId);
+  const normalized = normalizeSettings(getLayoutSourceSettings(settings));
+  const displayGuide = resolveBoundingSizePreset(normalized.boundingSizePresetId);
+  // With no size guide there is no text to fit; keep the fit math on a real guide.
+  const guide = displayGuide.isNone ? resolveBoundingSizePreset(DEFAULT_BOUNDING_SIZE_PRESET_ID) : displayGuide;
   const renderedText = getRenderedDesignText(normalized);
   const { lines } = measureTextLayoutForFit(renderedText, normalized.lines);
   let fitScale = computeMixedFitScale(lines, guide);
@@ -15850,7 +15918,7 @@ function buildOrderLayout(settings) {
     layout = nextLayout;
   }
 
-  return layout;
+  return displayGuide.isNone ? { ...layout, guide: displayGuide } : layout;
 }
 
 function handleTextInput() {
@@ -15996,7 +16064,9 @@ presetInput.addEventListener("change", () => {
   applyPresetSelection(presetInput.value);
 });
 boundingSizePresetInput?.addEventListener("change", () => {
+  updateDesignTextAvailability();
   updateActiveOrderFromControls();
+  renderLineControls();
   render();
 });
 reloadPresetButton?.addEventListener("click", () => {

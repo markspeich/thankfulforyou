@@ -1787,6 +1787,18 @@ h2 {
   line-height: 1.45;
 }
 
+.design-text-field textarea:disabled {
+  color: var(--muted);
+  background: rgba(0, 0, 0, 0.04);
+  cursor: not-allowed;
+}
+
+.design-text-none-hint {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
 .customer-font-selections {
   display: flex;
   flex-wrap: wrap;

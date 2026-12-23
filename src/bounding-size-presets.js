@@ -2,6 +2,11 @@ const MM_PER_INCH = 25.4;
 export const MAX_SIZE_GUIDE_NAME_LENGTH = 80;
 
 export const DEFAULT_BOUNDING_SIZE_PRESET_ID = "size-2-2x1-5";
+// Pseudo size guide for listings with no personalized text (e.g. a fixed design only).
+// It has no geometry: the preview draws no guide and the design text is ignored.
+// It is never stored in size_guides; the database keeps it as a separate flag.
+export const NO_SIZE_GUIDE_ID = "none";
+export const NO_SIZE_GUIDE_LABEL = "None";
 
 const BUILT_IN_BOUNDING_SIZE_PRESETS = Object.freeze([
   {
@@ -97,6 +102,10 @@ function resolveDefinition(definition) {
 }
 
 export function buildBoundingSizePresetFingerprint(presetId) {
+  if (isNoSizeGuideId(presetId)) {
+    return NO_SIZE_GUIDE_ID;
+  }
+
   const guide = resolveBoundingSizePreset(presetId);
   return [
     guide.id,
@@ -177,21 +186,52 @@ export function getBoundingSizePresetDefinitions() {
 }
 
 export function getBoundingSizePresetOptions() {
-  return boundingSizePresets.map((preset) => ({
-    id: preset.id,
-    label: formatBoundingSizePresetDisplayLabel(preset),
-  }));
+  return [
+    ...boundingSizePresets.map((preset) => ({
+      id: preset.id,
+      label: formatBoundingSizePresetDisplayLabel(preset),
+    })),
+    { id: NO_SIZE_GUIDE_ID, label: NO_SIZE_GUIDE_LABEL },
+  ];
+}
+
+export function isNoSizeGuideId(presetId) {
+  return presetId === NO_SIZE_GUIDE_ID;
 }
 
 export function isValidBoundingSizePresetId(presetId) {
-  return boundingSizePresets.some((preset) => preset.id === presetId);
+  return isNoSizeGuideId(presetId) || boundingSizePresets.some((preset) => preset.id === presetId);
 }
 
 export function isBuiltInBoundingSizePresetId(presetId) {
   return BUILT_IN_BOUNDING_SIZE_PRESET_IDS.has(presetId);
 }
 
+function resolveNoSizeGuide() {
+  return {
+    id: NO_SIZE_GUIDE_ID,
+    label: NO_SIZE_GUIDE_LABEL,
+    name: "",
+    displayLabel: NO_SIZE_GUIDE_LABEL,
+    isNone: true,
+    maxWidthMm: 0,
+    maxHeightMm: 0,
+    minWidthMm: 0,
+    minHeightMm: 0,
+    maxWidthIn: 0,
+    maxHeightIn: 0,
+    minWidthIn: 0,
+    minHeightIn: 0,
+    circleDiameterIn: null,
+    circleDiameterMm: null,
+  };
+}
+
 export function resolveBoundingSizePreset(presetId) {
+  if (isNoSizeGuideId(presetId)) {
+    return resolveNoSizeGuide();
+  }
+
   const definition = boundingSizePresets.find((preset) => preset.id === presetId)
     || boundingSizePresets.find((preset) => preset.id === DEFAULT_BOUNDING_SIZE_PRESET_ID);
 

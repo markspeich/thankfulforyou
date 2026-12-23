@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 import { badgeReelTypeLabel } from "../../src/badge-reel-types.js";
 import { resolveTextColorName } from "../../src/text-color.js";
+import { NO_SIZE_GUIDE_ID } from "../../src/bounding-size-presets.js";
 
 function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -111,7 +112,8 @@ export function buildImportedDesignRow(item, { workspaceId, userId }) {
     order_item_id: buildImportedOrderItemId(item),
     design_text: String(text),
     preset_id: item?.presetId || settings.presetId || null,
-    size_guide_id: settings.boundingSizePresetId || settings.sizeGuideId || null,
+    size_guide_id: [settings.boundingSizePresetId, settings.sizeGuideId]
+      .find((id) => id && id !== NO_SIZE_GUIDE_ID) || null,
     backing_border_mm: toNumber(settings.backingMm, 3.1),
     weld_exported_design: settings.weldExportedDesign !== false,
     global_horizontal_scale: toNumber(settings.globalHorizontalScale, 1),
@@ -215,7 +217,7 @@ function normalizeDesign(row, lines) {
     text: row.design_text ?? "",
     customNotes: typeof row.custom_notes === "string" ? row.custom_notes : "",
     presetId: row.preset_id ?? null,
-    sizeGuideId: row.size_guide_id ?? null,
+    sizeGuideId: row.size_guide_none === true ? NO_SIZE_GUIDE_ID : row.size_guide_id ?? null,
     backingBorderMm: toNumber(row.backing_border_mm, 3.1),
     weldExportedDesign: row.weld_exported_design !== false,
     notchFill: row.notch_fill !== false,
@@ -442,7 +444,7 @@ export async function listWorkspaceOrders({ workspaceId, activeBatchId = null, s
   ] = await Promise.all([
     supabase
       .from("designs")
-      .select("id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, revision, updated_at, updated_by")
+      .select("id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, size_guide_none, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, revision, updated_at, updated_by")
       .eq("workspace_id", workspaceId)
       .in("order_item_id", orderItemIds),
     queryBatchItems({ supabase, workspaceId, batchId: activeBatchId }),
@@ -569,7 +571,7 @@ export async function getWorkspaceOrderDetail({ workspaceId, orderId, activeBatc
   const [{ data: designs, error: designsError }, batchItems] = await Promise.all([
     supabase
       .from("designs")
-      .select("id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, revision, updated_at, updated_by")
+      .select("id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, size_guide_none, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, revision, updated_at, updated_by")
       .eq("workspace_id", workspaceId)
       .in("order_item_id", orderItemIds),
     queryBatchItems({ supabase, workspaceId, batchId: activeBatchId }),

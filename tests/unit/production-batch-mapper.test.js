@@ -6,6 +6,28 @@ import {
 } from "../../api/_lib/production-batch-mapper.js";
 
 describe("production batch relational snapshot mapping", () => {
+  it("stores the None size guide as a flag, not a size guide id, and restores it", () => {
+    const snapshot = {
+      batch: { id: "batch", workspaceId: "workspace" },
+      activeOrderItemId: "none-item",
+      orderItems: [
+        { id: "none-item", text: "Kept text", settings: { boundingSizePresetId: "none", lines: [] } },
+        { id: "guide-item", text: "Ada", settings: { boundingSizePresetId: "size-2-2x1-5", lines: [] } },
+      ],
+    };
+    const rows = buildProductionBatchRowsFromSnapshot(snapshot);
+    expect(rows.designs.map(({ size_guide_id, size_guide_none, design_text }) => ({ size_guide_id, size_guide_none, design_text })))
+      .toEqual([
+        { size_guide_id: null, size_guide_none: true, design_text: "Kept text" },
+        { size_guide_id: "size-2-2x1-5", size_guide_none: false, design_text: "Ada" },
+      ]);
+    const restored = buildSnapshotFromProductionBatchRows({
+      ...rows, designs: rows.designs.map((design, index) => ({ ...design, id: `design-${index}` })),
+    });
+    expect(restored.orderItems.map((item) => item.settings.boundingSizePresetId)).toEqual(["none", "size-2-2x1-5"]);
+    expect(restored.orderItems[0].settings.text).toBe("Kept text");
+  });
+
   it("round trips custom notes with the corresponding design, including multiline and blank notes", () => {
     const snapshot = {
       batch: { id: "batch", workspaceId: "workspace" },

@@ -1,3 +1,5 @@
+import { NO_SIZE_GUIDE_ID } from "../../src/bounding-size-presets.js";
+
 function toNumber(value, fallback = null) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
@@ -100,7 +102,10 @@ function buildDesignRow(orderItem, { workspaceId, updatedBy }) {
     design_text: orderItem.text ?? settings.text ?? "",
     custom_notes: typeof settings.customNotes === "string" ? settings.customNotes : "",
     preset_id: settings.presetId || null,
-    size_guide_id: settings.boundingSizePresetId || null,
+    size_guide_id: settings.boundingSizePresetId && settings.boundingSizePresetId !== NO_SIZE_GUIDE_ID
+      ? settings.boundingSizePresetId
+      : null,
+    size_guide_none: settings.boundingSizePresetId === NO_SIZE_GUIDE_ID,
     backing_border_mm: toNumber(settings.backingMm, 3.1),
     weld_exported_design: settings.weldExportedDesign !== false,
     notch_fill: settings.notchFill !== false,
@@ -226,7 +231,7 @@ function buildOrderItemFromRows({ orderItem, design, designLines }) {
       text: design?.design_text ?? "",
       customNotes: typeof design?.custom_notes === "string" ? design.custom_notes : "",
       presetId: design?.preset_id ?? null,
-      boundingSizePresetId: design?.size_guide_id ?? null,
+      boundingSizePresetId: design?.size_guide_none === true ? NO_SIZE_GUIDE_ID : design?.size_guide_id ?? null,
       backingMm: toNumber(design?.backing_border_mm, 3.1),
       weldExportedDesign: design?.weld_exported_design !== false,
       notchFill: design?.notch_fill !== false,

@@ -219,6 +219,18 @@ export function buildScaledTextBounds(textWidthMm, textHeightMm, backingMm, scal
 }
 
 export function computePreviewFrame(layout, textBoundsMm = layout.textBoundsMm, guide = layout.guide || DEFAULT_PREVIEW_GUIDE) {
+  if (guide?.isNone) {
+    // No size guide: frame the design itself with the usual margin.
+    return {
+      previewWidthMm: layout.widthMm + PREVIEW_MARGIN_MM * 2,
+      previewHeightMm: layout.heightMm + PREVIEW_MARGIN_MM * 2,
+      previewBoxX: PREVIEW_MARGIN_MM,
+      previewBoxY: PREVIEW_MARGIN_MM,
+      designX: PREVIEW_MARGIN_MM,
+      designY: PREVIEW_MARGIN_MM,
+    };
+  }
+
   const resolvedGuide = resolveGuide(guide);
   const previewWidthMm = Math.max(layout.widthMm, resolvedGuide.maxWidthMm) + PREVIEW_MARGIN_MM * 2;
   const previewHeightMm = Math.max(layout.heightMm, resolvedGuide.maxHeightMm) + PREVIEW_MARGIN_MM * 2;

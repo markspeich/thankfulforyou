@@ -1,4 +1,5 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
+import { NO_SIZE_GUIDE_ID } from "../../src/bounding-size-presets.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -128,7 +129,9 @@ function buildPresetSnapshot({ presets, lineRules, assignments, sizeGuides }) {
         name: preset.name,
         description: "",
         globalDefaults: {
-          ...(preset.default_size_guide_id ? { boundingSizePresetId: preset.default_size_guide_id } : {}),
+          ...(preset.default_size_guide_none === true
+            ? { boundingSizePresetId: NO_SIZE_GUIDE_ID }
+            : preset.default_size_guide_id ? { boundingSizePresetId: preset.default_size_guide_id } : {}),
           backingMm: preset.backing_border_mm,
           weldExportedDesign: preset.weld_exported_design,
           uppercaseText: preset.uppercase_text === true,
@@ -202,7 +205,7 @@ export async function loadPresetSnapshot(workspaceKey) {
   ] = await Promise.all([
     supabase
       .from("presets")
-      .select("id, workspace_id, name, default_size_guide_id, backing_border_mm, weld_exported_design, uppercase_text, global_horizontal_scale, global_vertical_scale, fixed_items_json, fixed_designs_json, is_default, updated_at")
+      .select("id, workspace_id, name, default_size_guide_id, default_size_guide_none, backing_border_mm, weld_exported_design, uppercase_text, global_horizontal_scale, global_vertical_scale, fixed_items_json, fixed_designs_json, is_default, updated_at")
       .eq("workspace_id", workspaceId)
       .order("name", { ascending: true }),
     supabase
@@ -280,7 +283,10 @@ export async function savePresetSnapshot(workspaceKey, snapshot) {
     id: preset.id,
     workspace_id: workspaceId,
     name: preset.name,
-    default_size_guide_id: preset.globalDefaults?.boundingSizePresetId ?? null,
+    default_size_guide_id: preset.globalDefaults?.boundingSizePresetId && preset.globalDefaults.boundingSizePresetId !== NO_SIZE_GUIDE_ID
+      ? preset.globalDefaults.boundingSizePresetId
+      : null,
+    default_size_guide_none: preset.globalDefaults?.boundingSizePresetId === NO_SIZE_GUIDE_ID,
     backing_border_mm: preset.globalDefaults?.backingMm ?? 3.1,
     weld_exported_design: preset.globalDefaults?.weldExportedDesign !== false,
     uppercase_text: preset.globalDefaults?.uppercaseText === true,
