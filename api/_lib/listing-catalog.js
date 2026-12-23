@@ -163,8 +163,8 @@ function createGroups() {
  * Amazon SKU, a SKU that is an Etsy listing ID (ShipStation uses the ID when the
  * listing has no SKU), then an identical SKU. A SKU used by several Etsy listings
  * cannot identify one design, so it links nothing and is reported as a problem.
- * Private Etsy listings, made for one buyer, are left out along with their
- * ShipStation products unless they have an Amazon listing or a draft.
+ * Private Etsy listings, made for one buyer, and listings Etsy no longer has are
+ * left out along with their ShipStation products unless they have an Amazon listing or a draft.
  */
 export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], etsyComplete = true, now = new Date() }) {
   const etsyById = new Map(etsyListings.map((listing) => [listing.listingId, listing]));
@@ -210,7 +210,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
       const etsyId = group.etsyId || link.listingId || null;
       const etsy = etsyById.get(etsyId) || null;
       const draft = (amazon && draftBySku.get(amazon.sku)) || (etsyId && draftByListing.get(etsyId)) || null;
-      if (etsy?.isPrivate && !amazon && !draft) continue;
+      if ((etsy?.isPrivate || etsy?.isMissing) && !amazon && !draft) continue;
       if (draft) shownDrafts.add(draft.id);
       const allSkus = [...new Set([amazon?.sku, ...related.map((product) => product.sku), ...(etsy?.skus || [])].filter(Boolean))];
       // The Etsy listings that share this SKU already have their own rows.

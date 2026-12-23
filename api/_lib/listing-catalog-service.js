@@ -61,11 +61,12 @@ export function createListingCatalogService({
     return { items, totalAvailable: items.length };
   }
 
-  // ShipStation keeps products for private listings that have sold or ended. Etsy's active
-  // listings no longer include those, so look for the unknown listing IDs among the ended ones.
-  async function readEndedPrivateListings({ workspaceId, client, shopId, activeIds, signal }) {
+  // ShipStation keeps a product for every Etsy listing that ever sold. Look for the listing IDs
+  // that are no longer active among the ended ones. Etsy stops returning deleted listings and
+  // most private ones, so an ID it does not know at all is saved as missing. Both get hidden.
+  async function readHiddenListings({ workspaceId, client, shopId, activeIds, signal }) {
     const snapshots = await store.getSnapshots({ workspaceId });
-    const wanted = new Set((snapshots.shipstation?.items || []).map((product) => product.sku).filter((sku) => /^\d{8,15}$/.test(sku) && !activeIds.has(sku)));
+    const wanted = new Set((snapshots.shipstation?.items || []).map((product) => product.sku).filter((sku) => /^\d{8,11}$/.test(sku) && !activeIds.has(sku)));
     const found = new Map();
     let complete = true;
     for (const state of ENDED_STATES) {
@@ -81,8 +82,10 @@ export function createListingCatalogService({
     }
     // Keep what the last refresh knew about the listings Etsy did not answer for this time.
     if (!complete) for (const listing of snapshots.etsy?.items || []) if (listing.isEnded && wanted.has(listing.listingId) && !found.has(listing.listingId)) found.set(listing.listingId, listing);
-    const items = [...found.values()].filter((listing) => listing.isPrivate);
-    return { items, check: { complete, unknown: wanted.size, found: found.size, private: items.length } };
+    const known = [...found.values()];
+    const missing = complete ? [...wanted].filter((listingId) => !found.has(listingId)).map((listingId) => ({ listingId, skus: [], isEnded: true, isMissing: true })) : [];
+    const items = [...known.filter((listing) => listing.isPrivate || listing.isMissing), ...missing];
+    return { items, check: { complete, unknown: wanted.size, found: known.filter((listing) => !listing.isMissing).length, hidden: items.length } };
   }
 
   async function readEtsy({ workspaceId, signal, shipStationRead }) {
@@ -112,7 +115,7 @@ export function createListingCatalogService({
         for (const item of items) if (!item.skus.length) item.skus = [...(ordered.get(item.listingId) || [])];
       }
       await shipStationRead;
-      const ended = await readEndedPrivateListings({ workspaceId, client, shopId: connection.etsyShopId, activeIds: new Set(items.map((item) => item.listingId)), signal });
+      const ended = await readHiddenListings({ workspaceId, client, shopId: connection.etsyShopId, activeIds: new Set(items.map((item) => item.listingId)), signal });
       console.info("Etsy ended listings checked", JSON.stringify(ended.check));
       return { items: [...items, ...ended.items], totalAvailable: total, endedCheck: ended.check };
     } catch (error) {

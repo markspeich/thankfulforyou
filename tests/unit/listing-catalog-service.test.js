@@ -77,24 +77,34 @@ describe("listing catalog refresh", () => {
     const { service: missing } = setup({ getConnectionStatus: async () => null });
     expect((await missing.describe({ workspaceId: "w" })).etsyReconnect).toContain("not connected");
   });
-  it("hides private listings, including sold ones that only ShipStation still has", async () => {
+  it("hides private listings and ones Etsy no longer has, but keeps ended listings", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const products = ["44444444", "55555555", "66666666", "SKU"].map((sku) => ({ productId: sku, sku, name: sku }));
+    const products = ["44444444", "55555555", "66666666", "88888888", "SKU"].map((sku) => ({ productId: sku, sku, name: sku }));
     const { service, etsyClient } = setup({
       etsyListings: [{ listing_id: 44444444, title: "Private", skus: [], is_private: true }, { listing_id: 1, title: "One", skus: [] }],
       createShipStation: () => ({ listProducts: async () => products }),
     });
     const ended = [{ listing_id: 55555555, title: "Sold private", is_private: true }, { listing_id: 66666666, title: "Ended", is_private: false }];
-    etsyClient.listEndedListings.mockImplementation(async ({ state }) => (state === "sold_out" ? { listings: [ended[0], { listing_id: 77777777, title: "Never ordered", is_private: true }], total: 2 } : { listings: state === "expired" ? [ended[1]] : [], total: 1 }));
+    etsyClient.listEndedListings.mockImplementation(async ({ state }) => (state === "sold_out" ? { listings: [ended[0], { listing_id: 77777777, title: "Never ordered", is_private: true }], total: 2 } : { listings: state === "expired" ? [ended[1]] : [], total: state === "expired" ? 1 : 0 }));
     const visible = ["amazon:A", "etsy:1", "product:66666666", "product:SKU"];
     const first = await service.refresh({ workspaceId: "w" });
     expect(etsyClient.listEndedListings.mock.calls.map(([options]) => options.state)).toEqual(["sold_out", "inactive", "expired"]);
-    expect(first.endedListings).toMatchObject({ unknown: 2, found: 2, private: 1 });
+    expect(first.endedListings).toMatchObject({ complete: true, unknown: 3, found: 2, hidden: 2 });
     expect(first.rows.map((row) => row.key).sort()).toEqual(visible);
     expect(first.etsyListings.map((listing) => listing.listingId)).toEqual(["1"]);
     expect(first.warnings).toEqual([]);
     etsyClient.listEndedListings.mockRejectedValue(new EtsyApiError("temporary"));
     expect((await service.refresh({ workspaceId: "w" })).rows.map((row) => row.key).sort()).toEqual(visible);
+  });
+  it("hides nothing as missing when Etsy could not be fully checked, and keeps Amazon products", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { service, etsyClient } = setup({
+      createShipStation: () => ({ listProducts: async () => ["88888888", "99999999"].map((sku) => ({ productId: sku, sku, name: sku })) }),
+      createAmazon: () => ({ searchAll: async () => ({ items: [amazonItem("99999999")], total: 1 }) }),
+    });
+    etsyClient.listEndedListings.mockRejectedValueOnce(new EtsyApiError("temporary"));
+    expect((await service.refresh({ workspaceId: "w" })).rows.map((row) => row.key).sort()).toEqual(["amazon:99999999", "etsy:1", "product:88888888"]);
+    expect((await service.refresh({ workspaceId: "w" })).rows.map((row) => row.key).sort()).toEqual(["amazon:99999999", "etsy:1"]);
   });
   it("still lists Etsy products when photos cannot be read", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
