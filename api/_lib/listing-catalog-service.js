@@ -3,7 +3,7 @@ import { databaseErrorLogArgs } from "./database-error-log.js";
 import { createEtsyClient } from "./etsy-client.js";
 import { getEtsyConnection, getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
-import { buildCatalogRows, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "./listing-catalog.js";
+import { buildCatalogRows, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing, saleState } from "./listing-catalog.js";
 import { createListingCatalogStore } from "./listing-catalog-store.js";
 import { listingError } from "./listing-store.js";
 import { createShipStationV1Client, readShipStationV1Config } from "./shipstation-v1-client.js";
@@ -13,6 +13,7 @@ const AMAZON_SEARCH_LIMIT = 1000;
 const ETSY_LISTINGS_SCOPE = "listings_r";
 const ENDED_STATES = ["sold_out", "inactive", "expired"];
 const LISTING_BATCH_SIZE = 100;
+const UNITS_SOLD_DAYS = 90;
 const REFRESH_TIMEOUT_MS = 150_000;
 
 const SHIPSTATION_ERRORS = {
@@ -114,6 +115,13 @@ export function createListingCatalogService({
         const ordered = await store.listOrderedEtsySkus({ workspaceId });
         for (const item of items) if (!item.skus.length) item.skus = [...(ordered.get(item.listingId) || [])];
       }
+      try {
+        const sold = await store.listEtsyUnitsSold({ workspaceId, since: new Date(clock().getTime() - UNITS_SOLD_DAYS * 86_400_000).toISOString() });
+        for (const item of items) item.unitsSold = sold.get(item.listingId) || 0;
+      } catch (error) {
+        // Sales counts are optional: the page leaves the column blank without them.
+        console.warn("Etsy units sold unavailable", ...databaseErrorLogArgs(error));
+      }
       await shipStationRead;
       const ended = await readHiddenListings({ workspaceId, client, shopId: connection.etsyShopId, activeIds: new Set(items.map((item) => item.listingId)), signal });
       console.info("Etsy ended listings checked", JSON.stringify(ended.check));
@@ -140,7 +148,7 @@ export function createListingCatalogService({
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
       rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() }),
-      etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, skus, imageUrl }) => ({ listingId, title, skus, imageUrl })),
+      etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, url, skus, priceCents, imageUrl }) => ({ listingId, title, url, skus, priceCents, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
       etsyReconnect: etsyReconnectReason(connection),
       warnings: [
@@ -179,7 +187,7 @@ export function createListingCatalogService({
       if (!item) throw listingError(404, "Amazon has no listing with that SKU.");
       const detail = normalizeAmazonDetail({ ...item, sku });
       const row = rows.find((entry) => entry.amazon?.sku === sku) || null;
-      return { ...detail, saleActive: isSaleActive(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null };
+      return { ...detail, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null };
     },
     async saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }) {
       if (typeof amazonSku !== "string" || !amazonSku.trim() || amazonSku.length > 100) throw listingError(400, "Choose an Amazon listing to match.");

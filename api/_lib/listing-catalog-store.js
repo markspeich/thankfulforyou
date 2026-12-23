@@ -43,6 +43,16 @@ export function createListingCatalogStore({ supabase = createSupabaseAdminClient
       const row = check(await supabase.from("listing_catalog_snapshots").select("items, fetched_at").eq("workspace_id", workspaceId).eq("source", "etsy").maybeSingle());
       return currentEtsySkus({ draft, items: row?.items || [], fetchedAt: row?.fetched_at || null });
     },
+    // Units on Etsy orders since a date, by listing ID. Canceled and refunded orders do not count.
+    async listEtsyUnitsSold({ workspaceId, since }) {
+      const units = new Map();
+      for (let page = 0; page < MAX_SKU_PAGES; page += 1) {
+        const rows = check(await supabase.from("sales_order_items").select("listing_id, quantity, sales_orders!inner(order_date, status)").eq("workspace_id", workspaceId).eq("marketplace", "etsy").not("listing_id", "is", null).gte("sales_orders.order_date", since).in("sales_orders.status", ["paid", "shipped"]).order("id").range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1));
+        for (const row of rows || []) units.set(row.listing_id, (units.get(row.listing_id) || 0) + row.quantity);
+        if ((rows || []).length < PAGE_SIZE) break;
+      }
+      return units;
+    },
     // SKUs seen on past Etsy orders, for listings Etsy returns without a SKU.
     async listOrderedEtsySkus({ workspaceId }) {
       const skus = new Map();

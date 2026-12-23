@@ -10,12 +10,14 @@ const SOURCE_NAMES = { shipstation: "ShipStation", etsy: "Etsy", amazon: "Amazon
 
 export const CATALOG_FILTERS = Object.freeze([
   { id: "all", label: "All", test: (row) => !row.isInactive },
-  { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive },
+  { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive && !row.isAddOn },
   { id: "drafts", label: "Drafts", test: (row) => !row.amazon && Boolean(row.draft) },
   { id: "attention", label: "Needs attention", test: (row) => row.needsAttention },
   { id: "matching", label: "Needs matching", test: (row) => row.matchState === "needed" },
   { id: "inactive", label: "Not for sale", test: (row) => row.isInactive },
 ]);
+
+const CATALOG_SORTS = Object.freeze([{ id: "name", label: "Name" }, { id: "etsySold", label: "Most sold on Etsy" }]);
 
 const words = (value) => new Set(String(value).toLowerCase().match(/[a-z0-9]+/g) || []);
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -26,9 +28,14 @@ export function filterCatalogRows(rows, { filter = "all", search = "" } = {}) {
   const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter((row) => {
     if (!test(row)) return false;
-    const haystack = [row.title, row.sku, ...row.otherSkus, row.amazon?.asin, row.etsy?.listingId].filter(Boolean).join(" ").toLowerCase();
+    const haystack = [row.title, row.sku, ...row.otherSkus, row.amazon?.asin, row.amazon?.color, row.etsy?.listingId].filter(Boolean).join(" ").toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
+}
+
+/** Rows arrive sorted by name, which also orders rows that sold equally well. */
+export function sortCatalogRows(rows, sort) {
+  return sort === "etsySold" ? [...rows].sort((a, b) => (b.etsyUnitsSold ?? -1) - (a.etsyUnitsSold ?? -1)) : rows;
 }
 
 export function rankEtsyListings(etsyListings, title, search = "") {
@@ -48,6 +55,7 @@ function etsyLabel(row) {
 }
 function draftLabel(draft) { return draft.submitted ? "Sent, not on Amazon yet" : "Draft, not sent"; }
 function amazonLabel(row) {
+  if (row.amazon?.isVariationParent) return "Not sold by itself";
   if (row.amazon) return row.amazon.buyable ? "For sale" : "Not buyable";
   return row.draft ? draftLabel(row.draft) : "Not on Amazon";
 }
@@ -60,10 +68,10 @@ function csvCell(value) {
 export function buildCatalogCsv(rows) {
   const dollars = (cents) => (cents == null ? "" : (cents / 100).toFixed(2));
   const lines = rows.map((row) => [
-    row.title, row.sku, row.otherSkus.join("; "), etsyLabel(row), row.etsy?.listingId, amazonLabel(row), row.amazon?.sku, row.amazon?.asin,
-    dollars(row.amazon?.priceCents), dollars(row.amazon?.regularPriceCents), row.amazon?.quantity, row.problems.join(" | "),
+    row.title, row.sku, row.otherSkus.join("; "), etsyLabel(row), row.etsy?.listingId, amazonLabel(row), row.amazon?.sku, row.amazon?.asin, row.amazon?.color,
+    dollars(row.amazon?.priceCents), dollars(row.amazon?.regularPriceCents), row.amazon?.quantity, row.etsyUnitsSold, row.problems.join(" | "),
   ]);
-  return [["Product", "SKU", "Other SKUs", "Etsy", "Etsy listing ID", "Amazon", "Amazon SKU", "ASIN", "Amazon price", "Regular price (when on sale)", "Amazon quantity", "Problems"], ...lines]
+  return [["Product", "SKU", "Other SKUs", "Etsy", "Etsy listing ID", "Amazon", "Amazon SKU", "ASIN", "Amazon color", "Amazon price", "Regular price (when on sale)", "Amazon quantity", "Etsy units sold in 90 days", "Problems"], ...lines]
     .map((line) => line.map(csvCell).join(",")).join("\r\n");
 }
 
@@ -96,6 +104,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   let listingError = "";
   let filter = "all";
   let search = "";
+  let sort = "name";
   let busy = false;
   let epoch = 0;
   let loadingCatalog = null;
@@ -205,26 +214,29 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return status + change;
   }
   function amazonCell(row) {
-    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : "bad")}</a>`;
+    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>`;
     if (row.draft) return `<a href="/listings/${encodeURIComponent(row.draft.id)}" data-route="${escapeHtml(row.draft.id)}">${pill(draftLabel(row.draft), "draft")}</a>`;
+    if (row.isAddOn) return '<span class="catalog-muted">Add-on, not for Amazon</span>';
     if (row.etsy) return `<button type="button" class="catalog-button is-accent" data-create="${escapeHtml(row.etsy.listingId)}">Create Amazon Listing</button>`;
     return '<span class="catalog-muted">Needs an Etsy listing first</span>';
   }
   function problemsCell(row) {
-    if (!row.problems.length) return row.amazon ? '<span class="catalog-muted">None</span>' : "";
-    return `<details class="catalog-problems"><summary>${row.problems.length}</summary><ul>${row.problems.map((problem) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul></details>`;
+    const suggestions = row.suggestions || [];
+    const details = (summary, items, className = "") => `<details class="catalog-problems${className}"><summary>${summary}</summary><ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></details>`;
+    const problems = row.problems.length ? details(row.problems.length, row.problems) : row.amazon ? '<span class="catalog-muted">None</span>' : "";
+    return problems + (suggestions.length ? details("Amazon suggestion", suggestions, " is-suggestion") : "");
   }
   function quantityText(entry) { return entry.fulfilledByAmazon && entry.quantity == null ? "At Amazon" : entry.quantity ?? ""; }
 
   function renderRows() {
     const body = views.catalog.querySelector("tbody");
     if (!body) return;
-    const rows = filterCatalogRows(catalog.rows, { filter, search });
+    const rows = sortCatalogRows(filterCatalogRows(catalog.rows, { filter, search }), sort);
     body.innerHTML = rows.map((row) => `<tr role="row">
-      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span></div></div></th>
-      <td role="cell" data-label="Etsy">${etsyCell(row)}</td><td role="cell" data-label="Amazon">${amazonCell(row)}</td>
+      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span>${row.amazon?.color ? `<span class="catalog-sku">Amazon color: <strong>${escapeHtml(row.amazon.color)}</strong></span>` : ""}</div></div></th>
+      <td role="cell" data-label="Etsy">${etsyCell(row)}</td><td role="cell" data-label="Etsy sold, 90 days" class="is-num">${row.etsyUnitsSold == null ? "" : row.etsyUnitsSold.toLocaleString("en-US")}</td><td role="cell" data-label="Amazon">${amazonCell(row)}</td>
       <td role="cell" data-label="Amazon price" class="is-num">${row.amazon?.priceCents != null ? `<strong>${money(row.amazon.priceCents)}</strong>` : ""}${row.amazon?.regularPriceCents != null ? `<s><span class="catalog-visually-hidden">Regular price </span>${money(row.amazon.regularPriceCents)}</s>` : ""}</td>
-      <td role="cell" data-label="Quantity" class="is-num${row.amazon?.quantity === 0 ? " is-bad" : ""}">${row.amazon ? quantityText(row.amazon) : ""}</td><td role="cell" data-label="Problems">${problemsCell(row)}</td></tr>`).join("");
+      <td role="cell" data-label="Quantity" class="is-num${row.amazon?.quantity === 0 ? " is-bad" : ""}">${row.amazon && !row.amazon.isVariationParent ? quantityText(row.amazon) : ""}</td><td role="cell" data-label="Problems">${problemsCell(row)}</td></tr>`).join("");
     views.catalog.querySelector("[data-empty]").hidden = rows.length > 0;
     views.catalog.querySelector("[data-empty]").textContent = catalog.rows.length ? "No products match. Clear the search, or choose All or Not for sale." : "No products yet. Use Refresh to read them from ShipStation, Etsy, and Amazon.";
     views.catalog.querySelector("[data-count]").textContent = `Showing ${rows.length.toLocaleString("en-US")} of ${catalog.rows.length.toLocaleString("en-US")} products`;
@@ -234,8 +246,9 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
 
   function renderCatalog() {
     const table = catalog ? `<div class="catalog-card"><div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search product or SKU</span><input type="search" data-search placeholder="Search product or SKU" value="${escapeHtml(search)}" /></label>
-      <div class="catalog-filters" role="group" aria-label="Filter products">${CATALOG_FILTERS.map(({ id, label, test }) => `<button type="button" data-filter="${id}" aria-pressed="${id === filter}">${label} ${catalog.rows.filter(test).length.toLocaleString("en-US")}</button>`).join("")}</div></div>
-      <div class="catalog-table-wrap"><table class="catalog-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Etsy</th><th scope="col" role="columnheader">Amazon</th><th scope="col" role="columnheader" class="is-num">Amazon price</th><th scope="col" role="columnheader" class="is-num">Qty</th><th scope="col" role="columnheader">Problems</th></tr></thead><tbody role="rowgroup"></tbody></table></div>
+      <div class="catalog-filters" role="group" aria-label="Filter products">${CATALOG_FILTERS.map(({ id, label, test }) => `<button type="button" data-filter="${id}" aria-pressed="${id === filter}">${label} ${catalog.rows.filter(test).length.toLocaleString("en-US")}</button>`).join("")}</div>
+      <label class="catalog-sort">Sort by <select data-sort>${CATALOG_SORTS.map(({ id, label }) => `<option value="${id}"${id === sort ? " selected" : ""}>${label}</option>`).join("")}</select></label></div>
+      <div class="catalog-table-wrap"><table class="catalog-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Etsy</th><th scope="col" role="columnheader" class="is-num">Etsy sold, 90 days</th><th scope="col" role="columnheader">Amazon</th><th scope="col" role="columnheader" class="is-num">Amazon price</th><th scope="col" role="columnheader" class="is-num">Qty</th><th scope="col" role="columnheader">Problems</th></tr></thead><tbody role="rowgroup"></tbody></table></div>
       <p class="catalog-empty" data-empty hidden></p><p class="catalog-count" data-count role="status"></p></div>` : catalogError ? "" : '<p class="catalog-empty" role="status">Loading listings...</p>';
     const searchFocused = document.activeElement?.matches?.("[data-search]") && views.catalog.contains(document.activeElement);
     views.catalog.innerHTML = `<header class="catalog-header"><div><h1>Listings</h1><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>
@@ -271,18 +284,19 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       return;
     }
     const facts = [
-      ["Price", money(listing.saleActive ? listing.salePriceCents : listing.regularPriceCents) || "Not set"],
-      ...(listing.salePriceCents != null ? [["Regular price", money(listing.regularPriceCents) || "Not set"], ["Sale price", money(listing.salePriceCents)], ["Sale starts", listing.saleStartsAt ? formatSaleDate(listing.saleStartsAt) : "Not set"], ["Sale ends", listing.saleEndsAt ? formatSaleDate(listing.saleEndsAt) : "Not set"]] : []),
-      ["Quantity", quantityText(listing) === "" ? "Not set" : quantityText(listing)], ["SKU", listing.sku], ["ASIN", listing.asin || "Not assigned"], ["Product type", listing.productType || "Not given"],
+      ["Price", money(listing.saleState === "active" ? listing.salePriceCents : listing.regularPriceCents) || "Not set"],
+      ...(listing.salePriceCents != null ? [["Regular price", money(listing.regularPriceCents) || "Not set"], ["Sale price", `${money(listing.salePriceCents)}${{ ended: " (sale ended)", scheduled: " (not started yet)" }[listing.saleState] || ""}`], ["Sale starts", listing.saleStartsAt ? formatSaleDate(listing.saleStartsAt) : "Not set"], [listing.saleState === "ended" ? "Sale ended" : "Sale ends", listing.saleEndsAt ? formatSaleDate(listing.saleEndsAt) : "Not set"]] : []),
+      ["Quantity", quantityText(listing) === "" ? "Not set" : quantityText(listing)], ["SKU", listing.sku], ...(listing.color ? [["Color", listing.color]] : []), ["ASIN", listing.asin || "Not assigned"], ["Product type", listing.productType || "Not given"],
     ];
     const section = (title, content) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${content}</section>`;
     const none = (message) => `<p class="catalog-muted">${message}</p>`;
-    views.amazon.innerHTML = `${back}<header class="catalog-header"><div><p class="eyebrow">Live on Amazon, view only</p><h1>${escapeHtml(listing.title || "Untitled listing")}</h1><p>${pill(listing.buyable ? "For sale" : "Not buyable", listing.buyable ? "good" : "bad")} Read from Amazon ${escapeHtml(formatTime(listing.checkedAt))}.</p></div>
+    views.amazon.innerHTML = `${back}<header class="catalog-header"><div><p class="eyebrow">Live on Amazon, view only</p><h1>${escapeHtml(listing.title || "Untitled listing")}</h1><p>${pill(amazonLabel({ amazon: listing }), listing.buyable ? "good" : listing.isVariationParent ? "neutral" : "bad")} Read from Amazon ${escapeHtml(formatTime(listing.checkedAt))}.</p></div>
       <div class="catalog-actions">${listing.etsy ? `<a class="catalog-button" href="${escapeHtml(listing.etsy.url)}" target="_blank" rel="noopener noreferrer">View on Etsy</a>` : ""}${listing.asin ? `<a class="catalog-button" href="https://www.amazon.com/dp/${encodeURIComponent(listing.asin)}" target="_blank" rel="noopener noreferrer">View on Amazon</a>` : ""}</div></header>
       ${listing.draftId ? `<p class="catalog-note">This app also has a saved draft of this product. Its text can differ from what is live here. <a href="/listings/${encodeURIComponent(listing.draftId)}" data-route="${escapeHtml(listing.draftId)}">Open the draft</a></p>` : ""}
       ${listingError ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(listingError)}</p></div>` : ""}
       <div class="catalog-detail"><div>
         ${section("Problems", listing.issues.length ? `<ul class="catalog-issues">${listing.issues.map((issue) => `<li><strong>${escapeHtml(issue.severity === "ERROR" ? "Error" : issue.severity === "WARNING" ? "Warning" : "Note")}</strong> ${escapeHtml(issue.message || issue.code)}${issue.attributes.length ? ` <span class="catalog-muted">(${escapeHtml(issue.attributes.map((name) => name.replace(/_/g, " ")).join(", "))})</span>` : ""}</li>`).join("")}</ul>` : none("Amazon reports no problems."))}
+        ${listing.suggestions?.length ? section("Amazon suggestions", `<ul>${listing.suggestions.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`) : ""}
         ${section("Bullet points", listing.bullets.length ? `<ul>${listing.bullets.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join("")}</ul>` : none("None on this listing."))}
         ${section("Description", listing.description ? `<p class="catalog-description">${escapeHtml(listing.description)}</p>` : none("None on this listing."))}
         ${section("Images", listing.images.length ? `<div class="catalog-gallery">${listing.images.map((url, index) => `<img src="${escapeHtml(url)}" alt="${index ? `Photo ${index + 1}` : "Main photo"}" loading="lazy" />`).join("")}</div>` : none("None on this listing."))}
@@ -310,7 +324,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const update = () => { dialog.querySelector("[data-save]").disabled = !chosen; };
     const renderResults = () => {
       const ranked = rankEtsyListings(catalog.etsyListings, row.title, dialog.querySelector("[data-match-search]").value);
-      results.innerHTML = ranked.map((entry) => `<label><input type="radio" name="match" value="${escapeHtml(entry.listingId)}" ${entry.listingId === chosen ? "checked" : ""} />${photo(entry.imageUrl)}<span>${escapeHtml(entry.title)}<span class="catalog-sku">${entry.skus.length ? `SKU ${escapeHtml(entry.skus.join(", "))}` : "No SKU"}</span></span></label>`).join("") || '<p class="catalog-muted">No Etsy listings match that search.</p>';
+      results.innerHTML = ranked.map((entry) => `<div class="catalog-match-row"><label><input type="radio" name="match" value="${escapeHtml(entry.listingId)}" ${entry.listingId === chosen ? "checked" : ""} />${photo(entry.imageUrl)}<span>${escapeHtml(entry.title)}<span class="catalog-sku">${escapeHtml([`Etsy ${entry.listingId}`, money(entry.priceCents), entry.skus.length ? `SKU ${entry.skus.join(", ")}` : ""].filter(Boolean).join(", "))}</span></span></label><a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" aria-label="View Etsy listing ${escapeHtml(entry.listingId)} in a new tab">View</a></div>`).join("") || '<p class="catalog-muted">No Etsy listings match that search.</p>';
     };
     const close = () => { dialog.close(); dialog.remove(); views.catalog.querySelector(`[data-match="${CSS.escape(sku)}"]`)?.focus({ preventScroll: true }); };
     dialog.addEventListener("input", (event) => { event.stopPropagation(); if (event.target.matches("[data-match-search]")) renderResults(); });
@@ -342,7 +356,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   }
 
   function downloadCsv() {
-    const rows = filterCatalogRows(catalog.rows, { filter, search });
+    const rows = sortCatalogRows(filterCatalogRows(catalog.rows, { filter, search }), sort);
     const url = URL.createObjectURL(new Blob([`\uFEFF${buildCatalogCsv(rows)}`], { type: "text/csv;charset=utf-8" }));
     const link = Object.assign(document.createElement("a"), { href: url, download: `listings-${new Date().toLocaleDateString("en-CA")}.csv` });
     link.click();
@@ -350,6 +364,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   }
 
   root.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; renderRows(); } });
+  root.addEventListener("change", (event) => { if (event.target.matches("[data-sort]")) { sort = event.target.value; renderRows(); } });
   root.addEventListener("click", (event) => {
     const route = event.target.closest("[data-route]");
     if (route) {
@@ -376,7 +391,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     async refresh() { await Promise.all([catalog && !busy ? loadCatalog() : null, editor.refresh()]); },
     reset() {
       epoch += 1;
-      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; filter = "all"; search = ""; busy = false; loadingCatalog = null;
+      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; filter = "all"; search = ""; sort = "name"; busy = false; loadingCatalog = null;
       root.querySelector(".catalog-match-dialog")?.remove();
       views.amazon.innerHTML = "";
       renderCatalog();

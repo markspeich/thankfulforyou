@@ -5,6 +5,9 @@ import { normalizeImportedText } from "../../src/etsy-import.js";
 
 const MARKETPLACE = "ATVPDKIKX0DER";
 const PROBLEM_SEVERITIES = new Set(["ERROR", "WARNING"]);
+// Etsy listings that only add to another order, so they never become Amazon listings:
+// Rush Order and Custom Letter Color.
+const ADD_ON_LISTING_IDS = new Set(["1782171036", "4407240760"]);
 
 const text = (value, maximum = 2000) => (typeof value === "string" ? value.trim().slice(0, maximum) : "");
 const list = (value) => (Array.isArray(value) ? value : []);
@@ -80,6 +83,9 @@ function readFulfillment(item) {
   };
 }
 
+// Amazon sends its "move to FBA" sales forecast as a warning. Nothing is wrong with the listing.
+const isPromotion = (issue) => issue.code === "101265" && /sales forecast on FBA conversion/i.test(issue.message);
+
 export function normalizeAmazonListing(item) {
   const summary = list(item.summaries).find((entry) => entry?.marketplaceId === MARKETPLACE) || {};
   const statuses = list(summary.status);
@@ -89,6 +95,9 @@ export function normalizeAmazonListing(item) {
     title: text(summary.itemName, 500) || text(forMarketplace(item.attributes?.item_name)[0]?.value, 500),
     productType: text(summary.productType, 100) || null,
     buyable: statuses.includes("BUYABLE"),
+    color: text(forMarketplace(item.attributes?.color)[0]?.value, 100) || null,
+    // The entry that groups color or size variations. Shoppers buy the variations, never this one.
+    isVariationParent: forMarketplace(item.attributes?.parentage_level)[0]?.value === "parent",
     imageUrl: httpsUrl(summary.mainImage?.link),
     ...readPricing(item),
     ...readFulfillment(item),
@@ -120,6 +129,8 @@ export function normalizeAmazonDetail(item) {
   const listing = normalizeAmazonListing(item);
   return {
     ...listing,
+    issues: listing.issues.filter((issue) => !isPromotion(issue)),
+    suggestions: listing.issues.filter(isPromotion).map((issue) => issue.message),
     title: text(forMarketplace(attributes.item_name)[0]?.value, 500) || listing.title,
     description: text(forMarketplace(attributes.product_description)[0]?.value, 10_000),
     bullets: forMarketplace(attributes.bullet_point).map((entry) => text(entry.value)).filter(Boolean),
@@ -130,18 +141,21 @@ export function normalizeAmazonDetail(item) {
   };
 }
 
-export function isSaleActive({ salePriceCents, saleStartsAt, saleEndsAt }, now = new Date()) {
-  if (salePriceCents == null) return false;
-  if (saleStartsAt && Date.parse(saleStartsAt) > now.getTime()) return false;
-  if (!saleEndsAt) return true;
-  // A date without a time means the sale runs through that whole day.
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(saleEndsAt);
-  return Date.parse(saleEndsAt) + (dateOnly ? 86_400_000 : 0) > now.getTime();
+/** "scheduled", "active", or "ended"; null when the listing has no sale price. */
+export function saleState({ salePriceCents, saleStartsAt, saleEndsAt }, now = new Date()) {
+  if (salePriceCents == null) return null;
+  if (saleEndsAt) {
+    // A date without a time means the sale runs through that whole day.
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(saleEndsAt);
+    if (Date.parse(saleEndsAt) + (dateOnly ? 86_400_000 : 0) <= now.getTime()) return "ended";
+  }
+  return saleStartsAt && Date.parse(saleStartsAt) > now.getTime() ? "scheduled" : "active";
 }
+export const isSaleActive = (listing, now) => saleState(listing, now) === "active";
 
 export function amazonProblems(listing) {
-  const problems = listing.issues.filter((issue) => PROBLEM_SEVERITIES.has(issue.severity)).map((issue) => issue.message || issue.code);
-  if (listing.quantity === 0) problems.push("Amazon quantity is 0.");
+  const problems = listing.issues.filter((issue) => PROBLEM_SEVERITIES.has(issue.severity) && !isPromotion(issue)).map((issue) => issue.message || issue.code);
+  if (listing.quantity === 0 && !listing.isVariationParent) problems.push("Amazon quantity is 0.");
   return problems;
 }
 
@@ -231,11 +245,15 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
           sku: amazon.sku, asin: amazon.asin, buyable: amazon.buyable,
           priceCents: onSale ? amazon.salePriceCents : amazon.regularPriceCents, regularPriceCents: onSale ? amazon.regularPriceCents : null,
           quantity: amazon.quantity, fulfilledByAmazon: amazon.fulfilledByAmazon,
+          color: amazon.color || null, isVariationParent: Boolean(amazon.isVariationParent),
         } : null,
         draft: draft ? { id: draft.id, submitted: draft.submitted } : null,
         matchState,
         problems,
-        needsAttention: problems.length > 0 || Boolean(amazon && !amazon.buyable),
+        suggestions: amazon ? amazon.issues.filter(isPromotion).map((issue) => issue.message) : [],
+        needsAttention: problems.length > 0 || Boolean(amazon && !amazon.buyable && !amazon.isVariationParent),
+        etsyUnitsSold: etsy?.unitsSold ?? null,
+        isAddOn: ADD_ON_LISTING_IDS.has(etsyId),
         // Without every active Etsy listing, a missing one says nothing about the product.
         isInactive: etsyComplete && !amazon && !draft && (!etsy || Boolean(etsy.isEnded)),
       });
@@ -247,7 +265,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
     rows.push({
       key: `draft:${draft.id}`, title: draft.title || "Untitled draft", sku: null, otherSkus: [], imageUrl: null,
       etsy: { listingId: draft.etsyListingId, url: `https://www.etsy.com/listing/${draft.etsyListingId}`, forSale: false },
-      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], needsAttention: false, isInactive: false,
+      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], suggestions: [], needsAttention: false, etsyUnitsSold: null, isAddOn: false, isInactive: false,
     });
   }
   return rows.sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || a.key.localeCompare(b.key));

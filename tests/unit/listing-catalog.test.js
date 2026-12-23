@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildCatalogRows, currentEtsySkus, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "../../api/_lib/listing-catalog.js";
-import { buildCatalogCsv, filterCatalogRows, rankEtsyListings } from "../../src/listings-page.js";
+import { buildCatalogRows, currentEtsySkus, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing, saleState } from "../../api/_lib/listing-catalog.js";
+import { buildCatalogCsv, filterCatalogRows, rankEtsyListings, sortCatalogRows } from "../../src/listings-page.js";
 
 const MARKETPLACE = "ATVPDKIKX0DER";
 const etsy = (listingId, skus, title = `Etsy ${listingId}`) => ({ listingId, title, skus, imageUrl: null });
@@ -80,6 +80,25 @@ describe("catalog rows", () => {
     expect(rows["amazon:ZERO"].problems).toEqual(["Amazon quantity is 0."]);
     expect(rows["amazon:NOTE"].needsAttention).toBe(false);
   });
+  it("keeps Amazon's FBA forecast as a suggestion, and any other message with that code as a problem", () => {
+    const forecast = { severity: "WARNING", code: "101265", message: "2238.0 USD sales forecast on FBA conversion for this offer in the next 90 days.", attributes: [] };
+    const rows = byKey(buildCatalogRows({ amazonListings: [amazon("PROMO", { issues: [forecast] }), amazon("BOTH", { issues: [forecast, { severity: "ERROR", code: "20015", message: "Bad image", attributes: [] }] }), amazon("OTHER", { issues: [{ ...forecast, message: "Offer removed" }] })] }));
+    expect(rows["amazon:PROMO"]).toMatchObject({ needsAttention: false, problems: [], suggestions: [forecast.message] });
+    expect(rows["amazon:BOTH"]).toMatchObject({ needsAttention: true, problems: ["Bad image"], suggestions: [forecast.message] });
+    expect(rows["amazon:OTHER"]).toMatchObject({ needsAttention: true, suggestions: [] });
+  });
+  it("does not flag a variation parent for having no stock or offer, but still shows its real problems", () => {
+    const parent = { buyable: false, quantity: 0, isVariationParent: true };
+    const rows = byKey(buildCatalogRows({ amazonListings: [amazon("P", parent), amazon("Q", { ...parent, issues: [{ severity: "ERROR", code: "1", message: "Bad", attributes: [] }] })] }));
+    expect(rows["amazon:P"]).toMatchObject({ needsAttention: false, problems: [], amazon: { isVariationParent: true } });
+    expect(rows["amazon:Q"].needsAttention).toBe(true);
+  });
+  it("marks add-on listings, which are not offered for Amazon, and carries Etsy units sold", () => {
+    const rows = byKey(buildCatalogRows({ etsyListings: [etsy("1782171036", []), { ...etsy("2", []), unitsSold: 7 }] }));
+    expect(rows["etsy:1782171036"]).toMatchObject({ isAddOn: true, etsyUnitsSold: null });
+    expect(rows["etsy:2"]).toMatchObject({ isAddOn: false, etsyUnitsSold: 7 });
+    expect(filterCatalogRows(Object.values(rows), { filter: "notOnAmazon" }).map((row) => row.key)).toEqual(["etsy:2"]);
+  });
 });
 
 describe("marketplace normalizers", () => {
@@ -116,6 +135,17 @@ describe("marketplace normalizers", () => {
   });
   it("accepts a listing with no offer, stock, or attributes", () => {
     expect(normalizeAmazonListing({ sku: "BARE" })).toMatchObject({ buyable: false, regularPriceCents: null, quantity: null, issues: [] });
+  });
+  it("reads the color, and recognizes the entry that only groups variations", () => {
+    const attributes = (values) => ({ sku: "V", attributes: values });
+    expect(normalizeAmazonListing(attributes({ color: [{ value: "Mirror Gold", marketplace_id: MARKETPLACE }], parentage_level: [{ value: "child" }] }))).toMatchObject({ color: "Mirror Gold", isVariationParent: false });
+    expect(normalizeAmazonListing(attributes({ parentage_level: [{ value: "parent" }] }))).toMatchObject({ color: null, isVariationParent: true });
+  });
+  it("tells ended, running, and future sales apart", () => {
+    const sale = { salePriceCents: 1799, saleStartsAt: "2026-11-03T08:00:00.000Z", saleEndsAt: "2026-11-30T08:00:00.000Z" };
+    const at = (time) => saleState(sale, new Date(time));
+    expect([at("2026-11-01T00:00:00Z"), at("2026-11-10T00:00:00Z"), at("2026-12-23T00:00:00Z")]).toEqual(["scheduled", "active", "ended"]);
+    expect(saleState({ salePriceCents: null })).toBeNull();
   });
   it("applies a sale only between its dates and through its last day", () => {
     const sale = { salePriceCents: 1699, saleStartsAt: "2026-12-01", saleEndsAt: "2026-12-31" };
@@ -155,6 +185,12 @@ describe("catalog page helpers", () => {
     expect(filterCatalogRows(rows, { filter: "matching" }).map((row) => row.key)).toEqual(["amazon:LONE"]);
     expect(filterCatalogRows(rows, { filter: "notOnAmazon" }).map((row) => row.key)).toEqual(["etsy:2"]);
     expect(filterCatalogRows(rows, { search: "reel nurse" }).map((row) => row.key)).toEqual(["amazon:NURSE"]);
+  });
+  it("sorts by Etsy units sold, with unknown counts last, and searches by Amazon color", () => {
+    const input = [{ key: "a", etsyUnitsSold: null }, { key: "b", etsyUnitsSold: 0 }, { key: "c", etsyUnitsSold: 12 }];
+    expect(sortCatalogRows(input, "etsySold").map((row) => row.key)).toEqual(["c", "b", "a"]);
+    expect(sortCatalogRows(input, "name")).toBe(input);
+    expect(filterCatalogRows(buildCatalogRows({ amazonListings: [amazon("G", { color: "Mirror Gold" }), amazon("S")] }), { search: "gold" })).toHaveLength(1);
   });
   it("quotes CSV cells and stops titles from running as formulas", () => {
     const csv = buildCatalogCsv(filterCatalogRows(rows, { search: "teacher" }));

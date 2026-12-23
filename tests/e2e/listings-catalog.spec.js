@@ -1,7 +1,7 @@
 import { expect, test } from "playwright/test";
 
 const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT1sAAAAASUVORK5CYII=";
-const base = { otherSkus: [], imageUrl: null, etsy: null, amazon: null, draft: null, matchState: null, problems: [], needsAttention: false };
+const base = { otherSkus: [], imageUrl: null, etsy: null, amazon: null, draft: null, matchState: null, problems: [], suggestions: [], needsAttention: false, etsyUnitsSold: null, isAddOn: false };
 const etsy = (listingId, forSale = true) => ({ listingId, forSale, url: `https://www.etsy.com/listing/${listingId}` });
 const amazon = (sku, values = {}) => ({ sku, asin: "B0TEST", buyable: true, priceCents: 1999, regularPriceCents: null, quantity: 25, fulfilledByAmazon: false, ...values });
 function catalog() {
@@ -14,13 +14,13 @@ function catalog() {
       { ...base, key: "etsy:4", title: "Doctor Reel", sku: "DR", etsy: etsy("4"), draft: { id: "draft-4", submitted: false } },
       { ...base, key: "product:9", title: "Old Name Tag", sku: "TAG", isInactive: true },
     ],
-    etsyListings: [{ listingId: "3", title: "Medical Assistant Reel", skus: ["MA"], imageUrl: null }, { listingId: "8", title: "Teacher Badge Reel", skus: [], imageUrl: null }],
+    etsyListings: [{ listingId: "3", title: "Medical Assistant Reel", url: "https://www.etsy.com/listing/3", skus: ["MA"], priceCents: 1899, imageUrl: null }, { listingId: "8", title: "Teacher Badge Reel", url: "https://www.etsy.com/listing/8", skus: [], priceCents: 2099, imageUrl: null }],
     sources: ["shipstation", "etsy", "amazon"].map((source) => ({ source, fetchedAt: "2026-12-23T18:00:00Z", error: null })),
     warnings: [],
   };
 }
 const draft = (id) => ({ id, revision: 1, title: "Draft title", description: "", bullets: ["", "", "", "", ""], basePriceCents: 1999, images: [], warnings: [], facts: {} });
-const live = { sku: "LVN 1/2", asin: "B0TEST", title: "LVN live title", productType: "BADGE_HOLDER", buyable: false, regularPriceCents: 1999, salePriceCents: 1699, saleStartsAt: "2026-12-01", saleEndsAt: "2026-12-31", saleActive: true, quantity: 0, fulfilledByAmazon: false, bullets: ["Clips on"], description: "Live description", images: [PIXEL], attributes: [{ name: "brand", value: "Generic" }], issues: [{ code: "1", severity: "ERROR", message: "Main image is missing.", attributes: ["main_image"] }], checkedAt: "2026-12-23T18:00:00Z", etsy: etsy("2"), draftId: "draft-9" };
+const live = { sku: "LVN 1/2", asin: "B0TEST", title: "LVN live title", productType: "BADGE_HOLDER", buyable: false, regularPriceCents: 1999, salePriceCents: 1699, saleStartsAt: "2026-12-01", saleEndsAt: "2026-12-31", saleState: "active", quantity: 0, fulfilledByAmazon: false, bullets: ["Clips on"], description: "Live description", images: [PIXEL], attributes: [{ name: "brand", value: "Generic" }], issues: [{ code: "1", severity: "ERROR", message: "Main image is missing.", attributes: ["main_image"] }], checkedAt: "2026-12-23T18:00:00Z", etsy: etsy("2"), draftId: "draft-9" };
 
 async function openApp(page, path, respond = {}) {
   const posts = [];
@@ -67,6 +67,43 @@ test("lists products with marketplace status, filters, and search", async ({ pag
   expect((await download).suggestedFilename()).toMatch(/^listings-\d{4}-\d{2}-\d{2}\.csv$/);
 });
 
+const variations = (route) => {
+  const next = catalog();
+  next.rows = [
+    { ...base, key: "amazon:MAIN", title: "Disco Ball Reel", sku: "MAIN", etsy: etsy("5"), amazon: amazon("MAIN", { buyable: false, quantity: 0, priceCents: null, isVariationParent: true }), matchState: "saved", etsyUnitsSold: 9 },
+    { ...base, key: "amazon:GOLD", title: "Disco Ball Reel", sku: "GOLD", etsy: etsy("5"), amazon: amazon("GOLD", { color: "Mirror Gold" }), matchState: "saved", suggestions: ["2238.0 USD sales forecast on FBA conversion."], etsyUnitsSold: 9 },
+    { ...base, key: "etsy:6", title: "Nurse Reel", sku: "6", etsy: etsy("6"), etsyUnitsSold: 41 },
+    { ...base, key: "etsy:1782171036", title: "Rush Order", sku: "1782171036", etsy: etsy("1782171036"), etsyUnitsSold: 3, isAddOn: true },
+  ];
+  return route.fulfill({ json: next });
+};
+
+test("shows color, suggestions, add-ons, and Etsy sales, sorted on request", async ({ page }, testInfo) => {
+  await openApp(page, "/listings", { catalog: variations });
+  await expect(row(page, "Mirror Gold")).toContainText("Amazon suggestion");
+  await expect(page.getByRole("link", { name: "Amazon: Not sold by itself. View the live listing" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Needs attention 0" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Not on Amazon 1" })).toBeVisible();
+  await expect(row(page, "Rush Order")).toContainText("Add-on, not for Amazon");
+  await expect(page.getByRole("button", { name: "Create Amazon Listing" })).toHaveCount(1);
+  await expect(page.locator(".catalog-title").first()).toHaveText("Disco Ball Reel");
+  await page.getByLabel("Sort by").selectOption({ label: "Most sold on Etsy" });
+  await expect(page.locator(".catalog-title")).toHaveText(["Nurse Reel", "Disco Ball Reel", "Disco Ball Reel", "Rush Order"]);
+  await page.screenshot({ path: testInfo.outputPath("variations.png") });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect(page.getByLabel("Sort by")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.locator(".catalog-toolbar").evaluate((node) => node.scrollIntoView());
+  await page.screenshot({ path: testInfo.outputPath("variations-phone.png") });
+});
+
+test("a live listing says when its sale has ended", async ({ page }, testInfo) => {
+  await openApp(page, "/listings/amazon%3ANURSE", { live: (route) => route.fulfill({ json: { listing: { ...live, buyable: true, salePriceCents: 1799, saleStartsAt: "2026-11-03T08:00:00.000Z", saleEndsAt: "2026-11-30T08:00:00.000Z", saleState: "ended", issues: [], suggestions: ["2238.0 USD sales forecast on FBA conversion."] } } }) });
+  const view = page.getByRole("region", { name: "Live Amazon listing" });
+  for (const text of ["$17.99 (sale ended)", "Sale ended", "November 30, 2026", "Amazon reports no problems.", "Amazon suggestions"]) await expect(view).toContainText(text);
+  await page.screenshot({ path: testInfo.outputPath("ended.png") });
+});
+
 test("opens the live Amazon listing view only, at its own address", async ({ page }, testInfo) => {
   await openApp(page, "/listings");
   await row(page, "LVN Badge Reel").getByRole("link", { name: /Amazon: Not buyable/ }).click();
@@ -104,6 +141,8 @@ test("matching keeps the choice after a failed save and closes after success", a
   await expect(dialog.getByRole("button", { name: "Save match" })).toBeDisabled();
   await expect(dialog.getByRole("radio")).toHaveCount(3);
   await expect(dialog.getByRole("radio").nth(1)).toHaveAccessibleName(/Teacher Badge Reel/);
+  await expect(dialog.locator(".catalog-match-row").first()).toContainText("Etsy 8, $20.99");
+  await expect(dialog.getByRole("link", { name: "View Etsy listing 8 in a new tab" })).toHaveAttribute("href", "https://www.etsy.com/listing/8");
   await dialog.getByLabel(/Teacher Badge Reel/).check();
   await page.screenshot({ path: testInfo.outputPath("match.png") });
   await dialog.getByRole("button", { name: "Save match" }).click();

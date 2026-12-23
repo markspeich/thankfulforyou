@@ -19,6 +19,7 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     deleteMatch: vi.fn(async () => {}),
     listDrafts: vi.fn(async () => []),
     listOrderedEtsySkus: vi.fn(async () => new Map([["1", new Set(["FROM-ORDER"])]])),
+    listEtsyUnitsSold: vi.fn(async () => new Map([["1", 4]])),
   };
   const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []), listEndedListings: vi.fn(async () => ({ listings: [], total: 0 })) };
   const markReconnect = vi.fn();
@@ -41,6 +42,15 @@ describe("listing catalog refresh", () => {
     expect(store.saveSnapshot).toHaveBeenCalledTimes(3);
     expect(result.rows.find((row) => row.key === "etsy:1").sku).toBe("FROM-ORDER");
     expect(result.rows).toHaveLength(3);
+  });
+  it("counts Etsy units sold in the last 90 days, and works without the count", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { service, store } = setup({ clock: () => new Date("2026-12-23T00:00:00Z") });
+    const sold = async () => (await service.refresh({ workspaceId: "w" })).rows.find((row) => row.key === "etsy:1").etsyUnitsSold;
+    expect(await sold()).toBe(4);
+    expect(store.listEtsyUnitsSold).toHaveBeenCalledWith({ workspaceId: "w", since: "2026-09-24T00:00:00.000Z" });
+    store.listEtsyUnitsSold.mockRejectedValueOnce(new Error("database"));
+    expect(await sold()).toBeNull();
   });
   it("keeps the last results and names the service when one fails", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
