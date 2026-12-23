@@ -1,0 +1,230 @@
+// Pure helpers for the combined Listings page: they turn marketplace responses into
+// small records and join products, Etsy listings, and Amazon SKUs into page rows.
+
+const MARKETPLACE = "ATVPDKIKX0DER";
+const PROBLEM_SEVERITIES = new Set(["ERROR", "WARNING"]);
+
+const text = (value, maximum = 2000) => (typeof value === "string" ? value.trim().slice(0, maximum) : "");
+const list = (value) => (Array.isArray(value) ? value : []);
+const forMarketplace = (value) => {
+  const entries = list(value).filter((entry) => entry && typeof entry === "object");
+  return entries.filter((entry) => !entry.marketplace_id || entry.marketplace_id === MARKETPLACE);
+};
+const cents = (value) => {
+  const amount = Number(value);
+  return value != null && value !== "" && Number.isFinite(amount) ? Math.round(amount * 100) : null;
+};
+const httpsUrl = (value) => (typeof value === "string" && value.startsWith("https://") ? value : null);
+
+export function normalizeEtsyListing(listing, images = []) {
+  const price = listing.price && Number(listing.price.divisor) > 0 ? Math.round((Number(listing.price.amount) / Number(listing.price.divisor)) * 100) : null;
+  return {
+    listingId: String(listing.listing_id),
+    title: text(listing.title, 500),
+    url: `https://www.etsy.com/listing/${listing.listing_id}`,
+    skus: [...new Set(list(listing.skus).map((sku) => text(sku, 100)).filter(Boolean))],
+    priceCents: Number.isFinite(price) ? price : null,
+    quantity: Number.isInteger(listing.quantity) ? listing.quantity : null,
+    imageUrl: httpsUrl(images[0]?.url_170x135) || httpsUrl(images[0]?.url_75x75),
+  };
+}
+
+function scheduleEntry(offer, key) {
+  return list(offer?.[key]).flatMap((entry) => list(entry?.schedule)).find((entry) => entry && typeof entry === "object") || null;
+}
+
+function saleDate(value) {
+  const source = typeof value === "string" ? value : value?.value;
+  return typeof source === "string" && Number.isFinite(Date.parse(source)) ? source : null;
+}
+
+function readPricing(item) {
+  const offers = forMarketplace(item.attributes?.purchasable_offer);
+  const offer = offers.find((entry) => !entry.audience || entry.audience === "ALL") || null;
+  const fallback = list(item.offers).find((entry) => entry?.marketplaceId === MARKETPLACE && entry.offerType !== "B2B");
+  const regular = scheduleEntry(offer, "our_price");
+  const sale = scheduleEntry(offer, "discounted_price");
+  return {
+    regularPriceCents: cents(regular?.value_with_tax) ?? cents(fallback?.price?.amount),
+    salePriceCents: cents(sale?.value_with_tax),
+    saleStartsAt: saleDate(sale?.start_at),
+    saleEndsAt: saleDate(sale?.end_at),
+  };
+}
+
+function readFulfillment(item) {
+  const entries = list(item.fulfillmentAvailability).length
+    ? item.fulfillmentAvailability.map((entry) => ({ channel: entry?.fulfillmentChannelCode, quantity: entry?.quantity }))
+    : list(item.attributes?.fulfillment_availability).map((entry) => ({ channel: entry?.fulfillment_channel_code, quantity: entry?.quantity }));
+  const seller = entries.find((entry) => entry.channel === "DEFAULT") || entries[0];
+  return {
+    quantity: Number.isInteger(seller?.quantity) ? seller.quantity : null,
+    fulfilledByAmazon: Boolean(seller?.channel && seller.channel !== "DEFAULT"),
+  };
+}
+
+export function normalizeAmazonListing(item) {
+  const summary = list(item.summaries).find((entry) => entry?.marketplaceId === MARKETPLACE) || {};
+  const statuses = list(summary.status);
+  return {
+    sku: item.sku,
+    asin: text(summary.asin, 40) || null,
+    title: text(summary.itemName, 500) || text(forMarketplace(item.attributes?.item_name)[0]?.value, 500),
+    productType: text(summary.productType, 100) || null,
+    buyable: statuses.includes("BUYABLE"),
+    imageUrl: httpsUrl(summary.mainImage?.link),
+    ...readPricing(item),
+    ...readFulfillment(item),
+    issues: list(item.issues).filter((issue) => issue && typeof issue === "object").slice(0, 100).map((issue) => ({
+      code: text(issue.code, 100), severity: text(issue.severity, 40).toUpperCase(), message: text(issue.message),
+      attributes: list(issue.attributeNames).map((name) => text(name, 128)).filter(Boolean),
+    })),
+  };
+}
+
+// Offer, stock, and image values have their own places in the live view.
+const HIDDEN_ATTRIBUTES = /^(item_name|bullet_point|product_description|purchasable_offer|fulfillment_availability|.*image_locator.*)$/;
+
+function attributeText(value) {
+  if (value == null) return "";
+  if (Array.isArray(value)) return [...new Set(value.map(attributeText).filter(Boolean))].join("; ");
+  if (typeof value !== "object") return typeof value === "boolean" ? (value ? "Yes" : "No") : String(value);
+  const fields = Object.entries(value).filter(([key]) => !["marketplace_id", "language_tag", "audience"].includes(key));
+  if (fields.some(([key]) => key === "value")) {
+    return [attributeText(value.value), typeof value.unit === "string" ? value.unit : ""].filter(Boolean).join(" ");
+  }
+  return fields.map(([key, entry]) => { const shown = attributeText(entry); return shown ? `${key.replace(/_/g, " ")}: ${shown}` : ""; }).filter(Boolean).join(", ");
+}
+
+export function normalizeAmazonDetail(item) {
+  const attributes = item.attributes && typeof item.attributes === "object" ? item.attributes : {};
+  const images = ["main_product_image_locator", ...Object.keys(attributes).filter((key) => /^other_product_image_locator_\d+$/.test(key)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }))]
+    .map((key) => httpsUrl(forMarketplace(attributes[key])[0]?.media_location)).filter(Boolean);
+  const listing = normalizeAmazonListing(item);
+  return {
+    ...listing,
+    title: text(forMarketplace(attributes.item_name)[0]?.value, 500) || listing.title,
+    description: text(forMarketplace(attributes.product_description)[0]?.value, 10_000),
+    bullets: forMarketplace(attributes.bullet_point).map((entry) => text(entry.value)).filter(Boolean),
+    images: images.length ? images : [listing.imageUrl].filter(Boolean),
+    attributes: Object.entries(attributes).filter(([key]) => !HIDDEN_ATTRIBUTES.test(key))
+      .map(([key, value]) => ({ name: key.replace(/_/g, " "), value: attributeText(forMarketplace(value)).slice(0, 2000) }))
+      .filter((entry) => entry.value).sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
+export function isSaleActive({ salePriceCents, saleStartsAt, saleEndsAt }, now = new Date()) {
+  if (salePriceCents == null) return false;
+  if (saleStartsAt && Date.parse(saleStartsAt) > now.getTime()) return false;
+  if (!saleEndsAt) return true;
+  // A date without a time means the sale runs through that whole day.
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(saleEndsAt);
+  return Date.parse(saleEndsAt) + (dateOnly ? 86_400_000 : 0) > now.getTime();
+}
+
+export function amazonProblems(listing) {
+  const problems = listing.issues.filter((issue) => PROBLEM_SEVERITIES.has(issue.severity)).map((issue) => issue.message || issue.code);
+  if (listing.quantity === 0) problems.push("Amazon quantity is 0.");
+  return problems;
+}
+
+function createGroups() {
+  const parents = new Map();
+  const find = (key) => {
+    if (!parents.has(key)) parents.set(key, key);
+    let root = key;
+    while (parents.get(root) !== root) root = parents.get(root);
+    parents.set(key, root);
+    return root;
+  };
+  return { find, join: (a, b) => { parents.set(find(a), find(b)); } };
+}
+
+/**
+ * Builds one row per Amazon SKU, and one row for each remaining product or Etsy
+ * listing. Links, strongest first: a saved match, the app draft that created the
+ * Amazon SKU, then an identical SKU. A SKU used by several Etsy listings cannot
+ * identify one design, so it links nothing and is reported as a problem.
+ */
+export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], now = new Date() }) {
+  const etsyById = new Map(etsyListings.map((listing) => [listing.listingId, listing]));
+  const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
+  const draftBySku = new Map(drafts.map((draft) => [draft.amazonSku, draft]));
+  const draftByListing = new Map(drafts.map((draft) => [draft.etsyListingId, draft]));
+  const listingIdsBySku = new Map();
+  for (const listing of etsyListings) for (const sku of listing.skus) listingIdsBySku.set(sku, [...(listingIdsBySku.get(sku) || []), listing.listingId]);
+
+  const groups = createGroups();
+  const etsyLinkForSku = (sku) => {
+    if (matchBySku.has(sku)) return { listingId: matchBySku.get(sku).etsyListingId, matched: true };
+    if (draftBySku.has(sku)) return { listingId: draftBySku.get(sku).etsyListingId };
+    const candidates = listingIdsBySku.get(sku) || [];
+    return candidates.length === 1 ? { listingId: candidates[0] } : { listingId: null, sharedBy: candidates.length };
+  };
+  const skus = new Set([...products.map((product) => product.sku).filter(Boolean), ...amazonListings.map((listing) => listing.sku)]);
+  for (const sku of skus) {
+    const { listingId } = etsyLinkForSku(sku);
+    groups.find(`sku:${sku}`);
+    if (listingId) groups.join(`sku:${sku}`, `etsy:${listingId}`);
+  }
+
+  const members = new Map();
+  const member = (key) => {
+    const root = groups.find(key);
+    if (!members.has(root)) members.set(root, { products: [], amazon: [], etsyId: null });
+    return members.get(root);
+  };
+  for (const listing of etsyListings) member(`etsy:${listing.listingId}`).etsyId = listing.listingId;
+  for (const product of products) member(product.sku ? `sku:${product.sku}` : `product:${product.productId}`).products.push(product);
+  for (const listing of amazonListings) member(`sku:${listing.sku}`).amazon.push(listing);
+
+  const rows = [];
+  const shownDrafts = new Set();
+  for (const group of members.values()) {
+    for (const amazon of group.amazon.length ? group.amazon : [null]) {
+      const own = amazon ? group.products.filter((product) => product.sku === amazon.sku) : [];
+      const otherAmazonSkus = new Set(group.amazon.filter((listing) => listing !== amazon).map((listing) => listing.sku));
+      const related = group.products.filter((product) => !otherAmazonSkus.has(product.sku));
+      const link = etsyLinkForSku(amazon?.sku || related[0]?.sku || "");
+      const etsyId = group.etsyId || link.listingId || null;
+      const etsy = etsyById.get(etsyId) || null;
+      const draft = (amazon && draftBySku.get(amazon.sku)) || (etsyId && draftByListing.get(etsyId)) || null;
+      if (draft) shownDrafts.add(draft.id);
+      const allSkus = [...new Set([amazon?.sku, ...related.map((product) => product.sku), ...(etsy?.skus || [])].filter(Boolean))];
+      // The Etsy listings that share this SKU already have their own rows.
+      if (!amazon && !etsyId && link.sharedBy > 1) continue;
+      const problems = amazon ? amazonProblems(amazon) : [];
+      if (link.sharedBy > 1) problems.push(`SKU ${amazon.sku} is on ${link.sharedBy} Etsy listings, so it can't be matched automatically.`);
+      const onSale = amazon ? isSaleActive(amazon, now) : false;
+      const matchState = !amazon ? null : matchBySku.has(amazon.sku) ? (link.listingId ? "saved" : "not_on_etsy") : etsyId ? "automatic" : "needed";
+      const key = amazon ? `amazon:${amazon.sku}` : etsyId ? `etsy:${etsyId}` : `product:${related[0].productId}`;
+      rows.push({
+        key,
+        title: etsy?.title || amazon?.title || own[0]?.name || related[0]?.name || draft?.title || "Untitled product",
+        sku: allSkus[0] || null,
+        otherSkus: allSkus.slice(1),
+        imageUrl: etsy?.imageUrl || amazon?.imageUrl || null,
+        etsy: etsyId ? { listingId: etsyId, url: `https://www.etsy.com/listing/${etsyId}`, forSale: Boolean(etsy) } : null,
+        amazon: amazon ? {
+          sku: amazon.sku, asin: amazon.asin, buyable: amazon.buyable,
+          priceCents: onSale ? amazon.salePriceCents : amazon.regularPriceCents, regularPriceCents: onSale ? amazon.regularPriceCents : null,
+          quantity: amazon.quantity, fulfilledByAmazon: amazon.fulfilledByAmazon,
+        } : null,
+        draft: draft ? { id: draft.id, submitted: draft.submitted } : null,
+        matchState,
+        problems,
+        needsAttention: problems.length > 0 || Boolean(amazon && !amazon.buyable),
+      });
+    }
+  }
+  // A draft stays reachable after its Etsy listing ends.
+  for (const draft of drafts) {
+    if (shownDrafts.has(draft.id)) continue;
+    rows.push({
+      key: `draft:${draft.id}`, title: draft.title || "Untitled draft", sku: null, otherSkus: [], imageUrl: null,
+      etsy: { listingId: draft.etsyListingId, url: `https://www.etsy.com/listing/${draft.etsyListingId}`, forSale: false },
+      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], needsAttention: false,
+    });
+  }
+  return rows.sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || a.key.localeCompare(b.key));
+}

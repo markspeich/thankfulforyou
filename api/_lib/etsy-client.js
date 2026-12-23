@@ -97,5 +97,21 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   }
   const getListing = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}`, assertListing, signal);
   const getListingImages = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/images`, (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertImage); return payload.results; }, signal);
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages });
+  const listingResults = (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertListing); return payload; };
+  // Etsy serves active listings without the listings_r scope, so the shop does not need to reconnect.
+  async function listActiveListings({ shopId, signal, maxPages = 100 }) {
+    const listings = new Map();
+    let offset = 0;
+    for (let page = 0; page < maxPages; page += 1) {
+      const query = new URLSearchParams({ limit: "100", offset: String(offset) });
+      const payload = await request(`/shops/${encodeURIComponent(shopId)}/listings/active?${query}`, listingResults, signal);
+      payload.results.forEach((listing) => listings.set(String(listing.listing_id), listing));
+      offset += payload.results.length;
+      const count = Number(payload.count);
+      if (!payload.results.length || (Number.isFinite(count) ? offset >= count : payload.results.length < 100)) return [...listings.values()];
+    }
+    throw new EtsyApiError("invalid_response");
+  }
+  const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).results;
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, listActiveListings, getListingsWithImages });
 }

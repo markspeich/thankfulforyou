@@ -1,0 +1,176 @@
+import { expect, test } from "playwright/test";
+
+const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT1sAAAAASUVORK5CYII=";
+const base = { otherSkus: [], imageUrl: null, etsy: null, amazon: null, draft: null, matchState: null, problems: [], needsAttention: false };
+const etsy = (listingId, forSale = true) => ({ listingId, forSale, url: `https://www.etsy.com/listing/${listingId}` });
+const amazon = (sku, values = {}) => ({ sku, asin: "B0TEST", buyable: true, priceCents: 1999, regularPriceCents: null, quantity: 25, fulfilledByAmazon: false, ...values });
+function catalog() {
+  return {
+    rows: [
+      { ...base, key: "amazon:NURSE", title: "Nurse Badge Reel", sku: "NURSE", etsy: etsy("1"), amazon: amazon("NURSE", { priceCents: 1699, regularPriceCents: 1999 }), matchState: "automatic", problems: ["Add a color."], needsAttention: true },
+      { ...base, key: "amazon:LVN 1/2", title: "LVN Badge Reel", sku: "LVN 1/2", etsy: etsy("2"), amazon: amazon("LVN 1/2", { buyable: false, quantity: 0 }), matchState: "saved", needsAttention: true },
+      { ...base, key: "amazon:TEACH", title: "Teacher Reel", sku: "TEACH", amazon: amazon("TEACH"), matchState: "needed" },
+      { ...base, key: "etsy:3", title: "Medical Assistant Reel", sku: "MA", etsy: etsy("3") },
+      { ...base, key: "etsy:4", title: "Doctor Reel", sku: "DR", etsy: etsy("4"), draft: { id: "draft-4", submitted: false } },
+      { ...base, key: "product:9", title: "Old Name Tag", sku: "TAG" },
+    ],
+    etsyListings: [{ listingId: "3", title: "Medical Assistant Reel", skus: ["MA"], imageUrl: null }, { listingId: "8", title: "Teacher Badge Reel", skus: [], imageUrl: null }],
+    sources: ["shipstation", "etsy", "amazon"].map((source) => ({ source, fetchedAt: "2026-12-23T18:00:00Z", error: null })),
+    warnings: [],
+  };
+}
+const draft = (id) => ({ id, revision: 1, title: "Draft title", description: "", bullets: ["", "", "", "", ""], basePriceCents: 1999, images: [], warnings: [], facts: {} });
+const live = { sku: "LVN 1/2", asin: "B0TEST", title: "LVN live title", productType: "BADGE_HOLDER", buyable: false, regularPriceCents: 1999, salePriceCents: 1699, saleStartsAt: "2026-12-01", saleEndsAt: "2026-12-31", saleActive: true, quantity: 0, fulfilledByAmazon: false, bullets: ["Clips on"], description: "Live description", images: [PIXEL], attributes: [{ name: "brand", value: "Generic" }], issues: [{ code: "1", severity: "ERROR", message: "Main image is missing.", attributes: ["main_image"] }], checkedAt: "2026-12-23T18:00:00Z", etsy: etsy("2"), draftId: "draft-9" };
+
+async function openApp(page, path, respond = {}) {
+  const posts = [];
+  await page.addInitScript(() => { window.__TFU_TEST_PRODUCTION_BATCH_ACCESS_TOKEN__ = "test-access-token"; });
+  await page.route("**/api/**", (route) => route.fulfill({ json: {} }));
+  await page.route("**/api/batch-session", (route) => route.fulfill({ json: { workspace: { id: "w" }, batch: { id: "b", workspaceId: "w" } } }));
+  await page.route("**/api/production-batch**", (route) => route.fulfill({ json: { batch: { id: "b", workspaceId: "w" }, orderItems: [] } }));
+  await page.route("**/api/listings**", async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      posts.push(body);
+      return respond[body.action] ? respond[body.action](route, body) : route.fulfill({ json: catalog() });
+    }
+    if (url.searchParams.get("view") === "catalog") return respond.catalog ? respond.catalog(route) : route.fulfill({ json: catalog() });
+    if (url.searchParams.has("amazonSku")) return respond.live ? respond.live(route) : route.fulfill({ json: { listing: { ...live, sku: url.searchParams.get("amazonSku") } } });
+    return route.fulfill({ json: { draft: draft(url.searchParams.get("id") || "draft-4"), drafts: [], capabilities: {} } });
+  });
+  await page.goto(path);
+  return posts;
+}
+const row = (page, name) => page.getByRole("row").filter({ hasText: name });
+
+test("lists products with marketplace status, filters, and search", async ({ page }, testInfo) => {
+  await openApp(page, "/listings");
+  await expect(page.getByRole("heading", { name: "Listings", level: 1 })).toBeVisible();
+  await expect(row(page, "Nurse Badge Reel")).toContainText("$16.99");
+  await expect(row(page, "Nurse Badge Reel").locator("s")).toContainText("$19.99");
+  await expect(row(page, "Doctor Reel").getByRole("link", { name: "Draft, not sent" })).toBeVisible();
+  await expect(row(page, "Old Name Tag")).toContainText("Needs an Etsy listing first");
+  await page.screenshot({ path: testInfo.outputPath("listings.png"), fullPage: true });
+  await page.getByRole("button", { name: "Needs matching 1" }).click();
+  await expect(page.getByText("Showing 1 of 6 products")).toBeVisible();
+  await page.getByRole("button", { name: "All 6" }).click();
+  const search = page.getByRole("searchbox", { name: "Search product or SKU" });
+  await search.pressSequentially("reel teach");
+  await expect(search).toBeFocused();
+  await expect(page.getByText("Showing 1 of 6 products")).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download CSV" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^listings-\d{4}-\d{2}-\d{2}\.csv$/);
+});
+
+test("opens the live Amazon listing view only, at its own address", async ({ page }, testInfo) => {
+  await openApp(page, "/listings");
+  await row(page, "LVN Badge Reel").getByRole("link", { name: /Amazon: Not buyable/ }).click();
+  await expect(page).toHaveURL(/\/listings\/amazon%3ALVN%201%2F2$/);
+  await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();
+  const view = page.getByRole("region", { name: "Live Amazon listing" });
+  for (const text of ["Main image is missing.", "December 31, 2026", "Clips on", "Live description", "Seller Central"]) await expect(view).toContainText(text);
+  await expect(view.locator("input, textarea, select")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("amazon.png"), fullPage: true });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Listings", level: 1 })).toBeVisible();
+});
+
+test("a live listing failure offers a retry", async ({ page }) => {
+  let fail = true;
+  await openApp(page, "/listings/amazon%3ANURSE", { live: (route) => fail ? route.fulfill({ status: 502, json: { error: "Unable to reach Amazon." } }) : route.fulfill({ json: { listing: live } }) });
+  await expect(page.getByRole("alert")).toContainText("Unable to reach Amazon.");
+  fail = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();
+});
+
+test("matching keeps the choice after a failed save and closes after success", async ({ page }, testInfo) => {
+  let fail = true;
+  const posts = await openApp(page, "/listings", { saveMatch: (route) => {
+    if (fail) return route.fulfill({ status: 500, json: { error: "Could not save." } });
+    const next = catalog();
+    Object.assign(next.rows[2], { etsy: etsy("8"), matchState: "saved" });
+    return route.fulfill({ json: next });
+  } });
+  await page.getByRole("button", { name: "Match to Etsy" }).click();
+  const dialog = page.getByRole("dialog", { name: "Match to Etsy" });
+  await expect(dialog.getByRole("button", { name: "Save match" })).toBeDisabled();
+  await expect(dialog.getByRole("radio")).toHaveCount(3);
+  await expect(dialog.getByRole("radio").nth(1)).toHaveAccessibleName(/Teacher Badge Reel/);
+  await dialog.getByLabel(/Teacher Badge Reel/).check();
+  await page.screenshot({ path: testInfo.outputPath("match.png") });
+  await dialog.getByRole("button", { name: "Save match" }).click();
+  await expect(page.getByText("Could not save.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog.getByLabel(/Teacher Badge Reel/)).toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Save match" })).toBeFocused();
+  fail = false;
+  await dialog.getByRole("button", { name: "Save match" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(row(page, "Teacher Reel").getByRole("button", { name: "Change match" })).toBeFocused();
+  expect(posts.at(-1)).toEqual({ action: "saveMatch", amazonSku: "TEACH", choice: "listing", etsyListingId: "8" });
+});
+
+test("Not on Etsy can be chosen", async ({ page }) => {
+  const posts = await openApp(page, "/listings");
+  await page.getByRole("button", { name: "Match to Etsy" }).click();
+  await page.getByRole("dialog").getByLabel("Not on Etsy").check();
+  await page.getByRole("button", { name: "Save match" }).click();
+  await expect.poll(() => posts).toEqual([{ action: "saveMatch", amazonSku: "TEACH", choice: "notOnEtsy" }]);
+});
+
+test("Create Amazon Listing imports the Etsy listing once and opens its draft", async ({ page }) => {
+  let release;
+  const posts = await openApp(page, "/listings", { import: async (route) => { await new Promise((resolve) => { release = resolve; }); return route.fulfill({ json: { draft: draft("draft-3") } }); } });
+  await page.getByRole("button", { name: "Create Amazon Listing" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Nothing is sent to Amazon.");
+  release();
+  await expect(page).toHaveURL(/\/listings\/draft-3$/);
+  await expect(page.locator("[data-field=title]")).toHaveValue("Draft title");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(posts).toEqual([{ action: "import", source: "3" }]);
+  await page.getByRole("link", { name: "Back to Listings" }).click();
+  await expect(page).toHaveURL(/\/listings$/);
+  await expect(page.getByRole("heading", { name: "Listings", level: 1 }).first()).toBeVisible();
+});
+
+test("refresh shows progress, and one failed service keeps the rest", async ({ page }) => {
+  let release;
+  await openApp(page, "/listings", { refreshCatalog: async (route) => {
+    await new Promise((resolve) => { release = resolve; });
+    const next = catalog();
+    next.sources[1].error = "Etsy needs to be reconnected on the Orders page.";
+    return route.fulfill({ json: next });
+  } });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Checking all three services...");
+  release();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText("Etsy could not be checked. Etsy needs to be reconnected");
+  await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+});
+
+test("a failed refresh shows a dismissible error and returns focus", async ({ page }) => {
+  await openApp(page, "/listings", { refreshCatalog: (route) => route.fulfill({ status: 500, json: { error: "Unable to manage listing drafts." } }) });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Unable to manage listing drafts.");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused();
+});
+
+test("the first visit reads the marketplaces automatically", async ({ page }) => {
+  const posts = await openApp(page, "/listings", { catalog: (route) => route.fulfill({ json: { rows: [], etsyListings: [], warnings: [], sources: catalog().sources.map((source) => ({ ...source, fetchedAt: null })) } }) });
+  await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+  expect(posts).toEqual([{ action: "refreshCatalog" }]);
+});
+
+test("product text from a marketplace is shown as text", async ({ page }) => {
+  await openApp(page, "/listings", { catalog: (route) => { const next = catalog(); next.rows[0].title = '<img src=x onerror="window.injected=1">'; return route.fulfill({ json: next }); } });
+  await expect(page.getByText("<img src=x")).toBeVisible();
+  expect(await page.evaluate(() => window.injected)).toBeUndefined();
+});

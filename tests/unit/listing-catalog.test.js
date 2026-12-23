@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import { buildCatalogRows, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "../../api/_lib/listing-catalog.js";
+import { buildCatalogCsv, filterCatalogRows, rankEtsyListings } from "../../src/listings-page.js";
+
+const MARKETPLACE = "ATVPDKIKX0DER";
+const etsy = (listingId, skus, title = `Etsy ${listingId}`) => ({ listingId, title, skus, imageUrl: null });
+const amazon = (sku, values = {}) => ({ sku, asin: null, title: `Amazon ${sku}`, buyable: true, regularPriceCents: 1999, salePriceCents: null, saleStartsAt: null, saleEndsAt: null, quantity: 5, fulfilledByAmazon: false, issues: [], ...values });
+const product = (sku, productId = `p-${sku}`) => ({ productId, sku, name: `Product ${sku}` });
+const draft = (id, etsyListingId, values = {}) => ({ id, etsyListingId, title: `Draft ${id}`, amazonSku: `TFY-${id}`, submitted: false, ...values });
+const byKey = (rows) => Object.fromEntries(rows.map((row) => [row.key, row]));
+
+describe("catalog rows", () => {
+  it("joins a product, Etsy listing, and Amazon listing that share a SKU into one row", () => {
+    const rows = buildCatalogRows({ products: [product("A")], etsyListings: [etsy("1", ["A"])], amazonListings: [amazon("A")] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ key: "amazon:A", title: "Etsy 1", sku: "A", etsy: { listingId: "1", forSale: true }, matchState: "automatic", needsAttention: false });
+  });
+  it("shows listings that never had an order, and products that are on neither marketplace", () => {
+    const rows = byKey(buildCatalogRows({ products: [product("OLD")], etsyListings: [etsy("1", [])], amazonListings: [amazon("Z")] }));
+    expect(Object.keys(rows).sort()).toEqual(["amazon:Z", "etsy:1", "product:p-OLD"]);
+    expect(rows["amazon:Z"].matchState).toBe("needed");
+    expect(rows["product:p-OLD"]).toMatchObject({ etsy: null, amazon: null });
+  });
+  it("uses a saved match for different SKUs and folds both ShipStation products into that row", () => {
+    const rows = buildCatalogRows({ products: [product("E"), product("AMZ")], etsyListings: [etsy("1", ["E"])], amazonListings: [amazon("AMZ")], matches: [{ amazonSku: "AMZ", etsyListingId: "1" }] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ sku: "AMZ", otherSkus: ["E"], matchState: "saved" });
+  });
+  it("lets a saved match override an identical SKU, including Not on Etsy", () => {
+    const input = { etsyListings: [etsy("1", ["A"]), etsy("2", [])], amazonListings: [amazon("A")] };
+    const moved = byKey(buildCatalogRows({ ...input, matches: [{ amazonSku: "A", etsyListingId: "2" }] }));
+    expect(moved["amazon:A"].etsy.listingId).toBe("2");
+    expect(moved["etsy:1"].amazon).toBeNull();
+    const separate = byKey(buildCatalogRows({ ...input, matches: [{ amazonSku: "A", etsyListingId: null }] }));
+    expect(separate["amazon:A"]).toMatchObject({ etsy: null, matchState: "not_on_etsy" });
+    expect(separate["etsy:1"].amazon).toBeNull();
+  });
+  it("does not guess when several Etsy listings share a SKU", () => {
+    const rows = byKey(buildCatalogRows({ products: [product("A")], etsyListings: [etsy("1", ["A"]), etsy("2", ["A"])], amazonListings: [amazon("A")] }));
+    expect(Object.keys(rows).sort()).toEqual(["amazon:A", "etsy:1", "etsy:2"]);
+    expect(rows["amazon:A"]).toMatchObject({ matchState: "needed", etsy: null, needsAttention: true });
+    expect(rows["amazon:A"].problems[0]).toContain("2 Etsy listings");
+  });
+  it("gives each Amazon SKU its own row when variations of one Etsy listing sell separately", () => {
+    const rows = byKey(buildCatalogRows({ products: [product("S"), product("L"), product("XL")], etsyListings: [etsy("1", ["S", "L", "XL"])], amazonListings: [amazon("S"), amazon("L")] }));
+    expect(Object.keys(rows).sort()).toEqual(["amazon:L", "amazon:S"]);
+    expect(rows["amazon:S"].etsy.listingId).toBe("1");
+    expect(rows["amazon:L"].etsy.listingId).toBe("1");
+  });
+  it("links app drafts to their Etsy listing and to the Amazon SKU they created", () => {
+    const etsyListings = [etsy("1", ["E"]), etsy("2", [])];
+    const rows = byKey(buildCatalogRows({ etsyListings, amazonListings: [amazon("TFY-d1")], drafts: [draft("d1", "1"), draft("d2", "2", { submitted: true }), draft("d3", "999")] }));
+    expect(rows["amazon:TFY-d1"]).toMatchObject({ etsy: { listingId: "1" }, draft: { id: "d1" }, matchState: "automatic" });
+    expect(rows["etsy:2"].draft).toEqual({ id: "d2", submitted: true });
+    // The Etsy listing ended, but the draft must stay reachable.
+    expect(rows["draft:d3"]).toMatchObject({ etsy: { listingId: "999", forSale: false }, draft: { id: "d3" } });
+  });
+  it("keeps a saved match visible after its Etsy listing stops selling", () => {
+    const [row] = buildCatalogRows({ amazonListings: [amazon("A")], matches: [{ amazonSku: "A", etsyListingId: "5" }] });
+    expect(row).toMatchObject({ matchState: "saved", etsy: { listingId: "5", forSale: false } });
+  });
+  it("flags listings that cannot be bought, have Amazon problems, or are out of stock", () => {
+    const rows = byKey(buildCatalogRows({ amazonListings: [amazon("OFF", { buyable: false }), amazon("BAD", { issues: [{ severity: "ERROR", message: "Missing image", code: "1", attributes: [] }] }), amazon("ZERO", { quantity: 0 }), amazon("NOTE", { issues: [{ severity: "INFO", message: "FYI", code: "2", attributes: [] }] })] }));
+    expect(rows["amazon:OFF"].needsAttention).toBe(true);
+    expect(rows["amazon:BAD"].problems).toEqual(["Missing image"]);
+    expect(rows["amazon:ZERO"].problems).toEqual(["Amazon quantity is 0."]);
+    expect(rows["amazon:NOTE"].needsAttention).toBe(false);
+  });
+});
+
+describe("marketplace normalizers", () => {
+  const item = {
+    sku: "A B/1",
+    summaries: [{ marketplaceId: "OTHER", status: [] }, { marketplaceId: MARKETPLACE, asin: "B0TEST", itemName: "Nurse Reel", productType: "BADGE_HOLDER", status: ["BUYABLE", "DISCOVERABLE"], mainImage: { link: "https://m.media-amazon.com/a.jpg" } }],
+    attributes: {
+      item_name: [{ value: "Nurse Reel", marketplace_id: MARKETPLACE }],
+      bullet_point: [{ value: "One" }, { value: "Two" }],
+      product_description: [{ value: "Line 1\nLine 2" }],
+      purchasable_offer: [
+        { audience: "B2B", our_price: [{ schedule: [{ value_with_tax: 5 }] }] },
+        { audience: "ALL", our_price: [{ schedule: [{ value_with_tax: 19.99 }] }], discounted_price: [{ schedule: [{ value_with_tax: 16.99, start_at: "2026-12-01", end_at: "2026-12-31" }] }] },
+      ],
+      main_product_image_locator: [{ media_location: "https://m.media-amazon.com/main.jpg" }],
+      other_product_image_locator_10: [{ media_location: "https://m.media-amazon.com/10.jpg" }],
+      other_product_image_locator_2: [{ media_location: "https://m.media-amazon.com/2.jpg" }],
+      other_product_image_locator_3: [{ media_location: "javascript:alert(1)" }],
+      item_package_weight: [{ value: 1.1, unit: "ounces", marketplace_id: MARKETPLACE }],
+      batteries_required: [{ value: false }],
+      closure: [{ type: [{ value: "Clip", language_tag: "en_US" }], marketplace_id: MARKETPLACE }],
+    },
+    fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: 0 }],
+    issues: [{ code: "X", severity: "warning", message: "Check color", attributeNames: ["color"] }],
+  };
+  it("reads the US consumer price, sale dates, zero quantity, and problems", () => {
+    expect(normalizeAmazonListing(item)).toMatchObject({ sku: "A B/1", asin: "B0TEST", buyable: true, regularPriceCents: 1999, salePriceCents: 1699, saleEndsAt: "2026-12-31", quantity: 0, fulfilledByAmazon: false, issues: [{ severity: "WARNING", message: "Check color", attributes: ["color"] }] });
+  });
+  it("shows live text, ordered HTTPS images, and readable attributes", () => {
+    const detail = normalizeAmazonDetail(item);
+    expect(detail).toMatchObject({ title: "Nurse Reel", bullets: ["One", "Two"], description: "Line 1\nLine 2" });
+    expect(detail.images.map((url) => url.split("/").pop())).toEqual(["main.jpg", "2.jpg", "10.jpg"]);
+    expect(detail.attributes).toEqual([{ name: "batteries required", value: "No" }, { name: "closure", value: "type: Clip" }, { name: "item package weight", value: "1.1 ounces" }]);
+  });
+  it("accepts a listing with no offer, stock, or attributes", () => {
+    expect(normalizeAmazonListing({ sku: "BARE" })).toMatchObject({ buyable: false, regularPriceCents: null, quantity: null, issues: [] });
+  });
+  it("applies a sale only between its dates and through its last day", () => {
+    const sale = { salePriceCents: 1699, saleStartsAt: "2026-12-01", saleEndsAt: "2026-12-31" };
+    expect(isSaleActive(sale, new Date("2026-11-30T12:00:00Z"))).toBe(false);
+    expect(isSaleActive(sale, new Date("2026-12-31T12:00:00Z"))).toBe(true);
+    expect(isSaleActive(sale, new Date("2027-01-02T00:00:00Z"))).toBe(false);
+  });
+  it("reads Etsy money, SKUs, and the first photo", () => {
+    expect(normalizeEtsyListing({ listing_id: 7, title: "Reel", skus: [" A ", "A", ""], price: { amount: 1899, divisor: 100 }, quantity: 3 }, [{ url_170x135: "https://i.etsystatic.com/x.jpg" }]))
+      .toMatchObject({ listingId: "7", skus: ["A"], priceCents: 1899, quantity: 3, imageUrl: "https://i.etsystatic.com/x.jpg" });
+  });
+});
+
+describe("catalog page helpers", () => {
+  const rows = buildCatalogRows({ etsyListings: [etsy("1", ["NURSE"], "Nurse Reel"), etsy("2", [], "=Teacher, \"Reel\"")], amazonListings: [amazon("NURSE"), amazon("LONE")], drafts: [] });
+  it("filters by status and by every search word", () => {
+    expect(filterCatalogRows(rows, { filter: "matching" }).map((row) => row.key)).toEqual(["amazon:LONE"]);
+    expect(filterCatalogRows(rows, { filter: "notOnAmazon" }).map((row) => row.key)).toEqual(["etsy:2"]);
+    expect(filterCatalogRows(rows, { search: "reel nurse" }).map((row) => row.key)).toEqual(["amazon:NURSE"]);
+  });
+  it("quotes CSV cells and stops titles from running as formulas", () => {
+    const csv = buildCatalogCsv(filterCatalogRows(rows, { search: "teacher" }));
+    expect(csv.split("\r\n")[1]).toMatch(/^"'=Teacher, ""Reel"""/);
+  });
+  it("lists the most similar Etsy titles first", () => {
+    const listings = [etsy("1", [], "Doctor Badge"), etsy("2", ["T-1"], "Teacher Badge Reel")];
+    expect(rankEtsyListings(listings, "Teacher Reel").map((entry) => entry.listingId)).toEqual(["2", "1"]);
+    expect(rankEtsyListings(listings, "", "t-1").map((entry) => entry.listingId)).toEqual(["2"]);
+  });
+});

@@ -8,6 +8,7 @@ import { createEtsyClient } from "./etsy-client.js";
 import { createListingAmazonSandboxService } from "./listing-amazon-sandbox.js";
 import { createListingAmazonProductionService } from "./listing-amazon-production.js";
 import { hasAmazonProductionConfig } from "./amazon-production-client.js";
+import { createListingCatalogService } from "./listing-catalog-service.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
 
 function readBody(req) {
@@ -34,6 +35,7 @@ export function createListingsHandler({
   importer = createListingImportService({ getConnection: getEtsyConnectionCredentials, createClient: createEtsyClient }),
   sandboxService = null,
   productionService = null,
+  catalogService = null,
 } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -42,7 +44,10 @@ export function createListingsHandler({
         res.setHeader("Allow", "GET, POST, PATCH");
         return res.status(405).json({ error: "Method not allowed." });
       }
-      const { workspaceId } = await resolveAuth(req);
+      const { workspaceId, userId } = await resolveAuth(req);
+      const catalog = () => catalogService || createListingCatalogService();
+      if (req.method === "GET" && req.query?.view === "catalog") return res.status(200).json(await catalog().describe({ workspaceId }));
+      if (req.method === "GET" && typeof req.query?.amazonSku === "string") return res.status(200).json({ listing: await catalog().getAmazonListing({ workspaceId, sku: req.query.amazonSku }) });
       const sandboxEnabled = sandboxService ? sandboxService.configured() : hasAmazonSandboxConfig(process.env);
       const sandbox = sandboxEnabled ? (sandboxService || createListingAmazonSandboxService()) : null;
       const productionEnabled = productionService ? productionService.configured() : hasAmazonProductionConfig(process.env);
@@ -70,6 +75,11 @@ export function createListingsHandler({
           return store.importDraft({ workspaceId, ...imported });
         } });
         return res.status(result.existing ? 200 : 201).json({ ...result, draft: await withSandbox(result.draft) });
+      }
+      if (payload.action === "refreshCatalog") return res.status(200).json(await catalog().refresh({ workspaceId }));
+      if (payload.action === "saveMatch") {
+        const { amazonSku, choice, etsyListingId } = payload;
+        return res.status(200).json(await catalog().saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }));
       }
       if (payload.action === "saveCopyPrompt") {
         return res.status(200).json({ prompt: await store.saveCopyPrompt({ workspaceId, prompt: cleanCopyPrompt(payload.prompt) }) });

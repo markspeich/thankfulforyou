@@ -77,7 +77,7 @@ test("Listings workspace shows a disconnected preparation state", async ({ page 
   await page.route("**/api/batch-session", (route) => route.fulfill({ json: { operator: { id: "user-1" }, workspace: { id: "workspace-1" }, batch: { id: "batch-1", workspaceId: "workspace-1" } } }));
   await page.route("**/api/production-batch?batchId=batch-1", (route) => route.fulfill({ json: { batch: { id: "batch-1", workspaceId: "workspace-1" }, orderItems: [] } }));
   await page.route("**/api/listings", (route) => route.fulfill({ json: { drafts: [], capabilities: { amazon: false, copyGeneration: false, imagePreparation: false } } }));
-  await page.goto("/listings");
+  await page.goto("/listings/drafts");
   await expect(page.getByRole("heading", { name: "Listings" })).toBeVisible();
   await expect(page.getByText("Amazon submission is unavailable", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Import Etsy listing" })).toBeVisible();
@@ -109,7 +109,7 @@ test("Listings keeps the import error visible when Etsy import fails", async ({ 
   await page.route("**/api/batch-session", (route) => route.fulfill({ json: { operator: { id: "user-1" }, workspace: { id: "workspace-1" }, batch: { id: "batch-1", workspaceId: "workspace-1" } } }));
   await page.route("**/api/production-batch?batchId=batch-1", (route) => route.fulfill({ json: { batch: { id: "batch-1", workspaceId: "workspace-1" }, orderItems: [] } }));
   await page.route("**/api/listings", (route) => route.request().method() === "POST" ? route.fulfill({ status: 422, json: { error: "That Etsy listing is not available." } }) : route.fulfill({ json: { drafts: [], capabilities: { amazon: false, copyGeneration: false, imagePreparation: false } } }));
-  await page.goto("/listings");
+  await page.goto("/listings/drafts");
   await page.getByLabel("Etsy listing URL or ID").fill("not-a-listing");
   await page.getByRole("button", { name: "Import Etsy listing" }).click();
   await expect(page.getByRole("alert")).toHaveText("That Etsy listing is not available.");

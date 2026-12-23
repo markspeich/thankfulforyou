@@ -334,11 +334,11 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       replace(payload.draft, requestEpoch);
       const attempt = payload.draft.amazonProduction?.attempts?.filter(a => a.action === (action === "production-submit" ? "submit" : action === "production-status" ? "reconcile" : "validate")).sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
       const issues = (attempt?.issues || []).filter(issue => String(issue.severity).toUpperCase() === "ERROR");
-      if (issues.length || ["invalid", "failed", "buyable"].includes(attempt?.status)) {
-        error = issues.map(issue => issue.message).join(" ") || (attempt?.status === "buyable" ? "Amazon reports this listing is buyable. Review the listing in Seller Central immediately." : "Amazon could not validate this listing. Review the production attempt issues and correct the draft.");
+      if (issues.length || ["invalid", "failed"].includes(attempt?.status)) {
+        error = issues.map(issue => issue.message).join(" ") || "Amazon could not validate this listing. Review the production attempt issues and correct the draft.";
         showErrorDialog(error, `[data-action="${action}"]`); return;
       }
-      const messages = { checked: "Amazon validation passed. No listing was created. You can now review and confirm creation.", accepted: "Amazon accepted the submission for processing. This does not yet confirm an inactive listing. Use Check Amazon status to verify the result.", inactive: "Amazon reports the listing is inactive and not buyable. Review it in Seller Central before adding sales terms.", unknown: "The submission outcome is unknown. Check Amazon status before any further submission.", unconfirmed: "Amazon has not confirmed the listing state yet. Check Amazon status again later." };
+      const messages = { buyable: "This listing is for sale on Amazon.", checked: "Amazon validation passed. No listing was created. You can now review and confirm creation.", accepted: "Amazon accepted the submission for processing. This does not yet confirm an inactive listing. Use Check Amazon status to verify the result.", inactive: "Amazon reports the listing is inactive and not buyable. Review it in Seller Central before adding sales terms.", unknown: "The submission outcome is unknown. Check Amazon status before any further submission.", unconfirmed: "Amazon has not confirmed the listing state yet. Check Amazon status again later." };
       resultDialog = { message: messages[attempt?.status] || "Amazon returned a result. Review the production attempt history for details.", focus: `[data-action="${action}"]` };
     }, action === "production-validate" ? "Validating with Amazon..." : action === "production-submit" ? "Creating inactive Amazon listing..." : "Checking Amazon listing status...");
   });

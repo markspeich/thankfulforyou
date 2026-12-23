@@ -192,7 +192,7 @@ import {
   buildAppPath as buildRoutePath,
   readAppRouteFromPathname,
 } from "./app-routes.js";
-import { createListingsWorkspace } from "./listings-workspace.js";
+import { createListingsPage } from "./listings-page.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
 import { createDashboardWorkspace } from "./dashboard-workspace.js";
 import { buildMarketplaceOrderUrl, buildMarketplaceOrderUrlForSource, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
@@ -725,12 +725,26 @@ let productionBatchConflictState = null;
 let productionBatchAccessToken = null;
 let workflowAlertActionHandler = null;
 let appRouteWriteCount = 0;
-const listingsWorkspaceController = listingsWorkspace ? createListingsWorkspace({
+const listingsWorkspaceController = listingsWorkspace ? createListingsPage({
   root: listingsWorkspace,
   getAccessToken: () => productionBatchAccessToken,
   onAccessToken(token) { productionBatchAccessToken = token; },
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
   onSelect(id) { writeAppRoute({ workspace: "listings", itemId: id }); },
+  dialogs: {
+    start: (options) => {
+      // The startup dialog is not modal. Close it so this operation's dialog blocks the page and closes with Escape.
+      if (pasteSummaryDialog?.open && !pasteSummaryDialog.matches(":modal")) pasteSummaryDialog.close();
+      startOperationDialog(options);
+    },
+    close: () => closeWorkingOperationDialog(),
+    error: (error, fallback) => showActionOperationError(error, fallback),
+    onClose: (handler) => {
+      if (pasteSummaryDialog instanceof HTMLDialogElement && typeof handler === "function") {
+        pasteSummaryDialog.addEventListener("close", handler, { once: true });
+      }
+    },
+  },
 }) : null;
 const dashboardWorkspaceController = dashboardWorkspace ? createDashboardWorkspace({
   root: dashboardWorkspace,
@@ -862,7 +876,7 @@ function applyRouteSelection(route, options = {}) {
   const workspace = route?.workspace || DEFAULT_WORKSPACE;
   const itemId = route?.itemId || null;
 
-  applyRouteWorkspace({ workspace }, { updateRoute: false });
+  applyRouteWorkspace({ workspace }, { updateRoute: false, ...(workspace === "listings" ? { routeItemId: itemId } : {}) });
 
   if (workspace === NOT_FOUND_WORKSPACE) {
     renderNotFoundRoute(route);

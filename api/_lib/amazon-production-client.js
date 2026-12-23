@@ -6,6 +6,10 @@ const LISTINGS_PATH = "/listings/2021-08-01/items";
 
 const US_MARKETPLACE_ID = "ATVPDKIKX0DER";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_READ_RESPONSE_BYTES = 12 * 1024 * 1024;
+const READ_PAGE_SIZE = 20;
+const MAX_READ_RATE_RETRIES = 3;
+const READ_DATA = "summaries,attributes,issues,offers,fulfillmentAvailability";
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_ISSUES = 50;
 const MAX_SAFE_TEXT_LENGTH = 512;
@@ -40,7 +44,7 @@ function requestId(response, payload) {
   return typeof value === "string" && SAFE_REQUEST_ID.test(value) ? value : null;
 }
 
-async function boundedJson(response) {
+async function boundedJson(response, maximumBytes = MAX_RESPONSE_BYTES) {
   let source = "";
   const reader = response?.body?.getReader?.();
   if (reader) {
@@ -51,7 +55,7 @@ async function boundedJson(response) {
         const { done, value } = await reader.read();
         if (done) break;
         length += value.byteLength;
-        if (length > MAX_RESPONSE_BYTES) {
+        if (length > maximumBytes) {
           await reader.cancel();
           return null;
         }
@@ -63,7 +67,7 @@ async function boundedJson(response) {
     source = Buffer.concat(chunks).toString("utf8");
   } else {
     try { source = await response.text(); } catch { return null; }
-    if (typeof source !== "string" || Buffer.byteLength(source, "utf8") > MAX_RESPONSE_BYTES) return null;
+    if (typeof source !== "string" || Buffer.byteLength(source, "utf8") > maximumBytes) return null;
   }
   try {
     const value = JSON.parse(source);
@@ -254,6 +258,67 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     }
   }
 
+  // Read-only requests for any SKU on the account, including ones this app did not create.
+  async function readListings(path, params, { allowMissing = false } = {}) {
+    const query = new URLSearchParams({ marketplaceIds: US_MARKETPLACE_ID, issueLocale: "en_US", includedData: READ_DATA, ...params });
+    const sellerId = encodeURIComponent(configuredValue(env, "AMAZON_PRODUCTION_SELLER_ID"));
+    let refreshed = false;
+    let rateRetries = 0;
+    while (true) {
+      const currentToken = await accessToken();
+      let response;
+      try {
+        response = await fetchImpl(`${PRODUCTION_NA_URL}${LISTINGS_PATH}/${sellerId}${path}?${query}`, {
+          method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          headers: { "x-amz-access-token": currentToken, Accept: "application/json" },
+        });
+      } catch { throw new AmazonProductionError({ message: "Unable to reach Amazon. Check the connection and try again." }); }
+      if (response.status === 401 && !refreshed) {
+        tokenExpiresAt = 0;
+        refreshed = true;
+        continue;
+      }
+      if (response.status === 429 && rateRetries < MAX_READ_RATE_RETRIES) {
+        rateRetries += 1;
+        await sleep(Math.max(retryDelay(response), 1000 * rateRetries));
+        continue;
+      }
+      if (allowMissing && response.status === 404) return null;
+      if (!response.ok) {
+        const nextStep = [401, 403].includes(response.status) ? "Check the app's Amazon authorization and Product Listing role."
+          : response.status === 429 ? "Amazon is limiting requests. Wait a minute and try again." : "Try again in a few minutes.";
+        throw new AmazonProductionError({ statusCode: response.status === 429 ? 429 : 502, message: `Amazon could not return listings (HTTP ${response.status}). ${nextStep}` });
+      }
+      const body = await boundedJson(response, MAX_READ_RESPONSE_BYTES);
+      if (!body) throw new AmazonProductionError({ message: "Amazon returned listing data the app could not read. Try again in a few minutes." });
+      return body;
+    }
+  }
+
+  // Amazon returns at most 1,000 SKUs from this search; `total` reports how many exist.
+  async function searchAll() {
+    const items = new Map();
+    const seenTokens = new Set();
+    let total = null;
+    let pageToken = null;
+    do {
+      const body = await readListings("", { pageSize: String(READ_PAGE_SIZE), ...(pageToken ? { pageToken } : {}) });
+      if (!Array.isArray(body.items)) throw new AmazonProductionError({ message: "Amazon returned listing data the app could not read. Try again in a few minutes." });
+      for (const item of body.items) if (typeof item?.sku === "string" && item.sku) items.set(item.sku, item);
+      if (Number.isInteger(body.numberOfResults)) total = body.numberOfResults;
+      pageToken = typeof body.pagination?.nextToken === "string" && body.pagination.nextToken ? body.pagination.nextToken : null;
+      if (pageToken && seenTokens.has(pageToken)) throw new AmazonProductionError({ message: "Amazon repeated a page of listings. Try again in a few minutes." });
+      seenTokens.add(pageToken);
+    } while (pageToken);
+    return { items: [...items.values()], total: total ?? items.size };
+  }
+
+  function read({ sku }) {
+    // "." and ".." would be resolved as path segments rather than sent as a SKU.
+    if (typeof sku !== "string" || !sku.trim() || sku.length > 100 || /^\.{1,2}$/.test(sku)) throw new AmazonProductionError({ statusCode: 400, message: "That Amazon SKU is not valid." });
+    return readListings(`/${encodeURIComponent(sku)}`, {}, { allowMissing: true });
+  }
+
   async function definitions() {
     const query = new URLSearchParams({ marketplaceIds: US_MARKETPLACE_ID, sellerId: configuredValue(env, "AMAZON_PRODUCTION_SELLER_ID"), requirements: "LISTING_PRODUCT_ONLY", requirementsEnforced: "ENFORCED", productTypeVersion: "LATEST", locale: "en_US" });
     const currentToken = await accessToken();
@@ -279,6 +344,8 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
 
   return Object.freeze({
     definitions,
+    searchAll,
+    read,
     preview: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", preview: true }),
     submit: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", submission: true }),
     get: ({ sku }) => listingsRequest({ sku, method: "GET", get: true }),
