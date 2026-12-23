@@ -1,0 +1,162 @@
+import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
+import { databaseErrorLogArgs } from "./database-error-log.js";
+import { createEtsyClient } from "./etsy-client.js";
+import { getEtsyConnection, getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
+import { refreshEtsyAuthorization } from "./etsy-oauth.js";
+import { buildCatalogRows, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "./listing-catalog.js";
+import { createListingCatalogStore } from "./listing-catalog-store.js";
+import { listingError } from "./listing-store.js";
+import { createShipStationV1Client, readShipStationV1Config } from "./shipstation-v1-client.js";
+
+export const CATALOG_SOURCES = Object.freeze(["shipstation", "etsy", "amazon"]);
+const AMAZON_SEARCH_LIMIT = 1000;
+const ETSY_LISTINGS_SCOPE = "listings_r";
+const IMAGE_BATCH_SIZE = 100;
+const REFRESH_TIMEOUT_MS = 150_000;
+
+const SHIPSTATION_ERRORS = {
+  configuration: "ShipStation is not connected. Its V1 API key is missing.",
+  request_failed: "ShipStation refused the request. Check the V1 API key.",
+  rate_limited: "ShipStation is limiting requests. Wait a minute and refresh again.",
+};
+const ETSY_ERRORS = {
+  reauthorize: "Etsy needs to be reconnected.",
+  rate_limited: "Etsy is limiting requests. Wait a minute and refresh again.",
+  invalid_response: "Etsy answered, but the app could not read its listings. Refresh once more. If this message returns, the app needs a fix.",
+};
+
+function sourceErrorMessage(source, error) {
+  if (error?.expose) return error.message;
+  if (source === "shipstation") return SHIPSTATION_ERRORS[error?.code] || "ShipStation did not respond. Try again in a few minutes.";
+  if (source === "etsy") return ETSY_ERRORS[error?.code] || "Etsy did not respond. Try again in a few minutes.";
+  return "Amazon did not respond. Try again in a few minutes.";
+}
+
+const hasListingsScope = (connection) => Boolean(connection?.scopes?.includes(ETSY_LISTINGS_SCOPE));
+
+// Null when Etsy is ready; otherwise why the operator has to connect it again.
+function etsyReconnectReason(connection) {
+  if (!connection) return "Etsy is not connected.";
+  if (connection.status !== "connected") return "Etsy needs to be reconnected.";
+  if (!hasListingsScope(connection)) return "Etsy shares only your first 100 listings, without their SKUs, until you let this app read your listings. Reconnect Etsy and approve it there.";
+  return null;
+}
+
+export function createListingCatalogService({
+  store = createListingCatalogStore(),
+  env = process.env,
+  createShipStation = () => createShipStationV1Client(readShipStationV1Config(env)),
+  createEtsy = createEtsyClient,
+  createAmazon = () => createAmazonProductionClient({ env }),
+  amazonConfigured = () => hasAmazonProductionConfig(env),
+  getConnection = getEtsyConnectionCredentials,
+  getConnectionStatus = getEtsyConnection,
+  refreshAccess = refreshEtsyAuthorization,
+  markReconnect = markEtsyConnectionReconnectRequired,
+  clock = () => new Date(),
+} = {}) {
+  async function readShipStation({ signal }) {
+    const items = await createShipStation().listProducts({ signal });
+    return { items, totalAvailable: items.length };
+  }
+
+  async function readEtsy({ workspaceId, signal }) {
+    const connection = await getConnection({ workspaceId });
+    if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy is not connected.");
+    try {
+      let token = connection.accessToken;
+      if (Date.parse(connection.accessTokenExpiresAt) <= clock().getTime() + 300_000) {
+        if (!connection.refreshToken) throw Object.assign(new Error("Etsy authorization expired."), { code: "reauthorize" });
+        token = (await refreshAccess({ workspaceId, refreshToken: connection.refreshToken, now: clock() })).accessToken;
+      }
+      const client = createEtsy({ getAccessToken: async () => token });
+      const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, ownerAccess: hasListingsScope(connection), signal });
+      const images = new Map();
+      for (let start = 0; start < listings.length; start += IMAGE_BATCH_SIZE) {
+        const listingIds = listings.slice(start, start + IMAGE_BATCH_SIZE).map((listing) => String(listing.listing_id));
+        try {
+          for (const listing of await client.getListingsWithImages({ listingIds, signal })) images.set(String(listing.listing_id), listing.images || []);
+        } catch (error) {
+          // Photos are optional: the page shows a placeholder without them.
+          console.warn("Etsy listing photos unavailable", error?.code || error?.name || "Error", error?.detail || "");
+        }
+      }
+      const items = listings.map((listing) => normalizeEtsyListing(listing, images.get(String(listing.listing_id))));
+      if (items.some((item) => !item.skus.length)) {
+        const ordered = await store.listOrderedEtsySkus({ workspaceId });
+        for (const item of items) if (!item.skus.length) item.skus = [...(ordered.get(item.listingId) || [])];
+      }
+      return { items, totalAvailable: total };
+    } catch (error) {
+      if (error?.code === "reauthorize") await markReconnect({ workspaceId });
+      throw error;
+    }
+  }
+
+  async function readAmazon() {
+    if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");
+    const { items, total } = await createAmazon().searchAll();
+    return { items: items.map(normalizeAmazonListing), totalAvailable: total };
+  }
+
+  const readers = { shipstation: readShipStation, etsy: readEtsy, amazon: readAmazon };
+
+  async function describe({ workspaceId }) {
+    const [snapshots, matches, drafts, connection] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId })]);
+    const items = (source) => snapshots[source]?.items || [];
+    const amazonTotal = snapshots.amazon?.totalAvailable || 0;
+    const etsyTotal = snapshots.etsy?.totalAvailable || 0;
+    return {
+      rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, now: clock() }),
+      etsyListings: items("etsy").map(({ listingId, title, skus, imageUrl }) => ({ listingId, title, skus, imageUrl })),
+      sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
+      etsyReconnect: etsyReconnectReason(connection),
+      warnings: [
+        ...(etsyTotal > items("etsy").length ? [`Etsy reports ${etsyTotal.toLocaleString("en-US")} active listings but shared ${items("etsy").length.toLocaleString("en-US")}. Some listings are missing.`] : []),
+        ...(amazonTotal > Math.max(AMAZON_SEARCH_LIMIT, items("amazon").length)
+        ? [`Amazon has ${amazonTotal.toLocaleString("en-US")} SKUs but only shares the first ${items("amazon").length.toLocaleString("en-US")} with this page. Some listings are missing.`] : []),
+      ],
+    };
+  }
+
+  return {
+    describe,
+    async refresh({ workspaceId }) {
+      const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
+      await Promise.all(CATALOG_SOURCES.map(async (source) => {
+        let result;
+        try {
+          result = await readers[source]({ workspaceId, signal });
+        } catch (error) {
+          console.error("Listing catalog refresh failed", source, error?.code || error?.name || "Error", error?.detail || "", ...databaseErrorLogArgs(error));
+          await store.saveFailure({ workspaceId, source, message: sourceErrorMessage(source, error) });
+          return;
+        }
+        await store.saveSnapshot({ workspaceId, source, ...result });
+      }));
+      return describe({ workspaceId });
+    },
+    async getAmazonListing({ workspaceId, sku }) {
+      if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");
+      const [item, { rows }] = await Promise.all([createAmazon().read({ sku }), describe({ workspaceId })]);
+      if (!item) throw listingError(404, "Amazon has no listing with that SKU.");
+      const detail = normalizeAmazonDetail({ ...item, sku });
+      const row = rows.find((entry) => entry.amazon?.sku === sku) || null;
+      return { ...detail, saleActive: isSaleActive(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null };
+    },
+    async saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }) {
+      if (typeof amazonSku !== "string" || !amazonSku.trim() || amazonSku.length > 100) throw listingError(400, "Choose an Amazon listing to match.");
+      const snapshots = await store.getSnapshots({ workspaceId });
+      if (!(snapshots.amazon?.items || []).some((listing) => listing.sku === amazonSku)) throw listingError(404, "That Amazon listing is no longer on this page. Refresh and try again.");
+      if (choice === "automatic") {
+        await store.deleteMatch({ workspaceId, amazonSku });
+      } else if (choice === "notOnEtsy") {
+        await store.saveMatch({ workspaceId, userId, amazonSku, etsyListingId: null });
+      } else if (choice === "listing") {
+        if (!(snapshots.etsy?.items || []).some((listing) => listing.listingId === String(etsyListingId))) throw listingError(400, "Choose one of your Etsy listings.");
+        await store.saveMatch({ workspaceId, userId, amazonSku, etsyListingId: String(etsyListingId) });
+      } else throw listingError(400, "Choose an Etsy listing.");
+      return describe({ workspaceId });
+    },
+  };
+}

@@ -77,7 +77,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
     status=!Array.isArray(states)?'unconfirmed':states.includes('BUYABLE')?'buyable':'inactive';
     result.listingStatuses=states||[];
     if(status==='unconfirmed')remoteIssues.push({code:'NOT_CONFIRMED',severity:'WARNING',message:'Amazon has not returned a US listing status. Check again later; do not resubmit.'});
-    if(status==='buyable')remoteIssues.push({code:'BUYABLE',severity:'ERROR',message:'Amazon reports this SKU as buyable. Review it in Seller Central immediately.'});
+    if(status==='buyable')remoteIssues.push({code:'BUYABLE',severity:'INFO',message:'Amazon reports this listing is for sale.'});
    }else if(remoteIssues.some(i=>i.severity==='ERROR')||response?.status==='INVALID')status='invalid';
    else if(['ACCEPTED','VALID'].includes(response?.status))status=action==='validate'?'checked':'accepted';
    else {status=action==='submit'?'unknown':'failed';remoteIssues.push({code:'UNEXPECTED_STATUS',severity:'ERROR',message:'Unexpected Amazon response. Check status before attempting another submission.'});}

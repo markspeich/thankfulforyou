@@ -23,11 +23,11 @@ export async function fetchEtsyConnection({ accessToken = null, signal } = {}) {
   if (!response.ok) throw safeError(payload, CONNECTION_ERROR, response.status);
   return payload;
 }
-export async function beginEtsyAuthorization({ accessToken = null, signal } = {}) {
+export async function beginEtsyAuthorization({ accessToken = null, returnTo, signal } = {}) {
   const response = await fetch("/api/etsy-connection", {
     method: "POST",
     headers: authHeaders(accessToken, { "Content-Type": "application/json", Accept: "application/json" }),
-    body: JSON.stringify({ action: "beginAuthorization" }), signal,
+    body: JSON.stringify({ action: "beginAuthorization", returnTo }), signal,
   });
   const payload = await jsonOr(response);
   if (!response.ok) throw safeError(payload, AUTHORIZATION_ERROR, response.status);

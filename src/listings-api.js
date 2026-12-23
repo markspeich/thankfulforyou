@@ -34,3 +34,13 @@ export async function fetchListingCopyPrompt({ accessToken = null } = {}) {
 export async function saveListingCopyPrompt({ prompt, accessToken = null }) {
   return responseJson(await fetch("/api/listings", { method: "POST", headers: headers(accessToken, { "Content-Type": "application/json" }), body: JSON.stringify({ action: "saveCopyPrompt", prompt }) }), "Unable to save the copy prompt.");
 }
+
+export async function fetchListingCatalog({ accessToken = null } = {}) {
+  return responseJson(await fetch("/api/listings?view=catalog", { headers: headers(accessToken) }), "Unable to load listings.");
+}
+export async function fetchAmazonListing({ sku, accessToken = null }) {
+  return responseJson(await fetch(`/api/listings?amazonSku=${encodeURIComponent(sku)}`, { headers: headers(accessToken) }), "Unable to load the Amazon listing.");
+}
+export async function runCatalogAction({ accessToken = null, ...payload }) {
+  return responseJson(await fetch("/api/listings", { method: "POST", headers: headers(accessToken, { "Content-Type": "application/json" }), body: JSON.stringify(payload) }), "Unable to update listings.");
+}

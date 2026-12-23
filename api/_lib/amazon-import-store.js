@@ -137,6 +137,18 @@ export async function renewAmazonImportLock({
   return Boolean(data);
 }
 
+export async function findImportedAmazonOrderItemIds({ workspaceId, orderItemIds }) {
+  const normalizedWorkspaceId = requireIdentifier(workspaceId, "workspaceId");
+  if (!orderItemIds?.length) return [];
+  const { data, error } = await createSupabaseAdminClient()
+    .from("order_items")
+    .select("id")
+    .eq("workspace_id", normalizedWorkspaceId)
+    .in("id", orderItemIds);
+  throwDatabaseError(error, "Unable to look up imported Amazon order items.");
+  return (data || []).map((row) => row.id);
+}
+
 export async function releaseAmazonImportLock({ workspaceId, lockToken }) {
   const normalizedWorkspaceId = requireIdentifier(workspaceId, "workspaceId");
   const normalizedLockToken = requireIdentifier(lockToken, "lockToken");

@@ -253,6 +253,31 @@ export function createShipStationV1Client({
     }
   }
 
+  // Active products only. ShipStation returns no store, image, or listing information here.
+  async function listProducts({ pageSize = 500, maxPages = 100, signal } = {}) {
+    const products = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      const params = new URLSearchParams({ showInactive: "false", pageSize: String(pageSize), page: String(page) });
+      const payload = await request({ path: `/products?${params.toString()}`, method: "GET", signal });
+      if (!payload || typeof payload !== "object" || !Array.isArray(payload.products)) {
+        throw new ShipStationV1Error("invalid_response");
+      }
+      for (const product of payload.products) {
+        if (!product || typeof product !== "object" || product.productId == null || product.active === false) continue;
+        products.push({
+          productId: String(product.productId),
+          sku: typeof product.sku === "string" ? product.sku.trim() : "",
+          name: typeof product.name === "string" ? product.name.trim() : "",
+        });
+      }
+      const totalPages = Number(payload.pages);
+      if (!payload.products.length || (Number.isInteger(totalPages) ? page >= totalPages : payload.products.length < pageSize)) {
+        return products;
+      }
+    }
+    throw new ShipStationV1Error("invalid_response");
+  }
+
   async function refreshStore({ storeId = null, refreshDate = null, signal } = {}) {
     const params = new URLSearchParams();
     if (storeId != null && String(storeId).trim()) {
@@ -304,6 +329,7 @@ export function createShipStationV1Client({
   return Object.freeze({
     listActiveStores,
     iterateOrders,
+    listProducts,
     refreshStore,
     getRefreshStatus,
     wait,

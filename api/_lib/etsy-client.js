@@ -4,7 +4,13 @@ const MAX_RETRY_AFTER_MS = 30000;
 const MAX_RECEIPT_PAGES = 1000;
 
 export class EtsyApiError extends Error {
-  constructor(code) { super("Unable to retrieve Etsy orders."); this.name = "EtsyApiError"; this.code = code; this.category = code; }
+  // `detail` is for server logs only: which response was rejected and why.
+  constructor(code, detail = null) { super("Unable to retrieve Etsy orders."); this.name = "EtsyApiError"; this.code = code; this.category = code; this.detail = detail; }
+}
+async function rejectedResponseDetail(response) {
+  let message = "";
+  try { message = String((await response.json())?.error ?? ""); } catch { /* Etsy sent no readable error. */ }
+  return `HTTP ${response.status}${message ? `: ${message.replace(/[^\x20-\x7E]/g, " ").slice(0, 200)}` : ""}`;
 }
 function retryDelay(value, now) { if (typeof value !== "string" || !value.trim()) return 0; const seconds = Number(value); if (Number.isFinite(seconds)) return Math.min(Math.max(seconds * 1000, 0), MAX_RETRY_AFTER_MS); const date = Date.parse(value); return Number.isFinite(date) ? Math.min(Math.max(date - now(), 0), MAX_RETRY_AFTER_MS) : 0; }
 function apiKey(env) { const key = env.ETSY_API_KEY_KEYSTRING, secret = env.ETSY_API_SHARED_SECRET; if (!key || !secret) throw new EtsyApiError("invalid_response"); return `${key}:${secret}`; }
@@ -55,10 +61,10 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
         if (response.status === 401 || response.status === 403) throw new EtsyApiError("reauthorize");
         if (response.status === 429) { if (attempt === 0) { combined.cleanup(); await wait(retryDelay(response.headers?.get?.("retry-after"), now), callerSignal); return request(path, validate, callerSignal, 1); } throw new EtsyApiError("rate_limited"); }
         if (response.status >= 500 && attempt === 0) { combined.cleanup(); await wait(0, callerSignal); return request(path, validate, callerSignal, 1); }
-        throw new EtsyApiError(response.status >= 500 ? "temporary" : "invalid_response");
+        throw new EtsyApiError(response.status >= 500 ? "temporary" : "invalid_response", await rejectedResponseDetail(response));
       }
       let payload;
-      try { payload = await response.json(); } catch { throw new EtsyApiError(combined.signal.aborted ? "temporary" : "invalid_response"); }
+      try { payload = await response.json(); } catch { throw new EtsyApiError(combined.signal.aborted ? "temporary" : "invalid_response", `HTTP ${response.status}: body was not JSON`); }
       if (combined.signal.aborted) throw new EtsyApiError("temporary");
       try { return validate(payload); } catch (error) { if (error instanceof EtsyApiError) throw error; throw new EtsyApiError("invalid_response"); }
     } finally {
@@ -97,5 +103,38 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   }
   const getListing = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}`, assertListing, signal);
   const getListingImages = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/images`, (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertImage); return payload.results; }, signal);
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages });
+  // One incomplete listing must not hide the rest of the shop, so unusable entries are skipped.
+  const listingResults = (payload) => {
+    if (!payload || !Array.isArray(payload.results)) throw new EtsyApiError("invalid_response", "HTTP 200: no results list");
+    return { count: Number(payload.count), received: payload.results.length, listings: payload.results.filter((listing) => usableId(listing?.listing_id)) };
+  };
+  // The owner endpoint needs the listings_r scope and includes SKUs. Without it, Etsy's public
+  // endpoint shares only the first 100 listings and refuses any later page.
+  async function listActiveListings({ shopId, ownerAccess = false, signal, maxPages = 100 }) {
+    const listings = new Map();
+    let total = null;
+    let offset = 0;
+    for (let page = 0; page < maxPages; page += 1) {
+      const query = new URLSearchParams({ ...(ownerAccess ? { state: "active" } : {}), limit: "100", offset: String(offset) });
+      let result;
+      try {
+        result = await request(`/shops/${encodeURIComponent(shopId)}/listings${ownerAccess ? "" : "/active"}?${query}`, listingResults, signal);
+      } catch (error) {
+        if (error instanceof EtsyApiError) error.detail = `active listings at offset ${offset}, ${error.detail || error.code}`;
+        // Etsy refused a later page. Return what it did share; the caller reports the shortfall.
+        if (offset > 0 && error?.code === "invalid_response") {
+          console.warn("Etsy active listings incomplete", error.detail);
+          return { listings: [...listings.values()], total };
+        }
+        throw error;
+      }
+      result.listings.forEach((listing) => listings.set(String(listing.listing_id), listing));
+      offset += result.received;
+      if (Number.isFinite(result.count)) total = result.count;
+      if (!result.received || (total == null ? result.received < 100 : offset >= total)) return { listings: [...listings.values()], total: total ?? listings.size };
+    }
+    throw new EtsyApiError("invalid_response", "active listings never ended");
+  }
+  const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, listActiveListings, getListingsWithImages });
 }

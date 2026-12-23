@@ -89,6 +89,12 @@ function customizationUrl(item) {
   return typeof option?.value === "string" ? option.value.trim() : "";
 }
 
+// ShipStation can overwrite an imported order when it syncs again with Amazon:
+// the fields the importer wrote disappear and the download link comes back alone.
+function lostItemOptions(item) {
+  return Boolean(customizationUrl(item)) && item.options.length === 1;
+}
+
 function noteFieldsWithFonts(normalized) {
   const fields = normalized?.source?.personalizationResponses ?? [];
   const selections = normalized?.source?.customerFontSelections ?? [];
@@ -376,6 +382,60 @@ export function createAmazonImportService({
       throw error;
     }
 
+    const writeItemOptions = (shipment, items) => awaitActive(() => client.updateNotesToBuyer({
+      shipmentId: shipment.shipment_id,
+      notesToBuyer: shipment.notes_to_buyer ?? "",
+      shipTo: shipment.ship_to,
+      shipFrom: shipment.ship_from,
+      warehouseId: shipment.warehouse_id,
+      carrierId: shipment.carrier_id,
+      serviceCode: shipment.service_code,
+      requestedShipmentService: shipment.requested_shipment_service,
+      shippingRuleId: shipment.shipping_rule_id,
+      packages: shipment.packages,
+      items,
+      amountPaid: shipment.amount_paid,
+      shippingPaid: shipment.shipping_paid,
+      taxPaid: shipment.tax_paid,
+      signal,
+    }));
+
+    // Writes customization back to an already imported shipment that lost it.
+    // Returns whether the shipment was updated; onStage reports progress for diagnostics.
+    const restoreItemOptions = async (shipment, onStage) => {
+      const lost = shipment.items.filter(lostItemOptions);
+      if (!lost.length) return false;
+      onStage("persistence");
+      const idFor = (item) => normalizeItem({ shipment, item, customization: {} }).id;
+      const imported = new Set(await awaitActive(() => store.findImportedAmazonOrderItemIds({
+        workspaceId,
+        orderItemIds: lost.map(idFor),
+      })));
+      // An order can be listed before ShipStation tags it. Leave it alone until the
+      // import has read it, because the import needs the download link.
+      if (!lost.every((item) => imported.has(idFor(item)))) return false;
+
+      const optionsByIndex = new Map();
+      let removeCustomizedUrl = true;
+      for (const item of lost) {
+        onStage("customization_fetch");
+        const customization = await awaitActive(
+          () => fetchCustomizationJson({ url: customizationUrl(item), signal }),
+        );
+        onStage("normalization");
+        const normalized = normalizeItem({ shipment, item, customization });
+        if (normalized?.source?.customizationNeeded) removeCustomizedUrl = false;
+        onStage("notes_build");
+        const options = buildAmazonItemOptions(noteFieldsWithFonts(normalized));
+        if (options.length) optionsByIndex.set(shipment.items.indexOf(item), options);
+      }
+      onStage("notes_update");
+      const update = applyAmazonItemOptions({ items: shipment.items, optionsByIndex, removeCustomizedUrl });
+      if (!update.changed) return false;
+      await writeItemOptions(shipment, update.items);
+      return true;
+    };
+
     const run = async () => {
       if (hasRun) throw alreadyStartedError();
       if (runState !== "prepared" || releaseState !== "held") {
@@ -451,10 +511,42 @@ export function createAmazonImportService({
           });
           if (!customizationTagPresent) {
             alreadyProcessedShipments += 1;
-            emitDiagnostic(diagnostics, "info", "shipment.skipped", {
-              ...shipmentContext,
-              skipReason: "customization_tag_absent",
-            });
+            let restored = false;
+            try {
+              restored = await restoreItemOptions(shipment, (stage) => { currentStage = stage; });
+            } catch (error) {
+              if (isImportLifecycleFailure(error, signal)) throw error;
+              emitDiagnostic(diagnostics, "error", "shipment.warning", {
+                ...shipmentContext,
+                stage: currentStage,
+                error,
+              });
+              // The order is already imported, so only a failed ShipStation write is
+              // reported to the operator. An expired download link would repeat every run.
+              if (currentStage === "notes_update") {
+                warnings += 1;
+                const publicWarning = publicShipmentWarning({
+                  orderNumber: shipmentContext.orderNumber,
+                  stage: "notes_update",
+                  error,
+                });
+                if (publicWarning) warningDetails.push(publicWarning);
+              }
+            }
+            if (restored) {
+              emitDiagnostic(diagnostics, "info", "shipment.completed", {
+                ...shipmentContext,
+                importedItems: 0,
+                existingItems: 0,
+                notesUpdated: true,
+                customizationTagRemoved: false,
+              });
+            } else {
+              emitDiagnostic(diagnostics, "info", "shipment.skipped", {
+                ...shipmentContext,
+                skipReason: "customization_tag_absent",
+              });
+            }
           } else {
             try {
               const normalizedItems = [];
@@ -599,23 +691,7 @@ export function createAmazonImportService({
                   removeCustomizedUrl: shipmentCustomizationNeeded === 0,
                 });
                 if (itemUpdate.changed) {
-                  await awaitActive(() => client.updateNotesToBuyer({
-                    shipmentId: shipment.shipment_id,
-                    notesToBuyer: shipment.notes_to_buyer ?? "",
-                    shipTo: shipment.ship_to,
-                    shipFrom: shipment.ship_from,
-                    warehouseId: shipment.warehouse_id,
-                    carrierId: shipment.carrier_id,
-                    serviceCode: shipment.service_code,
-                    requestedShipmentService: shipment.requested_shipment_service,
-                    shippingRuleId: shipment.shipping_rule_id,
-                    packages: shipment.packages,
-                    items: itemUpdate.items,
-                    amountPaid: shipment.amount_paid,
-                    shippingPaid: shipment.shipping_paid,
-                    taxPaid: shipment.tax_paid,
-                    signal,
-                  }));
+                  await writeItemOptions(shipment, itemUpdate.items);
                 }
 
                 if (shipmentCustomizationNeeded === 0) {
