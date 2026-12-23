@@ -1,16 +1,18 @@
+import { normalizeImportedText } from "../../src/etsy-import.js";
+import { readSkus } from "./listing-catalog.js";
 import { parseEtsyListingSource, listingError } from "./listing-store.js";
 import { downloadTrustedEtsyRaster } from "./listing-assets.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
 import { markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
 
 export function normalizeListingSource(listing, etsyListingId, shopId, now = new Date()) {
-  const facts = { listingId: etsyListingId, shopId: String(shopId), state: listing.state || null, retrievedAt: now.toISOString(), baseOffer: "Topper only; reel choices are manual Amazon customizations" };
+  const facts = { listingId: etsyListingId, shopId: String(shopId), state: listing.state || null, retrievedAt: now.toISOString(), etsySkus: readSkus(listing.skus), baseOffer: "Topper only; reel choices are manual Amazon customizations" };
   for (const key of ["materials", "item_length", "item_width", "item_height", "item_dimensions_unit", "is_personalizable", "personalization_instructions", "personalization_char_count_max"]) {
     if (listing[key] != null) facts[key] = listing[key];
   }
   return {
     sourceUrl: `https://www.etsy.com/listing/${etsyListingId}`,
-    title: String(listing.title || ""), description: String(listing.description || ""), facts,
+    title: normalizeImportedText(listing.title), description: normalizeImportedText(listing.description), facts,
     warnings: ["Confirm product dimensions from the source description and structured measurements before approving copy.", "Apply the Amazon customization template manually; reel surcharges are separate from the topper-only base price."], images: [],
   };
 }

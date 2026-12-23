@@ -12,7 +12,7 @@ function catalog() {
       { ...base, key: "amazon:TEACH", title: "Teacher Reel", sku: "TEACH", amazon: amazon("TEACH"), matchState: "needed" },
       { ...base, key: "etsy:3", title: "Medical Assistant Reel", sku: "MA", etsy: etsy("3") },
       { ...base, key: "etsy:4", title: "Doctor Reel", sku: "DR", etsy: etsy("4"), draft: { id: "draft-4", submitted: false } },
-      { ...base, key: "product:9", title: "Old Name Tag", sku: "TAG" },
+      { ...base, key: "product:9", title: "Old Name Tag", sku: "TAG", isInactive: true },
     ],
     etsyListings: [{ listingId: "3", title: "Medical Assistant Reel", skus: ["MA"], imageUrl: null }, { listingId: "8", title: "Teacher Badge Reel", skus: [], imageUrl: null }],
     sources: ["shipstation", "etsy", "amazon"].map((source) => ({ source, fetchedAt: "2026-12-23T18:00:00Z", error: null })),
@@ -50,11 +50,14 @@ test("lists products with marketplace status, filters, and search", async ({ pag
   await expect(row(page, "Nurse Badge Reel")).toContainText("$16.99");
   await expect(row(page, "Nurse Badge Reel").locator("s")).toContainText("$19.99");
   await expect(row(page, "Doctor Reel").getByRole("link", { name: "Draft, not sent" })).toBeVisible();
+  await expect(row(page, "Old Name Tag")).toHaveCount(0);
+  await page.getByRole("button", { name: "Not for sale 1" }).click();
   await expect(row(page, "Old Name Tag")).toContainText("Needs an Etsy listing first");
+  await page.getByRole("button", { name: "All 5" }).click();
   await page.screenshot({ path: testInfo.outputPath("listings.png"), fullPage: true });
   await page.getByRole("button", { name: "Needs matching 1" }).click();
   await expect(page.getByText("Showing 1 of 6 products")).toBeVisible();
-  await page.getByRole("button", { name: "All 6" }).click();
+  await page.getByRole("button", { name: "All 5" }).click();
   const search = page.getByRole("searchbox", { name: "Search product or SKU" });
   await search.pressSequentially("reel teach");
   await expect(search).toBeFocused();
@@ -200,6 +203,24 @@ test("product text from a marketplace is shown as text", async ({ page }) => {
   await openApp(page, "/listings", { catalog: (route) => { const next = catalog(); next.rows[0].title = '<img src=x onerror="window.injected=1">'; return route.fulfill({ json: next }); } });
   await expect(page.getByText("<img src=x")).toBeVisible();
   expect(await page.evaluate(() => window.injected)).toBeUndefined();
+});
+
+test("phones show each product as a card without sideways scrolling", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await openApp(page, "/listings");
+  const card = row(page, "Nurse Badge Reel");
+  await expect(card).toBeVisible();
+  for (const text of ["$16.99", "For sale", "25"]) await expect(card).toContainText(text);
+  expect(await page.evaluate(() => [window.innerWidth, document.documentElement.scrollWidth])).toEqual([390, 390]);
+  expect(await page.locator(".catalog-table-wrap").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  const [price, quantity] = await card.locator("td.is-num").evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).textAlign));
+  expect([price, quantity]).toEqual(["left", "left"]);
+  await page.locator(".catalog-toolbar").evaluate((node) => node.scrollIntoView());
+  await page.screenshot({ path: testInfo.outputPath("phone.png") });
+  await page.getByRole("button", { name: "Match to Etsy" }).click();
+  const box = await page.getByRole("dialog", { name: "Match to Etsy" }).boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
 });
 
 for (const [name, viewport] of [["desktop", { width: 1300, height: 800 }], ["phone", { width: 390, height: 700 }]]) {

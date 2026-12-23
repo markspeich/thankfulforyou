@@ -1,5 +1,5 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
-import { stableListingSku } from "./listing-amazon-sandbox.js";
+import { currentEtsySkus } from "./listing-catalog.js";
 
 const PAGE_SIZE = 1000;
 const MAX_SKU_PAGES = 50;
@@ -33,10 +33,15 @@ export function createListingCatalogStore({ supabase = createSupabaseAdminClient
     async listDrafts({ workspaceId }) {
       const [drafts, submissions] = await Promise.all([
         supabase.from("listing_drafts").select("id, etsy_listing_id, title, source_title").eq("workspace_id", workspaceId).order("updated_at", { ascending: true }),
-        supabase.from("listing_amazon_production_attempts").select("draft_id").eq("workspace_id", workspaceId).eq("action", "submit").in("status", ["accepted", "unknown"]),
+        supabase.from("listing_amazon_production_attempts").select("draft_id, sku").eq("workspace_id", workspaceId).eq("action", "submit").in("status", ["accepted", "unknown"]),
       ]).then((results) => results.map(check));
-      const submitted = new Set((submissions || []).map((row) => row.draft_id));
-      return (drafts || []).map((row) => ({ id: row.id, etsyListingId: row.etsy_listing_id, title: row.source_title || row.title || "", amazonSku: stableListingSku(row.id), submitted: submitted.has(row.id) }));
+      const submittedSkus = new Map((submissions || []).map((row) => [row.draft_id, row.sku]));
+      return (drafts || []).map((row) => ({ id: row.id, etsyListingId: row.etsy_listing_id, title: row.source_title || row.title || "", amazonSku: submittedSkus.get(row.id) || null, submitted: submittedSkus.has(row.id) }));
+    },
+    // The SKUs a draft's Etsy listing has now, or null when Etsy has not been asked yet.
+    async getEtsySkus({ workspaceId, draft }) {
+      const row = check(await supabase.from("listing_catalog_snapshots").select("items, fetched_at").eq("workspace_id", workspaceId).eq("source", "etsy").maybeSingle());
+      return currentEtsySkus({ draft, items: row?.items || [], fetchedAt: row?.fetched_at || null });
     },
     // SKUs seen on past Etsy orders, for listings Etsy returns without a SKU.
     async listOrderedEtsySkus({ workspaceId }) {

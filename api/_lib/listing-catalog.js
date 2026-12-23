@@ -1,6 +1,8 @@
 // Pure helpers for the combined Listings page: they turn marketplace responses into
 // small records and join products, Etsy listings, and Amazon SKUs into page rows.
 
+import { normalizeImportedText } from "../../src/etsy-import.js";
+
 const MARKETPLACE = "ATVPDKIKX0DER";
 const PROBLEM_SEVERITIES = new Set(["ERROR", "WARNING"]);
 
@@ -16,16 +18,31 @@ const cents = (value) => {
 };
 const httpsUrl = (value) => (typeof value === "string" && value.startsWith("https://") ? value : null);
 
+export const readSkus = (value) => [...new Set(list(value).map((sku) => text(sku, 100)).filter(Boolean))];
+
+/** Newest known SKUs of a draft's Etsy listing: the last refresh or the draft's import. */
+export function currentEtsySkus({ draft, items = [], fetchedAt = null }) {
+  const imported = Array.isArray(draft.facts?.etsySkus) ? draft.facts.etsySkus : null;
+  const listed = items.find((item) => item.listingId === draft.etsyListingId)?.etsySkus || null;
+  if (listed && !(imported && Date.parse(draft.facts.retrievedAt) > Date.parse(fetchedAt))) return listed;
+  if (imported) return imported;
+  // The refresh covered every active listing, so this one has ended and has no known SKU.
+  return items.some((item) => item.etsySkus) ? [] : null;
+}
+
 export function normalizeEtsyListing(listing, images = []) {
   const price = listing.price && Number(listing.price.divisor) > 0 ? Math.round((Number(listing.price.amount) / Number(listing.price.divisor)) * 100) : null;
   return {
     listingId: String(listing.listing_id),
-    title: text(listing.title, 500),
+    title: text(normalizeImportedText(listing.title), 500),
     url: `https://www.etsy.com/listing/${listing.listing_id}`,
-    skus: [...new Set(list(listing.skus).map((sku) => text(sku, 100)).filter(Boolean))],
+    // `skus` may later gain SKUs from past orders; `etsySkus` is only what Etsy has now.
+    skus: readSkus(listing.skus),
+    etsySkus: readSkus(listing.skus),
     priceCents: Number.isFinite(price) ? price : null,
     quantity: Number.isInteger(listing.quantity) ? listing.quantity : null,
     imageUrl: httpsUrl(images[0]?.url_170x135) || httpsUrl(images[0]?.url_75x75),
+    isPrivate: listing.is_private === true,
   };
 }
 
@@ -143,13 +160,16 @@ function createGroups() {
 /**
  * Builds one row per Amazon SKU, and one row for each remaining product or Etsy
  * listing. Links, strongest first: a saved match, the app draft that created the
- * Amazon SKU, then an identical SKU. A SKU used by several Etsy listings cannot
- * identify one design, so it links nothing and is reported as a problem.
+ * Amazon SKU, a SKU that is an Etsy listing ID (ShipStation uses the ID when the
+ * listing has no SKU), then an identical SKU. A SKU used by several Etsy listings
+ * cannot identify one design, so it links nothing and is reported as a problem.
+ * Private Etsy listings, made for one buyer, are left out along with their
+ * ShipStation products unless they have an Amazon listing or a draft.
  */
-export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], now = new Date() }) {
+export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], etsyComplete = true, now = new Date() }) {
   const etsyById = new Map(etsyListings.map((listing) => [listing.listingId, listing]));
   const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
-  const draftBySku = new Map(drafts.map((draft) => [draft.amazonSku, draft]));
+  const draftBySku = new Map(drafts.filter((draft) => draft.amazonSku).map((draft) => [draft.amazonSku, draft]));
   const draftByListing = new Map(drafts.map((draft) => [draft.etsyListingId, draft]));
   const listingIdsBySku = new Map();
   for (const listing of etsyListings) for (const sku of listing.skus) listingIdsBySku.set(sku, [...(listingIdsBySku.get(sku) || []), listing.listingId]);
@@ -158,6 +178,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
   const etsyLinkForSku = (sku) => {
     if (matchBySku.has(sku)) return { listingId: matchBySku.get(sku).etsyListingId, matched: true };
     if (draftBySku.has(sku)) return { listingId: draftBySku.get(sku).etsyListingId };
+    if (etsyById.has(sku)) return { listingId: sku };
     const candidates = listingIdsBySku.get(sku) || [];
     return candidates.length === 1 ? { listingId: candidates[0] } : { listingId: null, sharedBy: candidates.length };
   };
@@ -189,6 +210,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
       const etsyId = group.etsyId || link.listingId || null;
       const etsy = etsyById.get(etsyId) || null;
       const draft = (amazon && draftBySku.get(amazon.sku)) || (etsyId && draftByListing.get(etsyId)) || null;
+      if (etsy?.isPrivate && !amazon && !draft) continue;
       if (draft) shownDrafts.add(draft.id);
       const allSkus = [...new Set([amazon?.sku, ...related.map((product) => product.sku), ...(etsy?.skus || [])].filter(Boolean))];
       // The Etsy listings that share this SKU already have their own rows.
@@ -204,7 +226,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
         sku: allSkus[0] || null,
         otherSkus: allSkus.slice(1),
         imageUrl: etsy?.imageUrl || amazon?.imageUrl || null,
-        etsy: etsyId ? { listingId: etsyId, url: `https://www.etsy.com/listing/${etsyId}`, forSale: Boolean(etsy) } : null,
+        etsy: etsyId ? { listingId: etsyId, url: `https://www.etsy.com/listing/${etsyId}`, forSale: Boolean(etsy && !etsy.isEnded) } : null,
         amazon: amazon ? {
           sku: amazon.sku, asin: amazon.asin, buyable: amazon.buyable,
           priceCents: onSale ? amazon.salePriceCents : amazon.regularPriceCents, regularPriceCents: onSale ? amazon.regularPriceCents : null,
@@ -214,6 +236,8 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
         matchState,
         problems,
         needsAttention: problems.length > 0 || Boolean(amazon && !amazon.buyable),
+        // Without every active Etsy listing, a missing one says nothing about the product.
+        isInactive: etsyComplete && !amazon && !draft && (!etsy || Boolean(etsy.isEnded)),
       });
     }
   }
@@ -223,7 +247,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
     rows.push({
       key: `draft:${draft.id}`, title: draft.title || "Untitled draft", sku: null, otherSkus: [], imageUrl: null,
       etsy: { listingId: draft.etsyListingId, url: `https://www.etsy.com/listing/${draft.etsyListingId}`, forSale: false },
-      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], needsAttention: false,
+      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], needsAttention: false, isInactive: false,
     });
   }
   return rows.sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || a.key.localeCompare(b.key));
