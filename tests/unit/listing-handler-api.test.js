@@ -86,10 +86,10 @@ describe("listing preparation API", () => {
   it("returns the actionable billing error without overwriting the saved draft", async () => {
     deps.getCapabilities = () => ({ copyGeneration: true });
     deps.store.runOperation = vi.fn(({ run }) => run());
-    deps.generateCopy = vi.fn().mockRejectedValue(new ListingProviderError({ code: "openai_quota_exhausted", statusCode: 402, message: "OpenAI API credits are exhausted. Check billing." }));
+    deps.generateCopy = vi.fn().mockRejectedValue(new ListingProviderError({ code: "gemini_billing_required", statusCode: 402, message: "Gemini needs billing turned on." }));
     const res = response();
     await createListingsHandler(deps)({ method: "POST", body: { action: "generateCopy", id: draft.id, revision: draft.revision } }, res);
-    expect(res).toMatchObject({ statusCode: 402, body: { error: "OpenAI API credits are exhausted. Check billing." } });
+    expect(res).toMatchObject({ statusCode: 402, body: { error: "Gemini needs billing turned on." } });
     expect(deps.store.updateDraft).not.toHaveBeenCalled();
   });
   it("checks workspace ownership and revision before a sandbox request", async () => {

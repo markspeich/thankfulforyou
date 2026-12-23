@@ -9,10 +9,10 @@ it("loads only named service keys without replacing Supabase or existing server 
     mkdirSync(join(cwd,".local"));
     writeFileSync(join(cwd,".local","etsy.env"),"ETSY_REDIRECT_URI=https://test.ts.net/api/etsy-callback\nSUPABASE_URL=https://wrong.example\n");
     writeFileSync(join(cwd,".local","amazon-sp-api.sandbox.env"),"AMAZON_SP_API_ENVIRONMENT=sandbox\nAMAZON_SP_API_CLIENT_SECRET=local-secret\nSUPABASE_URL=https://wrong.example\n");
-    writeFileSync(join(cwd,".local","listing-providers.env"),"LISTING_OPENAI_MODEL=model-test\nLISTING_OPENAI_IMAGE_MODEL=image-model-test\nLISTING_REMOVEBG_API_KEY=obsolete-provider-key\nPORT=9999\n");
+    writeFileSync(join(cwd,".local","listing-providers.env"),"LISTING_GEMINI_COPY_MODEL=model-test\nLISTING_GEMINI_IMAGE_MODEL=image-model-test\nLISTING_OPENAI_API_KEY=obsolete-provider-key\nPORT=9999\n");
     writeFileSync(join(cwd,".env.local"),"SUPABASE_URL=https://also-wrong.example\n");
     const env={SUPABASE_URL:"http://localhost:1234",AMAZON_SP_API_CLIENT_SECRET:"server-secret"};
-    expect(loadListingServiceEnv({cwd,env})).toEqual({...env,ETSY_REDIRECT_URI:"https://test.ts.net/api/etsy-callback",AMAZON_SP_API_ENVIRONMENT:"sandbox",LISTING_OPENAI_MODEL:"model-test",LISTING_OPENAI_IMAGE_MODEL:"image-model-test"});
+    expect(loadListingServiceEnv({cwd,env})).toEqual({...env,ETSY_REDIRECT_URI:"https://test.ts.net/api/etsy-callback",AMAZON_SP_API_ENVIRONMENT:"sandbox",LISTING_GEMINI_COPY_MODEL:"model-test",LISTING_GEMINI_IMAGE_MODEL:"image-model-test"});
   } finally { rmSync(cwd,{recursive:true,force:true}); }
 });
 

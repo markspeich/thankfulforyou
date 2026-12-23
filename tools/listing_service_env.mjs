@@ -5,7 +5,7 @@ import { parseEnvFile } from "./env_file.mjs";
 const SOURCES = {
   "etsy.env": ["ETSY_API_KEY_KEYSTRING","ETSY_API_SHARED_SECRET","ETSY_TOKEN_ENCRYPTION_KEY","ETSY_REDIRECT_URI"],
   "amazon-sp-api.sandbox.env": ["AMAZON_SP_API_ENVIRONMENT","AMAZON_SP_API_CLIENT_ID","AMAZON_SP_API_CLIENT_SECRET","AMAZON_SP_API_REFRESH_TOKEN"],
-  "listing-providers.env": ["LISTING_OPENAI_API_KEY","LISTING_OPENAI_MODEL","LISTING_OPENAI_IMAGE_MODEL"],
+  "listing-providers.env": ["LISTING_GEMINI_API_KEY","LISTING_GEMINI_COPY_MODEL","LISTING_GEMINI_IMAGE_MODEL"],
 };
 export function loadListingServiceEnv({cwd=process.cwd(),env=process.env}={}) {
   const result={...env};

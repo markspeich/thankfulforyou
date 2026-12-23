@@ -53,20 +53,20 @@ test("dirty copy blocks image generation and failed saves retain edits", async (
 test("Listings shows a dismissible dialog for generation quota errors without losing the draft", async ({ page }) => {
   await mountIsolatedWorkspace(page);
   await page.route("**/api/listings", (route) => {
-    if (route.request().method() === "POST") return route.fulfill({ status: 402, json: { error: "OpenAI API credits are exhausted or the project quota has been reached. Check billing and usage limits for the OpenAI project associated with your API key, then try again." } });
+    if (route.request().method() === "POST") return route.fulfill({ status: 429, json: { error: "Gemini's rate limit, quota or prepaid credit has been reached. Wait a minute and try again." } });
     return route.fulfill({ json: { drafts: [testDraft()], capabilities: { copyGeneration: true } } });
   });
   await page.evaluate(() => window.listingTest.open());
   await page.getByRole("button", { name: "Generate copy" }).click();
   await page.getByRole("button", { name: "Replace copy", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Listing request failed" })).toBeVisible();
-  await expect(page.getByRole("dialog")).toContainText("OpenAI API credits are exhausted or the project quota has been reached.");
+  await expect(page.getByRole("dialog")).toContainText("Gemini's rate limit, quota or prepaid credit has been reached.");
   await expect(page.getByRole("button", { name: "OK" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Generate copy" })).toBeFocused();
   await expect(page.locator("[data-field=title]")).toHaveValue("Reviewed title");
-  await expect(page.locator(".listings-status")).toContainText("OpenAI API credits are exhausted or the project quota has been reached.");
+  await expect(page.locator(".listings-status")).toContainText("Gemini's rate limit, quota or prepaid credit has been reached.");
 });
 
 test("Listings workspace shows a disconnected preparation state", async ({ page }) => {
