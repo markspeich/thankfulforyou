@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildCatalogRows, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "../../api/_lib/listing-catalog.js";
+import { buildCatalogRows, currentEtsySkus, isSaleActive, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing } from "../../api/_lib/listing-catalog.js";
 import { buildCatalogCsv, filterCatalogRows, rankEtsyListings } from "../../src/listings-page.js";
 
 const MARKETPLACE = "ATVPDKIKX0DER";
 const etsy = (listingId, skus, title = `Etsy ${listingId}`) => ({ listingId, title, skus, imageUrl: null });
 const amazon = (sku, values = {}) => ({ sku, asin: null, title: `Amazon ${sku}`, buyable: true, regularPriceCents: 1999, salePriceCents: null, saleStartsAt: null, saleEndsAt: null, quantity: 5, fulfilledByAmazon: false, issues: [], ...values });
 const product = (sku, productId = `p-${sku}`) => ({ productId, sku, name: `Product ${sku}` });
-const draft = (id, etsyListingId, values = {}) => ({ id, etsyListingId, title: `Draft ${id}`, amazonSku: `TFY-${id}`, submitted: false, ...values });
+const draft = (id, etsyListingId, values = {}) => ({ id, etsyListingId, title: `Draft ${id}`, amazonSku: null, submitted: false, ...values });
 const byKey = (rows) => Object.fromEntries(rows.map((row) => [row.key, row]));
 
 describe("catalog rows", () => {
@@ -63,7 +63,7 @@ describe("catalog rows", () => {
   });
   it("links app drafts to their Etsy listing and to the Amazon SKU they created", () => {
     const etsyListings = [etsy("1", ["E"]), etsy("2", [])];
-    const rows = byKey(buildCatalogRows({ etsyListings, amazonListings: [amazon("TFY-d1")], drafts: [draft("d1", "1"), draft("d2", "2", { submitted: true }), draft("d3", "999")] }));
+    const rows = byKey(buildCatalogRows({ etsyListings, amazonListings: [amazon("TFY-d1")], drafts: [draft("d1", "1", { amazonSku: "TFY-d1" }), draft("d2", "2", { submitted: true }), draft("d3", "999")] }));
     expect(rows["amazon:TFY-d1"]).toMatchObject({ etsy: { listingId: "1" }, draft: { id: "d1" }, matchState: "automatic" });
     expect(rows["etsy:2"].draft).toEqual({ id: "d2", submitted: true });
     // The Etsy listing ended, but the draft must stay reachable.
@@ -126,6 +126,15 @@ describe("marketplace normalizers", () => {
   it("shows quotation marks and apostrophes that Etsy sends as codes", () => {
     expect(normalizeEtsyListing({ listing_id: 1, title: "3.5&quot; I&#39;ve A &amp; B" }).title).toBe("3.5\" I've A & B");
   });
+  it("takes a draft's Etsy SKUs from the newer of the last refresh and its import", () => {
+    const imported = (retrievedAt) => ({ etsyListingId: "1", facts: { retrievedAt, etsySkus: ["IMPORTED"] } });
+    const items = [{ listingId: "1", etsySkus: ["REFRESHED"] }];
+    const fetchedAt = "2026-12-23T12:00:00Z";
+    expect(currentEtsySkus({ draft: imported("2026-12-22T00:00:00Z"), items, fetchedAt })).toEqual(["REFRESHED"]);
+    expect(currentEtsySkus({ draft: imported("2026-12-24T00:00:00Z"), items, fetchedAt })).toEqual(["IMPORTED"]);
+    expect(currentEtsySkus({ draft: { etsyListingId: "ended" }, items, fetchedAt })).toEqual([]);
+    expect(currentEtsySkus({ draft: { etsyListingId: "1" }, items: [{ listingId: "1", skus: [] }], fetchedAt })).toBeNull();
+  });
   it("reads Etsy money, SKUs, and the first photo", () => {
     expect(normalizeEtsyListing({ listing_id: 7, title: "Reel", skus: [" A ", "A", ""], price: { amount: 1899, divisor: 100 }, quantity: 3 }, [{ url_170x135: "https://i.etsystatic.com/x.jpg" }]))
       .toMatchObject({ listingId: "7", skus: ["A"], priceCents: 1899, quantity: 3, imageUrl: "https://i.etsystatic.com/x.jpg" });
@@ -133,6 +142,14 @@ describe("marketplace normalizers", () => {
 });
 
 describe("catalog page helpers", () => {
+  it("hides products sold nowhere from every filter but Not for sale, once all Etsy listings are read", () => {
+    const input = { products: [product("OLD")], etsyListings: [etsy("1", [])], amazonListings: [amazon("A")], drafts: [draft("d", "999")] };
+    const all = buildCatalogRows(input);
+    expect(filterCatalogRows(all).map((row) => row.key).sort()).toEqual(["amazon:A", "draft:d", "etsy:1"]);
+    expect(filterCatalogRows(all, { filter: "notOnAmazon" }).map((row) => row.key)).toEqual(["etsy:1"]);
+    expect(filterCatalogRows(all, { filter: "inactive" }).map((row) => row.key)).toEqual(["product:p-OLD"]);
+    expect(filterCatalogRows(buildCatalogRows({ ...input, etsyComplete: false }))).toHaveLength(4);
+  });
   const rows = buildCatalogRows({ etsyListings: [etsy("1", ["NURSE"], "Nurse Reel"), etsy("2", [], "=Teacher, \"Reel\"")], amazonListings: [amazon("NURSE"), amazon("LONE")], drafts: [] });
   it("filters by status and by every search word", () => {
     expect(filterCatalogRows(rows, { filter: "matching" }).map((row) => row.key)).toEqual(["amazon:LONE"]);

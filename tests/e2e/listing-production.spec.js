@@ -1,5 +1,5 @@
 import { expect, test } from "playwright/test";
-const attempt = (status, action = "validate", revision = 1) => ({ id: `${action}-${status}`, action, status, revision, createdAt: "2026-09-17T00:00:00Z", issues: [] });
+const attempt = (status, action = "validate", revision = 1) => ({ id: `${action}-${status}`, sku: 'test-sku', action, status, revision, createdAt: "2026-09-17T00:00:00Z", issues: [] });
 const productionDetails = { packageLengthInches: 3, packageWidthInches: 2, packageHeightInches: 1, packageWeightOunces: 1.1, manufacturer: "Thankful For You", partNumber: "TFY-4357670739", specialFeature: "Personalized", closureType: "Clip" };
 const draft = (attempts = [], revision = 1) => ({ id: "prod-test", revision, title: "Badge", description: "Description", bullets: ["One", "Two", "Three", "Four", "Five"], copyApproved: true, images: [{ id: "i1", url: "https://example.com/image.jpg", selected: true, main: true, approved: true }], amazonProductionDetails: productionDetails, amazonProduction: { sku: "test-sku", attempts, localIssues: [] } });
 async function mount(page, current, respond) {
@@ -84,4 +84,21 @@ test('missing production facts block validation locally and recover field errors
  await expect(manufacturer).toBeFocused();
  await manufacturer.fill('Thankful For You');
  await expect(manufacturer).not.toHaveAttribute('aria-invalid', 'true');
+});
+test('a listing with several Etsy SKUs needs one chosen, and validation counts only for that SKU', async ({ page }, testInfo) => {
+ const several = attempts => { const value = draft(attempts); return { ...value, amazonProduction: { ...value.amazonProduction, sku: '', skuChoices: ['BAT', 'PUMPKIN'] } }; };
+ const bodies = [];
+ await mount(page, several([]), route => { bodies.push(route.request().postDataJSON()); return route.fulfill({ json: { draft: several([{ ...attempt('checked'), sku: 'PUMPKIN' }]) } }); });
+ const create = page.getByRole('button', { name: 'Create inactive Amazon listing', exact: true });
+ await page.getByRole('button', { name: 'Validate with Amazon', exact: true }).click();
+ await expect(page.getByRole('dialog')).toContainText('Choose the Amazon SKU');
+ await page.getByRole('button', { name: 'OK', exact: true }).click();
+ await page.getByLabel(/Amazon SKU/).selectOption('PUMPKIN');
+ await page.screenshot({ path: testInfo.outputPath('sku.png'), fullPage: true });
+ await page.getByRole('button', { name: 'Validate with Amazon', exact: true }).click();
+ await page.getByRole('button', { name: 'OK', exact: true }).click();
+ expect(bodies).toEqual([expect.objectContaining({ action: 'validateAmazonProduction', sku: 'PUMPKIN' })]);
+ await expect(create).toBeEnabled();
+ await page.getByLabel(/Amazon SKU/).selectOption('BAT');
+ await expect(create).toBeDisabled();
 });

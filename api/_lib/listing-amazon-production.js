@@ -1,11 +1,13 @@
 import {createAmazonImageDelivery} from './listing-amazon-image-delivery.js';
 import {createHash} from 'node:crypto';
 import {isIP} from 'node:net';
-import {buildSandboxPayload,stableListingSku} from './listing-amazon-sandbox.js';
+import {buildSandboxPayload} from './listing-amazon-sandbox.js';
+import {createListingCatalogStore} from './listing-catalog-store.js';
 import {listingError,normalizeAmazonProductionDetails} from './listing-store.js';
 import {createProductionAttemptStore} from './listing-amazon-production-store.js';
 import {createAmazonProductionClient,hasAmazonProductionConfig} from './amazon-production-client.js';
 const MARKETPLACE='ATVPDKIKX0DER';
+const SKU_UNKNOWN='The app has not read this listing\'s Etsy SKU yet. Press Refresh on the Listings page, then reload this draft.';
 export const PRODUCTION_NOTICE='Production creates a real product-only listing without price or inventory. Acceptance does not confirm the listing is inactive; check its Amazon status.';
 export function isPublicImageUrl(value){try {const u=new URL(value);const host=u.hostname.replace(/^\[|\]$/g,'');return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&!isIP(host)&&host.includes('.')&&!/(^|\.)(localhost|local|internal|test|ts\.net)$/.test(host);}catch{return false;}}
 export function buildProductionPayload(draft){
@@ -36,11 +38,26 @@ function usableProductDefinitions(definitions,payload){
  return Boolean(attributes&&typeof attributes==='object'&&!Array.isArray(attributes)&&Array.isArray(definitions.attributeNames)
   &&Object.entries(attributes).every(([name,value])=>Array.isArray(value)&&value.length&&definitions.attributeNames.includes(name)));
 }
-export function createListingAmazonProductionService({attempts=createProductionAttemptStore(),client=null,configured=()=>hasAmazonProductionConfig(process.env),sellerId=()=>process.env.AMAZON_PRODUCTION_SELLER_ID,imageDelivery=createAmazonImageDelivery()}={}){
+export function createListingAmazonProductionService({attempts=createProductionAttemptStore(),client=null,configured=()=>hasAmazonProductionConfig(process.env),sellerId=()=>process.env.AMAZON_PRODUCTION_SELLER_ID,imageDelivery=createAmazonImageDelivery(),getEtsySkus=context=>createListingCatalogStore().getEtsySkus(context)}={}){
  const localIssues=draft=>buildProductionPayload(draft).issues.filter(issue=>!imageDelivery.configured()||!publicImageIssue(issue));
  const api=()=>client||createAmazonProductionClient({env:process.env});
- async function describe({workspaceId,draft}){return {sku:stableListingSku(draft.id),notice:PRODUCTION_NOTICE,localIssues:localIssues(draft),attempts:await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})};}
- return {configured,describe,async run({workspaceId,draft,action,confirmed=false}){
+ // The Etsy SKU, or the Etsy listing ID when the listing has none. Once sent, the SKU is fixed.
+ async function readSkuChoices({workspaceId,draft}){
+  const submitted=await attempts.submittedSku({workspaceId,draftId:draft.id,sellerId:sellerId()});
+  if(submitted)return {submitted,choices:[submitted]};
+  const etsySkus=await getEtsySkus({workspaceId,draft});
+  return {submitted:null,choices:etsySkus&&!etsySkus.length?[draft.etsyListingId]:etsySkus||[]};
+ }
+ function chooseSku({submitted,choices},requested,action){
+  if(submitted)return submitted;
+  if(action==='reconcile')throw listingError(409,'This draft has not been sent to Amazon yet.');
+  if(!choices.length)throw listingError(409,SKU_UNKNOWN);
+  if(requested!=null&&!choices.includes(requested))throw listingError(409,'The SKU changed on Etsy. Reload this draft and validate again.');
+  if(requested==null&&choices.length>1)throw listingError(400,'This Etsy listing has several SKUs. Choose the one this Amazon listing is for.');
+  return requested??choices[0];
+ }
+ async function describe({workspaceId,draft}){const {choices}=await readSkuChoices({workspaceId,draft});return {sku:choices.length===1?choices[0]:'',skuChoices:choices,notice:PRODUCTION_NOTICE,localIssues:[...localIssues(draft),...(choices.length?[]:[SKU_UNKNOWN])],attempts:await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})};}
+ return {configured,describe,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
   if(!['validate','submit','reconcile'].includes(action))throw listingError(400,'Unsupported production action.');
   if(action==='submit'&&confirmed!==true)throw listingError(400,'Confirm creation of a real Amazon product-only listing.');
@@ -50,10 +67,11 @@ export function createListingAmazonProductionService({attempts=createProductionA
    const nonDeliveryIssues=issues.filter(issue=>!publicImageIssue(issue));
    if(nonDeliveryIssues.length)throw listingError(422,nonDeliveryIssues.join(' '));
   }
-  const claim=await attempts.claim({workspaceId,draftId:draft.id,revision:draft.revision,action,hash,sellerId:sellerId()});
+  const sku=chooseSku(await readSkuChoices({workspaceId,draft}),requestedSku,action);
+  const claim=await attempts.claim({workspaceId,draftId:draft.id,revision:draft.revision,action,hash,sellerId:sellerId(),sku});
   let status='failed',remoteIssues=[],result={},submitStarted=false;
   try{
-   const amazon=api(),sku=stableListingSku(draft.id);let response;
+   const amazon=api();let response;
    if(action!=='reconcile'){
     let staged;
     try{staged=buildProductionPayload(await imageDelivery.prepare({workspaceId,draft}));}catch{throw listingError(422,'Image delivery failed. Check the cloud delivery bucket configuration and selected approved images, then try again.');}
@@ -65,7 +83,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
     if(!usableProductDefinitions(definitions,payload))throw listingError(422,'Amazon product requirements could not be verified for BADGE_HOLDER. Check seller eligibility and product-only requirements, then try again.');
    }
    if(action==='submit'){
-    if(await amazon.get({sku}))throw listingError(409,'This SKU already exists on Amazon. Creation stopped to avoid overwriting it.');
+    if(await amazon.get({sku}))throw listingError(409,`SKU ${sku} already exists on Amazon. Creation stopped to avoid overwriting it. Match that Amazon listing on the Listings page, or give this Etsy listing its own SKU.`);
     submitStarted=true;
     response=await amazon.submit({sku,payload});
    }else response=await(action==='validate'?amazon.preview({sku,payload}):amazon.get({sku}));

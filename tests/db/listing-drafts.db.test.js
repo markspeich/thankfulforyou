@@ -224,16 +224,22 @@ describe("listing draft persistence", () => {
 
 it("production claims bind seller, revision, validation, and uncertain outcomes", async () => {
  const draft=await createDraft();const attempts=createProductionAttemptStore({supabase:admin});
- const context={workspaceId,draftId:draft.id,revision:draft.revision,hash:"production-test",sellerId:"TEST-SELLER"};
+ const context={workspaceId,draftId:draft.id,revision:draft.revision,hash:"production-test",sellerId:"TEST-SELLER",sku:"SKU-1"};
  await expect(attempts.claim({...context,action:"submit"})).rejects.toMatchObject({statusCode:409});
  await expect(attempts.claim({...context,workspaceId:otherWorkspaceId,action:"validate"})).rejects.toMatchObject({statusCode:409});
  const validation=await attempts.claim({...context,action:"validate"});
  await expect(attempts.claim({...context,action:"validate"})).rejects.toMatchObject({statusCode:409});
  await attempts.finish({workspaceId,id:validation.id,status:"checked"});
  await expect(attempts.claim({...context,sellerId:"OTHER",action:"submit"})).rejects.toMatchObject({statusCode:409});
+ await expect(attempts.claim({...context,sku:"SKU-2",action:"submit"})).rejects.toMatchObject({statusCode:409});
+ expect(await attempts.submittedSku({workspaceId,draftId:draft.id,sellerId:"TEST-SELLER"})).toBeNull();
  const submission=await attempts.claim({...context,action:"submit"});
  await attempts.finish({workspaceId,id:submission.id,status:"unknown"});
  await expect(attempts.claim({...context,action:"submit"})).rejects.toMatchObject({statusCode:409});
+ expect(await attempts.submittedSku({workspaceId,draftId:draft.id,sellerId:"TEST-SELLER"})).toBe("SKU-1");
+ const other=await createDraft();const duplicate={...context,draftId:other.id,revision:other.revision};
+ await attempts.finish({workspaceId,id:(await attempts.claim({...duplicate,action:"validate"})).id,status:"checked"});
+ await expect(attempts.claim({...duplicate,action:"submit"})).rejects.toThrow(/already used this SKU/);
  expect((await member.from("listing_amazon_production_attempts").select("*")).error).not.toBeNull();
 });
 

@@ -91,7 +91,7 @@ export function createListingsHandler({
         const draft = await store.getDraft({ workspaceId, id: payload.id });
         if (!draft) throw listingError(404, "Listing draft not found.");
         if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
-        await production.run({ workspaceId, draft, action: productionAction, confirmed: payload.confirmProduction === true });
+        await production.run({ workspaceId, draft, action: productionAction, confirmed: payload.confirmProduction === true, sku: typeof payload.sku === "string" ? payload.sku : null });
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({workspaceId,id:draft.id})) });
       }
       const sandboxAction = { validateAmazonSandbox: "validate", submitAmazonSandbox: "submit", reconcileAmazonSandbox: "reconcile" }[payload.action];

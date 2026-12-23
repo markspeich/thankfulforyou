@@ -212,6 +212,8 @@ describe("read-only clients", () => {
   it("warns when Etsy shares fewer listings than it reports", async () => {
     const { service, etsyClient } = setup();
     etsyClient.listActiveListings.mockResolvedValue({ listings: [{ listing_id: 1, title: "One" }], total: 150 });
-    expect((await service.refresh({ workspaceId: "w" })).warnings[0]).toContain("Etsy reports 150");
+    const result = await service.refresh({ workspaceId: "w" });
+    expect(result.warnings[0]).toContain("Etsy reports 150");
+    expect(result.rows.some((row) => row.isInactive)).toBe(false);
   });
 });

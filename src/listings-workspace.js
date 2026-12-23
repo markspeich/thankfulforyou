@@ -32,9 +32,10 @@ function productionDetailIssues(details) {
 function normalizeSandbox(value = {}) {
   return {
     sku: String(value.sku || ""),
+    skuChoices: Array.isArray(value.skuChoices) ? value.skuChoices.map(String) : [],
     notice: String(value.notice || ""),
     localIssues: Array.isArray(value.localIssues) ? value.localIssues.map(String) : [],
-    attempts: Array.isArray(value.attempts) ? value.attempts.filter((attempt) => attempt && typeof attempt === "object").map((attempt) => ({ id: String(attempt.id || ""), revision: Number(attempt.revision || 0), action: String(attempt.action || ""), status: sandboxStatuses.has(attempt.status) ? attempt.status : "unknown", issues: Array.isArray(attempt.issues) ? attempt.issues.map((issue) => typeof issue === "object" && issue ? { code: String(issue.code || ""), severity: String(issue.severity || ""), message: String(issue.message || ""), attributeNames: Array.isArray(issue.attributeNames) ? issue.attributeNames.map(String) : [] } : { code: "", severity: "", message: String(issue || "") }) : [], createdAt: String(attempt.createdAt || "") })) : [],
+    attempts: Array.isArray(value.attempts) ? value.attempts.filter((attempt) => attempt && typeof attempt === "object").map((attempt) => ({ id: String(attempt.id || ""), revision: Number(attempt.revision || 0), sku: String(attempt.sku || ""), action: String(attempt.action || ""), status: sandboxStatuses.has(attempt.status) ? attempt.status : "unknown", issues: Array.isArray(attempt.issues) ? attempt.issues.map((issue) => typeof issue === "object" && issue ? { code: String(issue.code || ""), severity: String(issue.severity || ""), message: String(issue.message || ""), attributeNames: Array.isArray(issue.attributeNames) ? issue.attributeNames.map(String) : [] } : { code: "", severity: "", message: String(issue || "") }) : [], createdAt: String(attempt.createdAt || "") })) : [],
   };
 }
 
@@ -106,7 +107,7 @@ function sandboxState(draft) {
 }
 
 export function createListingsWorkspace({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onSelect = () => {} }) {
-  let drafts = []; let selectedId = null; let hasLoaded = false; let capabilities = { amazon: false, amazonSandbox: false, copyGeneration: false, imagePreparation: false }; let loading = false; let error = ""; let priceError = ""; let priceInput = null; let importInput = ""; let refreshedToken = null; let epoch = 0; let errorDialog = null; let confirmation = null; let promptEditor = null; let resultDialog = null; const revealedAmazonDrafts = new Set(); const validationDrafts = new Set(); let workingMessage = "Updating listing...";
+  let drafts = []; let selectedId = null; let hasLoaded = false; let capabilities = { amazon: false, amazonSandbox: false, copyGeneration: false, imagePreparation: false }; let loading = false; let error = ""; let priceError = ""; let priceInput = null; let importInput = ""; let refreshedToken = null; let epoch = 0; let errorDialog = null; let confirmation = null; let promptEditor = null; let resultDialog = null; const revealedAmazonDrafts = new Set(); const validationDrafts = new Set(); const chosenSkus = new Map(); let workingMessage = "Updating listing...";
   const token = () => refreshedToken || getAccessToken?.() || null;
   const saveSnapshot = (draft) => ({ ...normalizeListingDraft(draft), _saved: normalizeListingDraft(draft) });
   const selected = () => drafts.find((draft) => draft.id === selectedId) || null;
@@ -144,9 +145,22 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     const submitDisabled = dirty || readiness.length > 0 || !state.previewReady || state.pendingSubmission || state.unknownSubmission;
     return `<section class="amazon-sandbox-card"><header><div><p class="eyebrow">Protocol test only</p><h3>Amazon sandbox</h3></div><span class="amazon-sandbox-disabled">Sandbox only</span></header><p>${escapeHtml(draft.amazonSandbox.notice || "Canned sandbox responses only. No production listing is created.")}</p>${draft.amazonSandbox.sku ? `<p class="amazon-sandbox-sku">Sandbox SKU: ${escapeHtml(draft.amazonSandbox.sku)}</p>` : ""}<div><h4>Local readiness</h4>${readiness.length ? `<ul class="amazon-sandbox-issues">${readiness.map((issue) => `<li>${escapeHtml(issue)}</li>`).join("")}</ul>` : "<p class=\"amazon-sandbox-ready\">Ready for sandbox testing.</p>"}</div>${state.needsReconcile ? "<p class=\"amazon-sandbox-warning\">The previous submission is unknown. Check sandbox status before attempting another submission.</p>" : ""}<div class="amazon-sandbox-actions"><button type="button" data-action="sandbox-preview" ${dirty ? "disabled" : ""}>Run sandbox preview</button><button type="button" data-action="sandbox-submit" ${submitDisabled ? "disabled" : ""}>Test sandbox submission</button><button type="button" data-action="sandbox-status" ${dirty || !state.needsReconcile ? "disabled" : ""}>Check sandbox status</button></div><div><h4>Sandbox attempt history</h4><ul class="amazon-sandbox-history">${attempts}</ul></div></section>`;
   };
+  // One Etsy listing can hold several SKUs; the operator picks which one this listing is for.
+  const productionSku = draft => {
+    const { sku, skuChoices, attempts } = draft.amazonProduction;
+    if (skuChoices.length < 2) return sku;
+    const validated = attempts.filter(a => a.action === "validate").sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0]?.sku;
+    return [chosenSkus.get(draft.id), validated].find(value => skuChoices.includes(value)) || "";
+  };
+  const renderSku = draft => {
+    const { sku, skuChoices } = draft.amazonProduction;
+    if (skuChoices.length < 2) return `<p>SKU: ${escapeHtml(sku || "Not known yet")}</p>`;
+    const chosen = productionSku(draft);
+    return `<label class="production-sku">Amazon SKU<select data-production-sku><option value="" ${chosen ? "" : "selected"}>Choose a SKU</option>${skuChoices.map(value => `<option value="${escapeHtml(value)}" ${value === chosen ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select><span>This Etsy listing has several SKUs. Choose the one this Amazon listing is for. It can't be changed after the listing is created.</span></label>`;
+  };
   const productionState = draft => {
     const attempts = draft.amazonProduction.attempts;
-    const latest = attempts.filter(a => a.action === "validate" && a.revision === draft.revision).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
+    const latest = attempts.filter(a => a.action === "validate" && a.revision === draft.revision && a.sku === productionSku(draft)).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
     const submitted = attempts.some(a => a.action === "submit" && ["accepted", "unknown", "unconfirmed", "inactive", "buyable", "running"].includes(a.status));
     const issues = localReadiness({ ...draft, amazonSandbox: draft.amazonProduction }, { includeProductionDetails: true });
     if (draft.images.filter(image => image.selected).length > 9) issues.push("Select no more than nine images.");
@@ -158,7 +172,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     const details = draft.amazonProductionDetails;
     const detailIssues = productionDetailIssues(details);
     const detailField = (key, label, suffix = "") => `<label>${escapeHtml(label)}<input data-production-detail="${key}" value="${escapeHtml(details[key])}" ${productionDetailStringKeys.includes(key) ? 'maxlength="200"' : 'inputmode="decimal"'} aria-describedby="production-detail-error-${key}" />${detailIssues[key] ? `<span id="production-detail-error-${key}" class="production-detail-error" hidden>${escapeHtml(detailIssues[key])}</span>` : `<span id="production-detail-error-${key}" class="production-detail-error" hidden></span>`}${suffix}</label>`;
-    return `<section class="amazon-sandbox-card amazon-production-card"><header><h3>Amazon production</h3></header><p>${escapeHtml(draft.amazonProduction.notice || "Create a product-only listing without price, inventory, or sales terms. Review its status in Seller Central before offering it for sale.")}</p><p>SKU: ${escapeHtml(draft.amazonProduction.sku)}</p><section class="production-details-card" aria-labelledby="production-details-title"><div><h4 id="production-details-title">Amazon production details</h4><p>Confirm the packaged product facts for this listing before validation.</p></div><div class="production-details-grid">${detailField("packageLengthInches", "Package length (in)")}${detailField("packageWidthInches", "Package width (in)")}${detailField("packageHeightInches", "Package height (in)")}${detailField("packageWeightOunces", "Package weight (oz)")}${detailField("manufacturer", "Manufacturer")}${detailField("partNumber", "Part number")}${detailField("specialFeature", "Special feature")}${detailField("closureType", "Closure type")}</div></section>${state.issues.length ? `<ul class="amazon-sandbox-issues">${state.issues.map(issue => `<li>${escapeHtml(issue)}</li>`).join("")}</ul>` : ""}<div class="amazon-sandbox-actions"><button type="button" data-action="production-validate" ${dirty ? "disabled" : ""}>Validate with Amazon</button><button type="button" data-action="production-submit" ${dirty || !state.canSubmit ? "disabled" : ""}>Create inactive Amazon listing</button><button type="button" data-action="production-status" ${dirty || !state.submitted ? "disabled" : ""}>Check Amazon status</button></div><h4>Production attempt history</h4><ul class="amazon-sandbox-history">${state.attempts.map(attempt => `<li class="amazon-sandbox-attempt"><strong>${escapeHtml(attempt.action)}</strong><span>${escapeHtml(attempt.status)}</span><span>Revision ${attempt.revision}${attempt.revision !== draft.revision ? " — not current" : ""}</span>${attempt.issues.map(issue => `<p class="${issue.severity.toUpperCase() === "ERROR" ? "amazon-sandbox-issues" : ""}">${escapeHtml(issue.message)}</p>`).join("")}</li>`).join("") || "<li>No production attempts yet.</li>"}</ul></section>`;
+    return `<section class="amazon-sandbox-card amazon-production-card"><header><h3>Amazon production</h3></header><p>${escapeHtml(draft.amazonProduction.notice || "Create a product-only listing without price, inventory, or sales terms. Review its status in Seller Central before offering it for sale.")}</p>${renderSku(draft)}<section class="production-details-card" aria-labelledby="production-details-title"><div><h4 id="production-details-title">Amazon production details</h4><p>Confirm the packaged product facts for this listing before validation.</p></div><div class="production-details-grid">${detailField("packageLengthInches", "Package length (in)")}${detailField("packageWidthInches", "Package width (in)")}${detailField("packageHeightInches", "Package height (in)")}${detailField("packageWeightOunces", "Package weight (oz)")}${detailField("manufacturer", "Manufacturer")}${detailField("partNumber", "Part number")}${detailField("specialFeature", "Special feature")}${detailField("closureType", "Closure type")}</div></section>${state.issues.length ? `<ul class="amazon-sandbox-issues">${state.issues.map(issue => `<li>${escapeHtml(issue)}</li>`).join("")}</ul>` : ""}<div class="amazon-sandbox-actions"><button type="button" data-action="production-validate" ${dirty ? "disabled" : ""}>Validate with Amazon</button><button type="button" data-action="production-submit" ${dirty || !state.canSubmit ? "disabled" : ""}>Create inactive Amazon listing</button><button type="button" data-action="production-status" ${dirty || !state.submitted ? "disabled" : ""}>Check Amazon status</button></div><h4>Production attempt history</h4><ul class="amazon-sandbox-history">${state.attempts.map(attempt => `<li class="amazon-sandbox-attempt"><strong>${escapeHtml(attempt.action)}</strong><span>${escapeHtml(attempt.status)}</span><span>Revision ${attempt.revision}${attempt.revision !== draft.revision ? " — not current" : ""}</span>${attempt.issues.map(issue => `<p class="${issue.severity.toUpperCase() === "ERROR" ? "amazon-sandbox-issues" : ""}">${escapeHtml(issue.message)}</p>`).join("")}</li>`).join("") || "<li>No production attempts yet.</li>"}</ul></section>`;
   };
   function updateValidation() {
     const draft = selected();
@@ -325,12 +339,18 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
         return;
       }
     }
+    const sku = productionSku(draft);
+    if (action === "production-validate" && !sku) {
+      if (draft.amazonProduction.skuChoices.length) error = "Choose the Amazon SKU before validation.";
+      else error = draft.amazonProduction.localIssues.at(-1) || "The SKU is not known yet. Refresh the Listings page.";
+      showErrorDialog(error, "[data-production-sku]"); render(); return;
+    }
     if (action === "production-submit") {
       if (!state.canSubmit) return;
       if (!await confirmAction("Create an actual Amazon listing?", "This sends the approved product details and images to your production Amazon seller account without price or inventory. Amazon acceptance does not confirm processing is complete. Check its status after creation.", "Create inactive listing") || actionEpoch !== epoch) return;
     }
     if (action === "production-status" && !state.submitted) return;
-    await request(() => runListingAction({ action: apiAction, id: draft.id, revision: draft.revision, ...(action === "production-submit" ? { confirmProduction: true } : {}), accessToken: token() }), (payload, requestEpoch) => {
+    await request(() => runListingAction({ action: apiAction, id: draft.id, revision: draft.revision, ...(action === "production-submit" ? { confirmProduction: true } : {}), ...(action === "production-status" ? {} : { sku }), accessToken: token() }), (payload, requestEpoch) => {
       replace(payload.draft, requestEpoch);
       const attempt = payload.draft.amazonProduction?.attempts?.filter(a => a.action === (action === "production-submit" ? "submit" : action === "production-status" ? "reconcile" : "validate")).sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
       const issues = (attempt?.issues || []).filter(issue => String(issue.severity).toUpperCase() === "ERROR");
@@ -352,6 +372,13 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     }
   });
   root.addEventListener("input", (event) => { if (event.target.matches("input[type=checkbox], input[type=radio], input[type=file]")) return; if (event.target.name === "source") { importInput = event.target.value; return; } error = ""; const draft = selected(); if (!draft || loading) return; const target = event.target; if (target.dataset.field) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { [target.dataset.field]: target.value }); if (target.dataset.bullet !== undefined) { const bullets = [...draft.bullets]; bullets[Number(target.dataset.bullet)] = target.value; drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { bullets }); } if (target.dataset.productionDetail) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { amazonProductionDetails: { ...draft.amazonProductionDetails, [target.dataset.productionDetail]: target.value } }); if (target.dataset.price !== undefined) { priceInput = target.value; const amount = Number(target.value); priceError = !target.value.trim() || !Number.isFinite(amount) || amount <= 0 || amount > 10000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001 ? "Enter a valid base price." : ""; if (!priceError) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { basePriceCents: Math.round(amount * 100) }); } markDirty(); updateValidation(); });
+  root.addEventListener("change", (event) => {
+    const draft = selected();
+    if (!draft || loading || !event.target.matches("[data-production-sku]")) return;
+    chosenSkus.set(draft.id, event.target.value);
+    render();
+    root.querySelector("[data-production-sku]")?.focus();
+  });
   root.addEventListener("change", (event) => { const draft = selected(); if (!draft || loading) return; const target = event.target; let changed = false; if (target.dataset.copyApproved !== undefined) { drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { copyApproved: target.checked }); changed = true; } if (target.dataset.imageSelect) { drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { imageId: target.dataset.imageSelect, selected: target.checked }); changed = true; } if (target.dataset.imageMain) { drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { imageId: target.dataset.imageMain, main: true }); changed = true; } if (target.dataset.imageApproved) { drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { imageId: target.dataset.imageApproved, approved: target.checked }); changed = true; } if (target.matches("[data-upload]") && target.files?.[0]) { const file = target.files[0]; void uploadImage(file); return; } if (changed) {
     const scrollPositions = [];
     for (let node = target.parentElement; node; node = node.parentElement) {
@@ -439,5 +466,5 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       }
     }
   }
-  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, open: (id = null) => load(id), refresh, reset() { resultDialog = null; validationDrafts.clear(); promptEditor = null; revealedAmazonDrafts.clear(); epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; importInput = ""; loading = false; render(); } };
+  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, open: (id = null) => load(id), refresh, reset() { resultDialog = null; chosenSkus.clear(); validationDrafts.clear(); promptEditor = null; revealedAmazonDrafts.clear(); epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; importInput = ""; loading = false; render(); } };
 }

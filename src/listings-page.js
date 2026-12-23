@@ -9,11 +9,12 @@ const ETSY_RETURN_KEY = "listings-etsy-reconnect";
 const SOURCE_NAMES = { shipstation: "ShipStation", etsy: "Etsy", amazon: "Amazon" };
 
 export const CATALOG_FILTERS = Object.freeze([
-  { id: "all", label: "All", test: () => true },
-  { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft },
+  { id: "all", label: "All", test: (row) => !row.isInactive },
+  { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive },
   { id: "drafts", label: "Drafts", test: (row) => !row.amazon && Boolean(row.draft) },
   { id: "attention", label: "Needs attention", test: (row) => row.needsAttention },
   { id: "matching", label: "Needs matching", test: (row) => row.matchState === "needed" },
+  { id: "inactive", label: "Not for sale", test: (row) => row.isInactive },
 ]);
 
 const words = (value) => new Set(String(value).toLowerCase().match(/[a-z0-9]+/g) || []);
@@ -219,13 +220,13 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const body = views.catalog.querySelector("tbody");
     if (!body) return;
     const rows = filterCatalogRows(catalog.rows, { filter, search });
-    body.innerHTML = rows.map((row) => `<tr>
-      <th scope="row"><div class="catalog-product">${photo(row.imageUrl)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span></div></div></th>
-      <td>${etsyCell(row)}</td><td>${amazonCell(row)}</td>
-      <td class="is-num"><strong>${money(row.amazon?.priceCents)}</strong>${row.amazon?.regularPriceCents != null ? `<s><span class="catalog-visually-hidden">Regular price </span>${money(row.amazon.regularPriceCents)}</s>` : ""}</td>
-      <td class="is-num${row.amazon?.quantity === 0 ? " is-bad" : ""}">${row.amazon ? quantityText(row.amazon) : ""}</td><td>${problemsCell(row)}</td></tr>`).join("");
+    body.innerHTML = rows.map((row) => `<tr role="row">
+      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span></div></div></th>
+      <td role="cell" data-label="Etsy">${etsyCell(row)}</td><td role="cell" data-label="Amazon">${amazonCell(row)}</td>
+      <td role="cell" data-label="Amazon price" class="is-num">${row.amazon?.priceCents != null ? `<strong>${money(row.amazon.priceCents)}</strong>` : ""}${row.amazon?.regularPriceCents != null ? `<s><span class="catalog-visually-hidden">Regular price </span>${money(row.amazon.regularPriceCents)}</s>` : ""}</td>
+      <td role="cell" data-label="Quantity" class="is-num${row.amazon?.quantity === 0 ? " is-bad" : ""}">${row.amazon ? quantityText(row.amazon) : ""}</td><td role="cell" data-label="Problems">${problemsCell(row)}</td></tr>`).join("");
     views.catalog.querySelector("[data-empty]").hidden = rows.length > 0;
-    views.catalog.querySelector("[data-empty]").textContent = catalog.rows.length ? "No products match. Clear the search or choose All." : "No products yet. Use Refresh to read them from ShipStation, Etsy, and Amazon.";
+    views.catalog.querySelector("[data-empty]").textContent = catalog.rows.length ? "No products match. Clear the search, or choose All or Not for sale." : "No products yet. Use Refresh to read them from ShipStation, Etsy, and Amazon.";
     views.catalog.querySelector("[data-count]").textContent = `Showing ${rows.length.toLocaleString("en-US")} of ${catalog.rows.length.toLocaleString("en-US")} products`;
     views.catalog.querySelectorAll("[data-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.filter === filter)));
     views.catalog.querySelector('[data-action="csv"]').disabled = !rows.length;
@@ -234,7 +235,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   function renderCatalog() {
     const table = catalog ? `<div class="catalog-card"><div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search product or SKU</span><input type="search" data-search placeholder="Search product or SKU" value="${escapeHtml(search)}" /></label>
       <div class="catalog-filters" role="group" aria-label="Filter products">${CATALOG_FILTERS.map(({ id, label, test }) => `<button type="button" data-filter="${id}" aria-pressed="${id === filter}">${label} ${catalog.rows.filter(test).length.toLocaleString("en-US")}</button>`).join("")}</div></div>
-      <div class="catalog-table-wrap"><table class="catalog-table"><thead><tr><th scope="col">Product</th><th scope="col">Etsy</th><th scope="col">Amazon</th><th scope="col" class="is-num">Amazon price</th><th scope="col" class="is-num">Qty</th><th scope="col">Problems</th></tr></thead><tbody></tbody></table></div>
+      <div class="catalog-table-wrap"><table class="catalog-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Etsy</th><th scope="col" role="columnheader">Amazon</th><th scope="col" role="columnheader" class="is-num">Amazon price</th><th scope="col" role="columnheader" class="is-num">Qty</th><th scope="col" role="columnheader">Problems</th></tr></thead><tbody role="rowgroup"></tbody></table></div>
       <p class="catalog-empty" data-empty hidden></p><p class="catalog-count" data-count role="status"></p></div>` : catalogError ? "" : '<p class="catalog-empty" role="status">Loading listings...</p>';
     const searchFocused = document.activeElement?.matches?.("[data-search]") && views.catalog.contains(document.activeElement);
     views.catalog.innerHTML = `<header class="catalog-header"><div><h1>Listings</h1><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>

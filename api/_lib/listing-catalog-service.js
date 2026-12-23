@@ -128,7 +128,7 @@ export function createListingCatalogService({
     const amazonTotal = snapshots.amazon?.totalAvailable || 0;
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
-      rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, now: clock() }),
+      rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() }),
       etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, skus, imageUrl }) => ({ listingId, title, skus, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
       etsyReconnect: etsyReconnectReason(connection),

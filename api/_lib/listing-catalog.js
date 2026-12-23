@@ -18,13 +18,27 @@ const cents = (value) => {
 };
 const httpsUrl = (value) => (typeof value === "string" && value.startsWith("https://") ? value : null);
 
+export const readSkus = (value) => [...new Set(list(value).map((sku) => text(sku, 100)).filter(Boolean))];
+
+/** Newest known SKUs of a draft's Etsy listing: the last refresh or the draft's import. */
+export function currentEtsySkus({ draft, items = [], fetchedAt = null }) {
+  const imported = Array.isArray(draft.facts?.etsySkus) ? draft.facts.etsySkus : null;
+  const listed = items.find((item) => item.listingId === draft.etsyListingId)?.etsySkus || null;
+  if (listed && !(imported && Date.parse(draft.facts.retrievedAt) > Date.parse(fetchedAt))) return listed;
+  if (imported) return imported;
+  // The refresh covered every active listing, so this one has ended and has no known SKU.
+  return items.some((item) => item.etsySkus) ? [] : null;
+}
+
 export function normalizeEtsyListing(listing, images = []) {
   const price = listing.price && Number(listing.price.divisor) > 0 ? Math.round((Number(listing.price.amount) / Number(listing.price.divisor)) * 100) : null;
   return {
     listingId: String(listing.listing_id),
     title: text(normalizeImportedText(listing.title), 500),
     url: `https://www.etsy.com/listing/${listing.listing_id}`,
-    skus: [...new Set(list(listing.skus).map((sku) => text(sku, 100)).filter(Boolean))],
+    // `skus` may later gain SKUs from past orders; `etsySkus` is only what Etsy has now.
+    skus: readSkus(listing.skus),
+    etsySkus: readSkus(listing.skus),
     priceCents: Number.isFinite(price) ? price : null,
     quantity: Number.isInteger(listing.quantity) ? listing.quantity : null,
     imageUrl: httpsUrl(images[0]?.url_170x135) || httpsUrl(images[0]?.url_75x75),
@@ -152,10 +166,10 @@ function createGroups() {
  * Private Etsy listings, made for one buyer, are left out along with their
  * ShipStation products unless they have an Amazon listing or a draft.
  */
-export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], now = new Date() }) {
+export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], etsyComplete = true, now = new Date() }) {
   const etsyById = new Map(etsyListings.map((listing) => [listing.listingId, listing]));
   const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
-  const draftBySku = new Map(drafts.map((draft) => [draft.amazonSku, draft]));
+  const draftBySku = new Map(drafts.filter((draft) => draft.amazonSku).map((draft) => [draft.amazonSku, draft]));
   const draftByListing = new Map(drafts.map((draft) => [draft.etsyListingId, draft]));
   const listingIdsBySku = new Map();
   for (const listing of etsyListings) for (const sku of listing.skus) listingIdsBySku.set(sku, [...(listingIdsBySku.get(sku) || []), listing.listingId]);
@@ -222,6 +236,8 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
         matchState,
         problems,
         needsAttention: problems.length > 0 || Boolean(amazon && !amazon.buyable),
+        // Without every active Etsy listing, a missing one says nothing about the product.
+        isInactive: etsyComplete && !amazon && !draft && (!etsy || Boolean(etsy.isEnded)),
       });
     }
   }
@@ -231,7 +247,7 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
     rows.push({
       key: `draft:${draft.id}`, title: draft.title || "Untitled draft", sku: null, otherSkus: [], imageUrl: null,
       etsy: { listingId: draft.etsyListingId, url: `https://www.etsy.com/listing/${draft.etsyListingId}`, forSale: false },
-      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], needsAttention: false,
+      amazon: null, draft: { id: draft.id, submitted: draft.submitted }, matchState: null, problems: [], needsAttention: false, isInactive: false,
     });
   }
   return rows.sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }) || a.key.localeCompare(b.key));
