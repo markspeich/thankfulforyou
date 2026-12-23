@@ -114,7 +114,7 @@ function runGeometryScript(input, { onSuccess, onError }) {
 
 function resolvePath(url) {
   const requested = new URL(url, `http://localhost:${port}`).pathname;
-  const filePath = requested === "/" ? "/index.html" : requested;
+  const filePath = requested === "/" ? "/index.html" : requested === "/privacy" ? "/privacy.html" : requested;
   const normalized = normalize(join(root, filePath));
 
   if (!normalized.startsWith(root)) {

@@ -1204,3 +1204,8 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Results end yesterday, by Pacific time. A failed, late, or unreadable report keeps the last good results and shows why. A missing column stops the update; it must never appear as zeros.
 - Assumption to confirm with the first real report: column names and the CSV layout follow Amazon's published examples and have not been tried on a live ads account.
 - Etsy Ads cannot be added the same way. Etsy's API (checked December 23, 2026) has nothing for ads.
+
+## Privacy Policy Page
+
+- `/privacy` is a public page that opens without signing in (operator, December 23, 2026). Amazon's Login with Amazon security profile links to it. It is the static file `privacy.html`, with no scripts, cookies, or tracking.
+- Its wording must match what the app does. Update it, and its date, when the app starts to store new customer data, sends data to a new service, or changes what it sends to an AI service.
