@@ -20,7 +20,7 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     listDrafts: vi.fn(async () => []),
     listOrderedEtsySkus: vi.fn(async () => new Map([["1", new Set(["FROM-ORDER"])]])),
   };
-  const etsyClient = { listActiveListings: vi.fn(async () => etsyListings), getListingsWithImages: vi.fn(async () => []) };
+  const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []) };
   const markReconnect = vi.fn();
   const service = createListingCatalogService({
     store, markReconnect, amazonConfigured: () => true,
@@ -153,7 +153,33 @@ describe("read-only clients", () => {
     const page = (start, size) => json({ count: 101, results: Array.from({ length: size }, (_, index) => ({ listing_id: start + index, title: "T" })) });
     const fetchImpl = vi.fn().mockResolvedValueOnce(page(1, 100)).mockResolvedValueOnce(page(101, 1));
     const client = createEtsyClient({ fetchImpl, getAccessToken: async () => "t", env: { ETSY_API_KEY_KEYSTRING: "k", ETSY_API_SHARED_SECRET: "s" } });
-    expect(await client.listActiveListings({ shopId: "9" })).toHaveLength(101);
+    const result = await client.listActiveListings({ shopId: "9" });
+    expect(result.listings).toHaveLength(101);
+    expect(result.total).toBe(101);
     expect(fetchImpl.mock.calls[1][0]).toContain("/shops/9/listings/active?limit=100&offset=100");
+  });
+  const etsyClientFor = (...responses) => {
+    const fetchImpl = vi.fn();
+    responses.forEach((entry) => fetchImpl.mockResolvedValueOnce(entry));
+    return createEtsyClient({ fetchImpl, getAccessToken: async () => "t", env: { ETSY_API_KEY_KEYSTRING: "k", ETSY_API_SHARED_SECRET: "s" } });
+  };
+  it("keeps the shop's other listings when Etsy sends one without a title or ID", async () => {
+    const client = etsyClientFor(json({ count: 3, results: [{ listing_id: 1, title: "Good" }, { listing_id: 2, title: null }, { title: "No ID" }] }));
+    expect((await client.listActiveListings({ shopId: "9" })).listings.map((listing) => listing.listing_id)).toEqual([1, 2]);
+  });
+  it("keeps earlier pages when Etsy refuses a later one, and reports the full count", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const results = Array.from({ length: 100 }, (_, index) => ({ listing_id: index + 1, title: "T" }));
+    const client = etsyClientFor(json({ count: 150, results }), json({ error: "Bad offset" }, 400));
+    expect(await client.listActiveListings({ shopId: "9" })).toMatchObject({ total: 150, listings: { length: 100 } });
+    expect(warn.mock.lastCall[1]).toBe("active listings at offset 100, HTTP 400: Bad offset");
+  });
+  it("reports what Etsy said when the first page is refused", async () => {
+    await expect(etsyClientFor(json({ error: "Invalid shop" }, 400)).listActiveListings({ shopId: "9" })).rejects.toMatchObject({ code: "invalid_response", detail: "active listings at offset 0, HTTP 400: Invalid shop" });
+  });
+  it("warns when Etsy shares fewer listings than it reports", async () => {
+    const { service, etsyClient } = setup();
+    etsyClient.listActiveListings.mockResolvedValue({ listings: [{ listing_id: 1, title: "One" }], total: 150 });
+    expect((await service.refresh({ workspaceId: "w" })).warnings[0]).toContain("Etsy reports 150");
   });
 });

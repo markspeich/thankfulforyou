@@ -1175,6 +1175,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - The Amazon indicator opens the live listing at its own address (`/listings/amazon:<SKU>`). It is view only: status, price, sale dates, quantity, problems in Amazon's words, title, bullets, description, images, and attributes, as normal page text. Live text is labelled separately from any saved draft. Customization settings are not available through Amazon's API; the page points to Seller Central.
 - Matching, strongest first: the operator's saved match, the app draft that created the Amazon SKU, then an identical SKU. A SKU used by more than one Etsy listing is never matched automatically and is reported as a problem. `Match to Etsy` saves the operator's choice of Etsy listing, or `Not on Etsy`, in this app only (`listing_marketplace_matches`). Nothing changes on Etsy or Amazon.
 - When Etsy returns a listing without a SKU, SKUs from that listing's past orders in the sales ledger are used.
+- A listing Etsy sends without a title is kept, and a refused later page keeps the earlier ones; the page warns when Etsy shares fewer listings than it reports.
 - Assumption: only active Etsy listings are read. Etsy provides these without the `listings_r` permission, so the shop does not reconnect. Ended Etsy listings show as `Not for sale`.
 - Amazon's listing search returns at most 1,000 SKUs. The page warns when the account has more.
 - A listing that Amazon reports as buyable is shown as `For sale`, not as an error.

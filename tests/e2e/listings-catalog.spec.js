@@ -174,3 +174,22 @@ test("product text from a marketplace is shown as text", async ({ page }) => {
   await expect(page.getByText("<img src=x")).toBeVisible();
   expect(await page.evaluate(() => window.injected)).toBeUndefined();
 });
+
+for (const [name, viewport] of [["desktop", { width: 1300, height: 800 }], ["phone", { width: 390, height: 700 }]]) {
+  test(`long lists and drafts scroll to the end on ${name}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const next = catalog();
+    next.rows = Array.from({ length: 40 }, (_, index) => ({ ...next.rows[3], key: `etsy:${index}`, title: `Reel ${index}` }));
+    await openApp(page, "/listings", { catalog: (route) => route.fulfill({ json: next }) });
+    await expect(page.getByText("Showing 40 of 40 products")).toBeAttached();
+    await page.locator(".catalog-title").first().hover();
+    await page.mouse.wheel(0, 20_000);
+    await expect(page.getByText("Showing 40 of 40 products")).toBeInViewport();
+    await page.goto("/listings/draft-4");
+    const editor = page.locator("[data-editor] .listings-editor");
+    await expect(editor).toBeVisible();
+    await page.locator("[data-editor]").hover({ position: { x: 20, y: 40 } });
+    await page.mouse.wheel(0, 20_000);
+    await expect.poll(() => editor.evaluate((node) => node.getBoundingClientRect().bottom <= window.innerHeight + 1)).toBe(true);
+  });
+}

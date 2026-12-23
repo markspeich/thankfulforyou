@@ -21,6 +21,7 @@ const SHIPSTATION_ERRORS = {
 const ETSY_ERRORS = {
   reauthorize: "Etsy needs to be reconnected on the Orders page.",
   rate_limited: "Etsy is limiting requests. Wait a minute and refresh again.",
+  invalid_response: "Etsy answered, but the app could not read its listings. Refresh once more. If this message returns, the app needs a fix.",
 };
 
 function sourceErrorMessage(source, error) {
@@ -57,7 +58,7 @@ export function createListingCatalogService({
         token = (await refreshAccess({ workspaceId, refreshToken: connection.refreshToken, now: clock() })).accessToken;
       }
       const client = createEtsy({ getAccessToken: async () => token });
-      const listings = await client.listActiveListings({ shopId: connection.etsyShopId, signal });
+      const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, signal });
       const images = new Map();
       for (let start = 0; start < listings.length; start += IMAGE_BATCH_SIZE) {
         const listingIds = listings.slice(start, start + IMAGE_BATCH_SIZE).map((listing) => String(listing.listing_id));
@@ -65,7 +66,7 @@ export function createListingCatalogService({
           for (const listing of await client.getListingsWithImages({ listingIds, signal })) images.set(String(listing.listing_id), listing.images || []);
         } catch (error) {
           // Photos are optional: the page shows a placeholder without them.
-          console.warn("Etsy listing photos unavailable", error?.code || error?.name || "Error");
+          console.warn("Etsy listing photos unavailable", error?.code || error?.name || "Error", error?.detail || "");
         }
       }
       const items = listings.map((listing) => normalizeEtsyListing(listing, images.get(String(listing.listing_id))));
@@ -73,7 +74,7 @@ export function createListingCatalogService({
         const ordered = await store.listOrderedEtsySkus({ workspaceId });
         for (const item of items) if (!item.skus.length) item.skus = [...(ordered.get(item.listingId) || [])];
       }
-      return { items, totalAvailable: items.length };
+      return { items, totalAvailable: total };
     } catch (error) {
       if (error?.code === "reauthorize") await markReconnect({ workspaceId });
       throw error;
@@ -92,12 +93,16 @@ export function createListingCatalogService({
     const [snapshots, matches, drafts] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId })]);
     const items = (source) => snapshots[source]?.items || [];
     const amazonTotal = snapshots.amazon?.totalAvailable || 0;
+    const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
       rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, now: clock() }),
       etsyListings: items("etsy").map(({ listingId, title, skus, imageUrl }) => ({ listingId, title, skus, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
-      warnings: amazonTotal > Math.max(AMAZON_SEARCH_LIMIT, items("amazon").length)
-        ? [`Amazon has ${amazonTotal.toLocaleString("en-US")} SKUs but only shares the first ${items("amazon").length.toLocaleString("en-US")} with this page. Some listings are missing.`] : [],
+      warnings: [
+        ...(etsyTotal > items("etsy").length ? [`Etsy reports ${etsyTotal.toLocaleString("en-US")} active listings but shared ${items("etsy").length.toLocaleString("en-US")}. Some listings are missing.`] : []),
+        ...(amazonTotal > Math.max(AMAZON_SEARCH_LIMIT, items("amazon").length)
+        ? [`Amazon has ${amazonTotal.toLocaleString("en-US")} SKUs but only shares the first ${items("amazon").length.toLocaleString("en-US")} with this page. Some listings are missing.`] : []),
+      ],
     };
   }
 
@@ -110,7 +115,7 @@ export function createListingCatalogService({
         try {
           result = await readers[source]({ workspaceId, signal });
         } catch (error) {
-          console.error("Listing catalog refresh failed", source, error?.code || error?.name || "Error", ...databaseErrorLogArgs(error));
+          console.error("Listing catalog refresh failed", source, error?.code || error?.name || "Error", error?.detail || "", ...databaseErrorLogArgs(error));
           await store.saveFailure({ workspaceId, source, message: sourceErrorMessage(source, error) });
           return;
         }
