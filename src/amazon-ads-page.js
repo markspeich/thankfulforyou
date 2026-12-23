@@ -1,0 +1,205 @@
+import { fetchAmazonAds, runAmazonAdsAction } from "./amazon-ads-api.js";
+import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
+
+const CHECK_INTERVAL_MS = 60_000;
+const AD_TYPES = { SPONSORED_PRODUCTS: "Sponsored Products", SPONSORED_BRANDS: "Sponsored Brands", SPONSORED_DISPLAY: "Sponsored Display", SPONSORED_TELEVISION: "Sponsored TV" };
+const CONNECTION_PROBLEMS = {
+  failed: "Amazon Ads was not connected. Try again. If it keeps failing, check that the return URL is saved in your Login with Amazon app.",
+  "no-account": "That Amazon sign-in has no US ads account. Connect with the sign-in you use for your ads.",
+};
+
+const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const count = (value) => value.toLocaleString("en-US");
+const link = (href, label) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+
+// Spend as a share of ad sales. Without sales there is no percentage to show.
+export function acos({ spendCents, salesCents }) {
+  return salesCents > 0 ? `${((spendCents / salesCents) * 100).toFixed(1)}%` : spendCents > 0 ? "No sales" : "";
+}
+export function filterSearchTerms(terms, { search = "", noOrders = false } = {}) {
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return terms.filter((term) => (!noOrders || (term.spendCents > 0 && term.orders === 0)) && words.every((word) => `${term.term} ${term.campaign} ${term.adGroup}`.toLowerCase().includes(word)));
+}
+function formatDay(value) {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+function formatTime(value) {
+  return new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, dialogs = {}, navigate = (url) => window.location.assign(url) }) {
+  root.innerHTML = '<section class="catalog-view ads-view" aria-label="Amazon Ads"></section>';
+  const view = root.firstElementChild;
+  let data = null;
+  let loadError = "";
+  let connectionProblem = "";
+  let days = 30;
+  let search = "";
+  let noOrders = false;
+  let busy = false;
+  let active = false;
+  let epoch = 0;
+  let timer = null;
+
+  const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
+
+  // While Amazon prepares a report, look for it once a minute. The hourly job also collects it.
+  function scheduleCheck() {
+    clearTimeout(timer);
+    if (!active || !data?.pending) return;
+    timer = setTimeout(async () => {
+      const requestEpoch = epoch;
+      try {
+        const next = await send((accessToken) => runAmazonAdsAction({ action: "check", accessToken }));
+        if (requestEpoch !== epoch) return;
+        data = next;
+        render();
+      } catch (error) {
+        if (requestEpoch !== epoch) return;
+        if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
+      }
+      scheduleCheck();
+    }, CHECK_INTERVAL_MS);
+  }
+
+  async function load() {
+    const requestEpoch = epoch;
+    try {
+      const next = await send((accessToken) => fetchAmazonAds({ accessToken }));
+      if (requestEpoch !== epoch) return;
+      data = next;
+      loadError = "";
+    } catch (error) {
+      if (requestEpoch !== epoch) return;
+      if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
+      loadError = error.message;
+    }
+    render();
+    scheduleCheck();
+  }
+
+  async function run({ title, description, progressLabel, failure, focus }, payload) {
+    if (busy) return null;
+    const requestEpoch = epoch;
+    busy = true;
+    dialogs.start?.({ title, description, progressLabel });
+    try {
+      const result = await send((accessToken) => runAmazonAdsAction({ ...payload, accessToken }));
+      if (requestEpoch !== epoch) return null;
+      dialogs.close?.();
+      return result;
+    } catch (error) {
+      if (requestEpoch !== epoch) return null;
+      if (isAuthenticationError(error)) { dialogs.close?.(); onAuthenticationRequired(error.message); return null; }
+      dialogs.error?.(error, failure);
+      dialogs.onClose?.(() => view.querySelector(focus)?.focus());
+      return null;
+    } finally {
+      if (requestEpoch === epoch) busy = false;
+    }
+  }
+  function show(next, focus) {
+    if (!next) return;
+    data = next;
+    render();
+    scheduleCheck();
+    view.querySelector(focus)?.focus();
+  }
+  async function connect() {
+    connectionProblem = "";
+    const result = await run({ title: "Connecting Amazon Ads", description: "Opening Amazon so you can approve the connection.", progressLabel: "Opening Amazon...", failure: "Unable to connect Amazon Ads.", focus: '[data-action="connect"]' }, { action: "connect" });
+    if (result?.authorizeUrl) navigate(result.authorizeUrl);
+  }
+
+  // Amazon returns to this page with the result in the address.
+  function takeConnectionResult() {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("connection");
+    if (!result) return;
+    url.searchParams.delete("connection");
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    // Shown on the page because the startup dialog is still using the shared dialog.
+    connectionProblem = CONNECTION_PROBLEMS[result] || "";
+  }
+
+  function setupCard() {
+    return `<section class="catalog-card catalog-section ads-setup"><h2>Amazon needs to approve this app first</h2>
+      <p>Ads use a different Amazon connection than orders and listings. Once it is set up, this page shows your spend, ad sales, and search terms.</p>
+      <ol>
+        <li>Open ${link("https://developer.amazon.com/loginwithamazon/console/site/lwa/overview.html", "Login with Amazon")} and create a security profile named Thankful For You. It asks for a privacy notice link.</li>
+        <li>In that profile, open Web Settings and add this under Allowed Return URLs: <code>${escapeHtml(data.returnUrl)}</code></li>
+        <li>${link("https://advertising.amazon.com/about-api", "Request API access")} as a direct advertiser, with the same email you used in step 1.</li>
+        <li>When Amazon's approval email arrives, open its link and choose the security profile from step 1.</li>
+        <li>In Vercel, add the profile's Client ID as <code>AMAZON_ADS_CLIENT_ID</code> and its Client Secret as <code>AMAZON_ADS_CLIENT_SECRET</code>, then redeploy. A Connect button appears here.</li>
+      </ol></section>`;
+  }
+  function connectCard(title, text) {
+    return `<section class="catalog-card catalog-section ads-setup"><h2>${title}</h2><p>${text}</p><button type="button" class="catalog-button is-primary" data-action="connect">Connect Amazon Ads</button></section>`;
+  }
+  function accountCard() {
+    return `<section class="catalog-card catalog-section ads-setup"><h2>Choose your ads account</h2><p>Your Amazon sign-in can open more than one US ads account.</p><div class="catalog-actions">${data.accounts.map((account) => `<button type="button" class="catalog-button" data-account="${escapeHtml(account.id)}">${escapeHtml(account.name)}</button>`).join("")}</div></section>`;
+  }
+
+  const metricHeads = '<th scope="col" role="columnheader" class="is-num">Spend</th><th scope="col" role="columnheader" class="is-num">Ad sales</th><th scope="col" role="columnheader" class="is-num">ACOS</th><th scope="col" role="columnheader" class="is-num">Orders</th><th scope="col" role="columnheader" class="is-num">Clicks</th><th scope="col" role="columnheader" class="is-num">Views</th>';
+  const metricCells = (row) => [["Spend", money(row.spendCents)], ["Ad sales", money(row.salesCents)], ["ACOS", acos(row)], ["Orders", count(row.orders)], ["Clicks", count(row.clicks)], ["Views", count(row.impressions)]]
+    .map(([label, value]) => `<td role="cell" data-label="${label}" class="is-num">${value}</td>`).join("");
+  const table = (label, heads, rows) => `<div class="catalog-table-wrap"><table class="catalog-table" role="table" aria-label="${label}"><thead role="rowgroup"><tr role="row">${heads}${metricHeads}</tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`;
+  const period = () => data.periods.find((entry) => entry.days === days);
+
+  function renderTerms() {
+    const { searchTerms, searchTermCount } = period();
+    const terms = filterSearchTerms(searchTerms, { search, noOrders });
+    view.querySelector("[data-terms]").innerHTML = terms.length ? table("Search terms", '<th scope="col" role="columnheader">Search term</th><th scope="col" role="columnheader">Campaign</th>',
+      terms.map((term) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(term.term)}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(term.campaign)}<span class="catalog-sku">${escapeHtml(term.adGroup)}</span></span></td>${metricCells(term)}</tr>`).join(""))
+      : `<p class="catalog-empty">${searchTerms.length ? "No search terms match." : "Amazon reported no search terms for these days."}</p>`;
+    view.querySelector("[data-count]").textContent = `Showing ${count(terms.length)} of ${count(searchTermCount)} search terms${searchTermCount > searchTerms.length ? `. Only the ${count(searchTerms.length)} with the most spend are listed.` : ""}`;
+    view.querySelector("[data-no-orders]").setAttribute("aria-pressed", String(noOrders));
+  }
+
+  function results() {
+    const { totals, campaigns, startDate, endDate } = period();
+    const tiles = [["Ad spend", money(totals.spendCents)], ["Ad sales", money(totals.salesCents)], ["ACOS", acos(totals) || "None", "Spend as a share of ad sales"], ["Orders", count(totals.orders)], ["Clicks", count(totals.clicks), totals.clicks ? `${money(totals.spendCents / totals.clicks)} per click` : ""]];
+    return `<div class="ads-period"><div class="catalog-filters" role="group" aria-label="Period">${data.periods.map((entry) => `<button type="button" data-days="${entry.days}" aria-pressed="${entry.days === days}">Last ${entry.days} days</button>`).join("")}</div><p class="catalog-note">${formatDay(startDate)} to ${formatDay(endDate)}. Amazon can still adjust recent days.</p></div>
+      <dl class="ads-tiles">${tiles.map(([name, value, note]) => `<div class="catalog-card"><dt>${name}</dt><dd>${value}</dd>${note ? `<dd class="catalog-muted">${note}</dd>` : ""}</div>`).join("")}</dl>
+      <section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? table("Campaigns", '<th scope="col" role="columnheader">Campaign</th>', campaigns.map((row) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(row.name)}</span><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}</span></th>${metricCells(row)}</tr>`).join("")) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>
+      <section class="catalog-card"><h2 class="ads-heading">Search terms</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
+        <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label><div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div></div>
+        <div data-terms></div><p class="catalog-count" data-count role="status"></p></section>`;
+  }
+
+  function render() {
+    const connected = data?.state === "connected";
+    const status = !connected ? "" : data.fetchedAt ? ` Updated ${escapeHtml(formatTime(data.fetchedAt))}.` : "";
+    const body = !data ? (loadError ? '<button type="button" class="catalog-button ads-retry" data-action="reload">Try again</button>' : '<p class="catalog-empty" role="status">Loading Amazon Ads...</p>')
+      : data.state === "not_configured" ? setupCard()
+        : data.state === "not_connected" ? connectCard("Connect your ads account", "Sign in with the Amazon account you use for your ads. Amazon's permission covers managing ads, but this page only reads results.")
+          : data.state === "choose_account" ? accountCard()
+            : `${data.state === "reconnect_required" ? connectCard("Connect Amazon Ads again", "Amazon stopped accepting the saved sign-in. Earlier results stay here.") : ""}${data.periods ? results() : connected && !data.pending ? '<p class="catalog-empty">No results yet. Use Refresh to ask Amazon for the last 30 days.</p>' : ""}`;
+    const problems = [connectionProblem, loadError || (connected ? data.error : "")].filter(Boolean);
+    view.innerHTML = `<header class="catalog-header"><div><p class="eyebrow">View only</p><h1>Amazon Ads</h1><p>${data?.account ? `${escapeHtml(data.account.name)}. ` : ""}Nothing on this page changes your ads.${status}</p></div>
+      ${connected ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
+      ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
+      ${connected && data.pending ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${body}`;
+    if (data?.periods && ["connected", "reconnect_required"].includes(data.state)) renderTerms();
+  }
+
+  view.addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
+    if (button.hasAttribute("data-no-orders")) { noOrders = !noOrders; renderTerms(); }
+    if (button.dataset.action === "reload") { loadError = ""; render(); void load(); }
+    if (button.dataset.action === "connect") void connect();
+    if (button.dataset.action === "refresh") show(await run({ title: "Refreshing Amazon Ads", description: "Asking Amazon for the last 30 days of results.", progressLabel: "Asking Amazon...", failure: "Unable to refresh Amazon Ads.", focus: '[data-action="refresh"]' }, { action: "refresh" }), "[data-pending]");
+    if (button.dataset.account) show(await run({ title: "Saving Ads Account", description: "Saving your choice and asking Amazon for results.", progressLabel: "Saving...", failure: "Unable to use that ads account.", focus: "[data-account]" }, { action: "selectAccount", accountId: button.dataset.account }), "[data-pending]");
+  });
+  view.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; renderTerms(); } });
+
+  return {
+    open() { active = true; takeConnectionResult(); render(); return load(); },
+    close() { active = false; connectionProblem = ""; clearTimeout(timer); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; render(); },
+  };
+}

@@ -38,7 +38,7 @@ const contentTypes = {
   ".wasm": "application/wasm",
 };
 const presetSnapshots = new Map();
-const appRouteRoots = new Set(["orders", "dashboard", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings"]);
+const appRouteRoots = new Set(["orders", "dashboard", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings", "amazon-ads"]);
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
@@ -188,11 +188,14 @@ const server = createServer(async (request, response) => {
     || requestUrl.pathname === "/api/font-aliases"
     || requestUrl.pathname === "/api/fixed-designs"
     || requestUrl.pathname === "/api/listings"
+    || requestUrl.pathname === "/api/amazon-ads"
+    || requestUrl.pathname === "/api/amazon-ads-callback"
     || requestUrl.pathname === "/api/etsy-connection"
     || requestUrl.pathname === "/api/etsy-callback"
     || requestUrl.pathname === "/api/cron/import-orders"
     || requestUrl.pathname === "/api/cron/sync-sales-metrics"
     || requestUrl.pathname === "/api/cron/refresh-listings"
+    || requestUrl.pathname === "/api/cron/refresh-amazon-ads"
     || requestUrl.pathname === "/api/dashboard-metrics"
   ) {
     const requestId = randomUUID();
@@ -222,11 +225,14 @@ const server = createServer(async (request, response) => {
         "/api/font-aliases": "../api/fonts.js",
         "/api/fixed-designs": "../api/fixed-designs.js",
         "/api/listings": "../api/_lib/listing-handler.js",
+        "/api/amazon-ads": "../api/etsy-connection.js",
+        "/api/amazon-ads-callback": "../api/etsy-connection.js",
         "/api/etsy-connection": "../api/etsy-connection.js",
         "/api/etsy-callback": "../api/etsy-callback.js",
         "/api/cron/import-orders": "../api/cron/import-orders.js",
         "/api/cron/sync-sales-metrics": "../api/cron/sync-sales-metrics.js",
         "/api/cron/refresh-listings": "../api/cron/refresh-listings.js",
+        "/api/cron/refresh-amazon-ads": "../api/cron/refresh-amazon-ads.js",
         "/api/dashboard-metrics": "../api/dashboard-metrics.js",
       };
       const modulePath = modulePathByPathname[requestUrl.pathname];
@@ -243,6 +249,7 @@ const server = createServer(async (request, response) => {
         query: {
           ...buildApiQuery(requestUrl),
           ...(requestUrl.pathname === "/api/font-aliases" ? { resource: "aliases" } : {}),
+          ...(requestUrl.pathname.startsWith("/api/amazon-ads") ? { resource: requestUrl.pathname.slice("/api/".length) } : {}),
         },
         body: payload,
       };

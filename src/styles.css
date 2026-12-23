@@ -123,6 +123,8 @@ select {
   flex-direction: column;
   gap: 10px;
   padding: 14px 10px;
+  /* On a short window the menu scrolls instead of stretching the whole page. */
+  overflow-y: auto;
   background: linear-gradient(180deg, #163341 0%, #21495d 100%);
   border-right: 1px solid rgba(255, 255, 255, 0.08);
 }
@@ -280,6 +282,26 @@ select {
   background: currentColor;
   border-radius: 50%;
   box-shadow: 6px 5px 0 currentColor, -2px 10px 0 currentColor;
+}
+
+.workspace-nav-icon-ads::before {
+  content: "";
+  position: absolute;
+  inset: 3px 7px 5px 2px;
+  background: currentColor;
+  clip-path: polygon(0 32%, 38% 32%, 100% 0, 100% 100%, 38% 68%, 0 68%);
+}
+
+.workspace-nav-icon-ads::after {
+  content: "";
+  position: absolute;
+  right: 1px;
+  top: 6px;
+  width: 4px;
+  height: 7px;
+  border: 2px solid currentColor;
+  border-left: 0;
+  border-radius: 0 7px 7px 0;
 }
 
 .workspace-nav-icon-fonts::before {
@@ -6288,3 +6310,18 @@ img.database-order-row-thumbnail {
   .catalog-table tbody td > * { grid-column: 2; justify-self: start; }
   .catalog-table tbody td:empty { display: none; }
 }
+
+/* Amazon Ads page. It reuses the Listings page's catalog styles. */
+.ads-setup > * + * { margin-top: 12px; }
+.ads-setup ol { display: grid; gap: 12px; margin: 14px 0 0; padding-left: 22px; }
+.ads-setup a { color: #006764; font-weight: 700; }
+.ads-setup code { padding: 2px 6px; border-radius: 6px; background: #eef2f5; font-size: 0.85em; overflow-wrap: anywhere; user-select: all; }
+.ads-retry { align-self: flex-start; }
+.ads-period { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.ads-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 0; }
+.ads-tiles > div { padding: 14px 16px; }
+.ads-tiles dt { color: var(--muted); font-size: 0.85rem; }
+.ads-tiles dd { margin: 4px 0 0; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ads-tiles dd.catalog-muted { font-size: 0.8rem; font-weight: 400; }
+.ads-heading { margin: 0; padding: 16px 16px 12px; font-size: 1rem; }
+.ads-intro { margin: -8px 0 0; padding: 0 16px 12px; color: var(--muted); font-size: 0.85rem; }

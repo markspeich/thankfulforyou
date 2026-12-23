@@ -11,6 +11,7 @@ export const WORKSPACE_ROUTE_SEGMENTS = Object.freeze({
   fixedDesigns: "fixed-designs",
   sizeGuides: "size-guides",
   listings: "listings",
+  amazonAds: "amazon-ads",
 });
 
 export const WORKSPACE_BY_ROUTE_SEGMENT = Object.freeze(

@@ -145,7 +145,7 @@ The current browser-rendered preview confirms that the modified Candlepin font c
 - Add a `Presets` dropdown directly below the `Order Text` field.
 - The `Preset` control card in the selected-order editor must expose its secondary actions from an ellipses menu in the card header rather than showing them as always-visible buttons.
 - The `Presets` dropdown must offer these production presets: `All Candlepin`, `Candlepin, Skywalk`, `Skywalk, Somekind`, and `Skywalk, Candlepin`.
-- The app should add a top-level left navigation bar. Since the 3D printed product (December 13, 2026) it reads: `Orders`; an `Acrylic` section with `Acrylic Batch`, `Presets`, `Fonts`, `Size Guides` and `Fixed Designs`; a `3D Printed` section with `3D Printed Batch`; and a `Tools` section with `Listings`. Section headings hide when the bar is collapsed on desktop (a divider line remains).
+- The app should add a top-level left navigation bar. Since the 3D printed product (December 13, 2026) it reads: `Orders`; an `Acrylic` section with `Acrylic Batch`, `Presets`, `Fonts`, `Size Guides` and `Fixed Designs`; a `3D Printed` section with `3D Printed Batch`; and a `Tools` section with `Listings` and `Amazon Ads` (added December 23, 2026). Section headings hide when the bar is collapsed on desktop (a divider line remains).
 - On mobile and narrow screens (`≤ 820px`), the navigation replaces the multi-row top grid with a compact sticky top bar showing a menu toggle button (`#mobileNavToggleButton`) and the active workspace title (`#mobileNavCurrentLabel`), opening a grouped slide-out navigation drawer (`#workspaceNav`) with backdrop dismissal, Escape-to-close with focus restoration, visible section headings and full labels (even if desktop nav collapse is saved), and automatic dismissal when selecting a workspace (added December 17, 2026).
 - Each top-level left navigation item and the logout action should use a compact, semantically recognizable icon that represents the destination or action, including a standard door/arrow-style logout icon.
 - The app should open the `Orders` workspace by default on initial page load.
@@ -929,7 +929,7 @@ For batch Etsy order sessions, the preferred workflow is:
 - Provisional payloads use `PRODUCT`, `Generic`, the declared GTIN exemption, and `LISTING_PRODUCT_ONLY`; omit price, offers, quantity, and reference ASINs. Canned success does not validate seller-specific attributes or image acceptance. Content hashes exclude expiring image URL signatures, binding reviewed asset IDs and draft revisions.
 - Local sandbox and generation-provider credentials load through an explicit server-only allowlist from ignored `.local` files. Unconfigured generation actions remain unavailable; manual copy and image preparation remain supported.
 - Listing image preparation uses the OpenAI Images Edits API with `LISTING_OPENAI_API_KEY`; `LISTING_OPENAI_IMAGE_MODEL` is optional and defaults to `gpt-image-2`. Copy generation still requires both that key and the explicit `LISTING_OPENAI_MODEL`. Image preparation produces an unapproved derivative that can alter product details, so approval requires review of lettering and clear hardware.
-- The Listings sidebar button must use the same compact row height as the other workspace buttons; flexible remaining space belongs below the navigation items.
+- The Listings sidebar button must use the same compact row height as the other workspace buttons; flexible remaining space belongs below the navigation items. When the window is too short for the whole menu, the menu scrolls and the page keeps its height (December 23, 2026).
 - Local Etsy authorization may use a registered Tailscale Serve HTTPS callback. Load only named Etsy configuration keys from ignored .local/etsy.env; keep the local Supabase target and begin authorization on the callback hostname.
 - Failed Listings requests must show a dismissible, keyboard-accessible error dialog as well as an inline message, without losing draft edits. OpenAI credit/quota exhaustion, invalid credentials, model/access restrictions, rate limits, and timeouts must have actionable sanitized messages; provider authentication errors must not sign the operator out of the app.
 
@@ -1193,3 +1193,14 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Amazon's listing search returns at most 1,000 SKUs. The page warns when the account has more.
 - A listing that Amazon reports as buyable is shown as `For sale`, not as an error.
 - Changing a live Amazon listing is out of scope for this page until separately approved. It will need a preview, a Confirm click, price limits, and a change log.
+
+## Amazon Ads
+
+- The `Amazon Ads` page (operator, December 23, 2026) is view only. It shows ad spend, ad sales, ACOS, orders, clicks, campaigns, and shopper search terms for the last 7, 14, or 30 days. Changing bids, budgets, keywords, or campaigns is not approved. If it is approved later, every change needs a preview, a Confirm click, spending caps, and a change log.
+- Ads use the Amazon Ads API, not the Selling Partner API. It needs its own approval from Amazon, its own Login with Amazon app, and the server-only variables `AMAZON_ADS_CLIENT_ID` and `AMAZON_ADS_CLIENT_SECRET`. `AMAZON_ADS_REDIRECT_URI` is optional and defaults to `/api/amazon-ads-callback` on the address in use. Until both variables are set, the page lists the setup steps.
+- Amazon has one permission for the Ads API and it includes managing ads, so view only is enforced by this app: the only thing it creates at Amazon is reports.
+- The sign-in is encrypted before storage with the same server key as the Etsy connection and never reaches the browser. If the sign-in can open several US ads accounts, the operator picks one.
+- Results use Amazon's Reporting API v1 (version 3 retires June 30, 2027). Amazon prepares reports in the background, so Refresh asks for them and the page checks once a minute. An hourly job collects finished reports and asks for new ones once a day.
+- Results end yesterday, by Pacific time. A failed, late, or unreadable report keeps the last good results and shows why. A missing column stops the update; it must never appear as zeros.
+- Assumption to confirm with the first real report: column names and the CSV layout follow Amazon's published examples and have not been tried on a live ads account.
+- Etsy Ads cannot be added the same way. Etsy's API (checked December 23, 2026) has nothing for ads.

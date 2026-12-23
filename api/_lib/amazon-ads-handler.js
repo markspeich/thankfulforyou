@@ -1,0 +1,88 @@
+import { randomBytes } from "node:crypto";
+import { AmazonAdsError } from "./amazon-ads-client.js";
+import { createAmazonAdsService } from "./amazon-ads-service.js";
+import { databaseErrorLogArgs } from "./database-error-log.js";
+import { openEtsyOAuthState, readEtsyTokenEncryptionKey, sealEtsyOAuthState } from "./etsy-token-crypto.js";
+import { resolveProductionBatchAuth } from "./production-batch-auth.js";
+
+const CALLBACK_PATH = "/api/amazon-ads-callback";
+const COOKIE = "amazon_ads_oauth";
+const STATE_MAX_AGE_SECONDS = 900;
+
+// Amazon only returns to addresses registered with the app, so a wrong host fails there.
+export function amazonAdsRedirectUri(req, env = process.env) {
+  const configured = typeof env.AMAZON_ADS_REDIRECT_URI === "string" ? env.AMAZON_ADS_REDIRECT_URI.trim() : "";
+  if (configured) return configured;
+  const host = String(req.headers?.host || "");
+  if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) throw new AmazonAdsError("Unable to read this app's address.", { statusCode: 400 });
+  return `${/^(localhost|127\.0\.0\.1)(:|$)/i.test(host) ? "http" : "https"}://${host}${CALLBACK_PATH}`;
+}
+
+function readBody(req) {
+  let body = req.body ?? {};
+  if (typeof body === "string") { try { body = JSON.parse(body); } catch { body = null; } }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new AmazonAdsError("Invalid request body.", { statusCode: 400 });
+  return body;
+}
+
+export function createAmazonAdsHandler({ env = process.env, resolveAuth = resolveProductionBatchAuth, createService = createAmazonAdsService, readKey = readEtsyTokenEncryptionKey, now = () => Date.now() } = {}) {
+  return async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      if (!["GET", "POST"].includes(req.method)) { res.setHeader("Allow", "GET, POST"); return res.status(405).json({ error: "Method not allowed." }); }
+      const { workspaceId, userId } = await resolveAuth(req);
+      const service = createService();
+      const redirectUri = amazonAdsRedirectUri(req, env);
+      const answer = (view) => res.status(200).json({ ...view, ...(view.state === "not_configured" ? { returnUrl: redirectUri } : {}) });
+      if (req.method === "GET") return answer(await service.describe({ workspaceId }));
+      const body = readBody(req);
+      if (body.action === "refresh") return answer(await service.start({ workspaceId }));
+      if (body.action === "check") return answer(await service.collect({ workspaceId }));
+      if (body.action === "selectAccount") return answer(await service.selectAccount({ workspaceId, accountId: body.accountId }));
+      if (body.action === "connect") {
+        if (!service.configured()) throw new AmazonAdsError("Amazon Ads is not set up yet.", { statusCode: 409 });
+        const state = randomBytes(32).toString("base64url");
+        const sealed = sealEtsyOAuthState({ purpose: COOKIE, state, workspaceId, userId, redirectUri, issuedAt: now() }, readKey(env));
+        res.setHeader("Set-Cookie", `${COOKIE}=${sealed}; HttpOnly${redirectUri.startsWith("https:") ? "; Secure" : ""}; SameSite=Lax; Path=${CALLBACK_PATH}; Max-Age=${STATE_MAX_AGE_SECONDS}`);
+        return res.status(200).json({ authorizeUrl: service.authorizeUrl({ redirectUri, state }) });
+      }
+      throw new AmazonAdsError("Unsupported Amazon Ads action.", { statusCode: 400 });
+    } catch (error) {
+      if (error?.statusCode && error?.expose) return res.status(error.statusCode).json({ error: error.message });
+      console.error("Amazon Ads API error", error?.name || "Error", ...databaseErrorLogArgs(error));
+      return res.status(500).json({ error: "Unable to load Amazon Ads. Try again." });
+    }
+  };
+}
+
+// Amazon sends the operator here after they approve or cancel the connection.
+export function createAmazonAdsCallbackHandler({ env = process.env, createService = createAmazonAdsService, readKey = readEtsyTokenEncryptionKey, now = () => Date.now() } = {}) {
+  return async (req, res) => {
+    const finish = (result) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Set-Cookie", `${COOKIE}=; HttpOnly; SameSite=Lax; Path=${CALLBACK_PATH}; Max-Age=0`);
+      res.status(302).redirect(`/amazon-ads?connection=${result}`);
+    };
+    if (req.method !== "GET") return finish("failed");
+    if (req.query?.error === "access_denied") return finish("cancelled");
+    try {
+      const cookie = String(req.headers?.cookie || "").split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+      const { code, state } = req.query || {};
+      if (!cookie || typeof code !== "string" || typeof state !== "string") return finish("failed");
+      const context = openEtsyOAuthState(cookie, readKey(env));
+      const age = now() - context.issuedAt;
+      if (context.purpose !== COOKIE || context.state !== state || !(age >= 0 && age <= STATE_MAX_AGE_SECONDS * 1000)) return finish("failed");
+      const service = createService();
+      const { accountId } = await service.connect({ ...context, code });
+      // The page shows why if this first request fails; the connection itself is saved.
+      if (accountId) await service.start(context).catch((error) => console.error("Amazon Ads first report error", error?.name || "Error", ...databaseErrorLogArgs(error)));
+      return finish("connected");
+    } catch (error) {
+      console.error("Amazon Ads callback error", error?.name || "Error", ...(error instanceof AmazonAdsError ? [error.message] : databaseErrorLogArgs(error)));
+      return finish(error?.statusCode === 409 && !error.reconnect ? "no-account" : "failed");
+    }
+  };
+}
+
+export default async function amazonAdsHandler(req, res) { return createAmazonAdsHandler()(req, res); }
+export async function amazonAdsCallbackHandler(req, res) { return createAmazonAdsCallbackHandler()(req, res); }

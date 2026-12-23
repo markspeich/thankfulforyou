@@ -10,6 +10,14 @@
       "destination": "/api/etsy-connection?resource=listings"
     },
     {
+      "source": "/api/amazon-ads",
+      "destination": "/api/etsy-connection?resource=amazon-ads"
+    },
+    {
+      "source": "/api/amazon-ads-callback",
+      "destination": "/api/etsy-connection?resource=amazon-ads-callback"
+    },
+    {
       "source": "/api/font-aliases",
       "destination": "/api/fonts?resource=aliases"
     },
@@ -22,7 +30,7 @@
       "destination": "/api/layout_analyze"
     },
     {
-      "source": "/(orders|dashboard|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings)(/.*)?",
+      "source": "/(orders|dashboard|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings|amazon-ads)(/.*)?",
       "destination": "/index.html"
     }
   ],
@@ -38,6 +46,10 @@
     {
       "path": "/api/cron/refresh-listings",
       "schedule": "25 * * * *"
+    },
+    {
+      "path": "/api/cron/refresh-amazon-ads",
+      "schedule": "45 * * * *"
     }
   ],
   "functions": {
@@ -48,6 +60,9 @@
       "maxDuration": 300
     },
     "api/cron/refresh-listings.js": {
+      "maxDuration": 300
+    },
+    "api/cron/refresh-amazon-ads.js": {
       "maxDuration": 300
     },
     "api/etsy-connection.js": {
