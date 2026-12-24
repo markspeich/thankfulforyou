@@ -49,6 +49,15 @@ describe("listing draft behavior", () => {
     for (const quantity of [0, -1, 1.5, "25", "", 100_000]) expect(() => normalizeListingChanges({ amazonProductionDetails: { ...details, quantity } })).toThrow("whole number");
   });
 
+  it("saves another product type unfinished, with its Amazon answers", () => {
+    const details = { packageLengthInches: null, packageWidthInches: "", packageHeightInches: 1, packageWeightOunces: null, manufacturer: "T", partNumber: "P", specialFeature: "", closureType: "", productType: "NAME_TAG" };
+    const normalize = (patch) => normalizeListingChanges({ amazonProductionDetails: { ...details, ...patch } }).amazonProductionDetails;
+    expect(normalize({ attributes: { material: { value: " Acrylic " }, color: { value: "" } } })).toEqual({ ...details, packageWidthInches: null, quantity: 500, attributes: { material: { value: "Acrylic" } } });
+    expect(() => normalize({ packageHeightInches: -1 })).toThrow("packageHeightInches");
+    expect(() => normalize({ productType: "BADGE_HOLDER" })).toThrow("package");
+    for (const patch of [{ productType: "name tag" }, { attributes: { "Bad Name": { value: "x" } } }, { attributes: { material: { "a/b": "x" } } }, { attributes: { material: { value: 3 } } }]) expect(() => normalize(patch)).toThrow();
+  });
+
   it.each([
     { packageWeightOunces: 0 },
     { packageLengthInches: Number.POSITIVE_INFINITY },

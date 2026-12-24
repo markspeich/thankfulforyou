@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 import { LISTING_ASSET_BUCKET, listingAssetPath, readBase64Raster, validateRasterBytes } from "./listing-assets.js";
 import { DEFAULT_LISTING_COPY_PROMPT } from "./listing-copy-prompt.js";
+import { BADGE_HOLDER, NUMBER_KEYS, TEXT_KEYS, isAttributeName, isBlank, isProductType, productTypeOf } from "../../src/amazon-product-details.js";
 
 const COPY_FIELDS = new Set(["title", "description", "bullets", "basePriceCents"]);
 const EDITABLE_FIELDS = new Set(["title", "description", "bullets", "basePriceCents", "copyApproved", "images", "amazonProductionDetails"]);
@@ -35,20 +36,40 @@ export function draftQuantity(details) {
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99_999) throw listingError(400, "Enter the quantity as a whole number from 1 to 99,999.");
   return quantity;
 }
+const MAX_ANSWERED_ATTRIBUTES = 100;
+/** Answers to the fields Amazon requires for one product type: attribute, then the part of it, then the text. */
+function normalizeAttributeAnswers(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > MAX_ANSWERED_ATTRIBUTES) throw listingError(400, "The Amazon fields are invalid.");
+  const attributes = {};
+  for (const [attribute, answers] of Object.entries(value)) {
+    if (!isAttributeName(attribute) || !answers || typeof answers !== "object" || Array.isArray(answers) || Object.keys(answers).length > 12) throw listingError(400, "The Amazon fields are invalid.");
+    const filled = Object.entries(answers).map(([path, answer]) => {
+      if (!/^[a-z0-9_]+(\.[a-z0-9_]+){0,8}$/.test(path)) throw listingError(400, "The Amazon fields are invalid.");
+      return [path, cleanText(answer, attribute.replaceAll("_", " "), { max: 2000 })];
+    }).filter(([, answer]) => answer);
+    if (filled.length) attributes[attribute] = Object.fromEntries(filled);
+  }
+  return attributes;
+}
+/** Badge reels need every fact. Other types can be saved unfinished, because each type needs different ones. */
 export function normalizeAmazonProductionDetails(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw listingError(400, "amazonProductionDetails is invalid.");
-  const numericFields = ["packageLengthInches", "packageWidthInches", "packageHeightInches", "packageWeightOunces"];
-  const textFields = ["manufacturer", "partNumber", "specialFeature", "closureType"];
-  const allowed = new Set([...numericFields, ...textFields]);
-  const { quantity: _quantity, ...facts } = value;
+  const allowed = new Set([...NUMBER_KEYS, ...TEXT_KEYS]);
+  const { quantity: _quantity, productType = BADGE_HOLDER, attributes = {}, ...facts } = value;
+  if (!isProductType(productType)) throw listingError(400, "The Amazon product type is invalid.");
+  const allowEmpty = productType !== BADGE_HOLDER;
   if (Object.keys(facts).length !== allowed.size || Object.keys(facts).some((key) => !allowed.has(key))) throw listingError(400, "amazonProductionDetails is invalid.");
   const details = {};
-  for (const key of numericFields) {
+  for (const key of NUMBER_KEYS) {
+    if (allowEmpty && isBlank(value[key])) { details[key] = null; continue; }
     if (!Number.isFinite(value[key]) || value[key] <= 0) throw listingError(400, `${key} is invalid.`);
     details[key] = value[key];
   }
-  for (const key of textFields) details[key] = cleanText(value[key], key, { max: 200, allowEmpty: false });
+  for (const key of TEXT_KEYS) details[key] = cleanText(value[key], key, { max: 200, allowEmpty });
   details.quantity = draftQuantity(value);
+  if (productType !== BADGE_HOLDER) details.productType = productType;
+  const answers = normalizeAttributeAnswers(attributes);
+  if (Object.keys(answers).length) details.attributes = answers;
   return details;
 }
 export function normalizeListingChanges(changes, ownedImages = []) {
@@ -184,7 +205,7 @@ export function createListingStore({ supabase = createSupabaseAdminClient(), now
         throw error;
       }
     },
-    async updateDraft({ workspaceId, id, revision, changes, internalWarnings = null }) { const current = await getDraft({ workspaceId, id }); if (!current) throw listingError(404, "Listing draft not found."); if (Number(revision) !== current.revision) throw listingError(409, "This draft changed. Reload it and try again."); const normalized = normalizeListingChanges(changes, current.images); const next = applyListingChanges(current, normalized); const { data: applied, error } = await supabase.rpc("update_listing_draft_atomic_v2", { p_workspace_id: workspaceId, p_draft_id: id, p_revision: current.revision, p_title: next.title, p_description: next.description, p_bullets: next.bullets, p_base_price_cents: next.basePriceCents, p_copy_approved: next.copyApproved, p_amazon_production_details: next.amazonProductionDetails || {}, p_images: normalized.images ? next.images.map(({ id: imageId, selected, main, approved }) => ({ id: imageId, selected, main, approved })) : null, p_warnings: internalWarnings }); if (error) throw error; if (!applied) throw listingError(409, "This draft changed. Reload it and try again."); return getDraft({ workspaceId, id }); },
+    async updateDraft({ workspaceId, id, revision, changes, internalWarnings = null, isTypeLocked = async () => false }) { const current = await getDraft({ workspaceId, id }); if (!current) throw listingError(404, "Listing draft not found."); if (Number(revision) !== current.revision) throw listingError(409, "This draft changed. Reload it and try again."); const normalized = normalizeListingChanges(changes, current.images); if (normalized.amazonProductionDetails && productTypeOf(normalized.amazonProductionDetails) !== productTypeOf(current.amazonProductionDetails) && await isTypeLocked(current)) throw listingError(409, "This listing was already sent to Amazon, so its product type can't change here."); const next = applyListingChanges(current, normalized); const { data: applied, error } = await supabase.rpc("update_listing_draft_atomic_v2", { p_workspace_id: workspaceId, p_draft_id: id, p_revision: current.revision, p_title: next.title, p_description: next.description, p_bullets: next.bullets, p_base_price_cents: next.basePriceCents, p_copy_approved: next.copyApproved, p_amazon_production_details: next.amazonProductionDetails || {}, p_images: normalized.images ? next.images.map(({ id: imageId, selected, main, approved }) => ({ id: imageId, selected, main, approved })) : null, p_warnings: internalWarnings }); if (error) throw error; if (!applied) throw listingError(409, "This draft changed. Reload it and try again."); return getDraft({ workspaceId, id }); },
     async prepareAsset({ workspaceId, draftId, revision, imageId, prepare }) { const draft = await getDraft({ workspaceId, id: draftId }); if (!draft) throw listingError(404, "Listing draft not found."); if (Number(revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again."); const { data: source, error: sourceError } = await supabase.from("listing_assets").select("*").eq("workspace_id", workspaceId).eq("draft_id", draftId).eq("id", imageId).maybeSingle(); if (sourceError) throw sourceError; if (!source) throw listingError(404, "Listing image not found."); const { data: downloaded, error: downloadError } = await supabase.storage.from(source.storage_bucket).download(source.storage_path); if (downloadError) throw downloadError; const prepared = await prepare({ bytes: Buffer.from(await downloaded.arrayBuffer()), mimeType: source.mime_type }); const image = validateRasterBytes({ bytes: prepared.bytes, mimeType: prepared.mimeType }); const id = randomUUID(), storagePath = listingAssetPath({ workspaceId, draftId, extension: image.extension, id }); const { error: uploadError } = await supabase.storage.from(LISTING_ASSET_BUCKET).upload(storagePath, image.bytes, { contentType: image.mimeType, cacheControl: "31536000", upsert: false }); if (uploadError) throw uploadError; const { data: added, error: assetError } = await supabase.rpc("add_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset: { id, kind: "prepared", sourceUrl: "", storageBucket: LISTING_ASSET_BUCKET, storagePath, mimeType: image.mimeType, byteSize: image.bytes.length, width: image.width, height: image.height, sourceRank: source.source_rank, alt: source.alt || "", selected: true, main: false } }); if (assetError || !added) { await cleanupUnreferenced([storagePath]); if (assetError) throw assetError; throw listingError(409, "This draft changed. Reload it and try again."); } return getDraft({ workspaceId, id: draftId }); },
     async uploadAsset({ workspaceId, draftId, revision, file }) { const draft = await getDraft({ workspaceId, id: draftId }); if (!draft) throw listingError(404, "Listing draft not found."); if (Number(revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again."); const image = readBase64Raster(file); const id = randomUUID(); const storagePath = listingAssetPath({ workspaceId, draftId, extension: image.extension, id }); const { error: uploadError } = await supabase.storage.from(LISTING_ASSET_BUCKET).upload(storagePath, image.bytes, { contentType: image.mimeType, cacheControl: "31536000", upsert: false }); if (uploadError) throw uploadError; const { data: added, error: assetError } = await supabase.rpc("add_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset: { id, kind: "uploaded", sourceUrl: "", storageBucket: LISTING_ASSET_BUCKET, storagePath, mimeType: image.mimeType, byteSize: image.bytes.length, width: image.width, height: image.height, sourceRank: draft.images.length, alt: "", selected: true, main: !draft.images.some((item) => item.main) } }); if (assetError || !added) { await cleanupUnreferenced([storagePath]); if (assetError) throw assetError; throw listingError(409, "This draft changed. Reload it and try again."); } return getDraft({ workspaceId, id: draftId }); },
   };

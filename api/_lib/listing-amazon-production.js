@@ -7,18 +7,21 @@ import {createListingCatalogStore} from './listing-catalog-store.js';
 import {listingError,normalizeAmazonProductionDetails} from './listing-store.js';
 import {createProductionAttemptStore} from './listing-amazon-production-store.js';
 import {createAmazonProductionClient,hasAmazonProductionConfig} from './amazon-production-client.js';
+import {applyRequirements,describeRequirements} from './amazon-product-requirements.js';
+import {BADGE_HOLDER,detailProblems,isProductType,productTypeLabel,productTypeOf} from '../../src/amazon-product-details.js';
 const MARKETPLACE='ATVPDKIKX0DER';
 const SKU_UNKNOWN='The app has not read this listing\'s Etsy SKU yet. Press Refresh on the Listings page, then reload this draft.';
 export const PRODUCTION_NOTICE='Production creates a real product-only listing without price or inventory. Acceptance does not confirm the listing is inactive; check its Amazon status.';
 export function isPublicImageUrl(value){try {const u=new URL(value);const host=u.hostname.replace(/^\[|\]$/g,'');return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&!isIP(host)&&host.includes('.')&&!/(^|\.)(localhost|local|internal|test|ts\.net)$/.test(host);}catch{return false;}}
 export function buildProductionPayload(draft){
- const {payload,issues}=buildSandboxPayload(draft);payload.productType='BADGE_HOLDER';
+ const {payload,issues}=buildSandboxPayload(draft);const productType=productTypeOf(draft.amazonProductionDetails);const isReel=productType===BADGE_HOLDER;payload.productType=productType;
  const attr=value=>[{value,marketplace_id:MARKETPLACE}];
  Object.assign(payload.attributes,{country_of_origin:attr('US'),batteries_required:attr(false),supplier_declared_dg_hz_regulation:attr('not_applicable')});
  try {
   const details=normalizeAmazonProductionDetails(draft.amazonProductionDetails);
+  // What another type needs is only known once its Amazon requirements are read; see applyRequirements.
   const text=value=>[{value,language_tag:'en_US',marketplace_id:MARKETPLACE}];
-  Object.assign(payload.attributes,{
+  if(isReel)Object.assign(payload.attributes,{
    item_package_dimensions:[{length:{value:details.packageLengthInches,unit:'inches'},width:{value:details.packageWidthInches,unit:'inches'},height:{value:details.packageHeightInches,unit:'inches'},marketplace_id:MARKETPLACE}],
    item_package_weight:[{value:details.packageWeightOunces,unit:'ounces',marketplace_id:MARKETPLACE}],
    manufacturer:text(details.manufacturer),part_number:attr(details.partNumber),special_feature:text(details.specialFeature),
@@ -28,8 +31,17 @@ export function buildProductionPayload(draft){
  const images=(draft.images||[]).filter(i=>i.selected);
  if(images.some(i=>!isPublicImageUrl(i.url)))issues.push('Publish selected images to public HTTPS cloud storage before production preview. Local and Tailscale images cannot be downloaded by Amazon.');
  const contentAttributes=Object.fromEntries(Object.entries(payload.attributes).filter(([key])=>!key.includes('image_locator')));
- const hash=createHash('sha256').update(JSON.stringify({attributes:contentAttributes,revision:draft.revision,images:images.map(i=>({id:i.id,main:i.main}))})).digest('hex');
+ const hash=createHash('sha256').update(JSON.stringify({attributes:contentAttributes,...(isReel&&!draft.amazonProductionDetails?.attributes?{}:{details:draft.amazonProductionDetails}),revision:draft.revision,images:images.map(i=>({id:i.id,main:i.main}))})).digest('hex');
  return {payload,hash,issues};
+}
+// Fills in the facts Amazon asks for this type, or says which are missing.
+function completePayload({payload,draft,definitions}){
+ const details=draft.amazonProductionDetails;
+ // Badge reels are sent as they always were, unless someone answered an extra field.
+ if(payload.productType===BADGE_HOLDER&&!details.attributes)return payload;
+ const requirements=describeRequirements(definitions,Object.keys(details.attributes||{}));
+ const problems=detailProblems(details,requirements);if(problems.length)throw listingError(422,problems.join(' '));
+ return applyRequirements({payload,details,definitions,requirements});
 }
 // Photos to send to a listing that is already on Amazon: the main photo first, then the other selected ones.
 export function selectAmazonPhotos(draft){
@@ -44,7 +56,7 @@ const isImageIssue=issue=>(issue.attributeNames||[]).some(name=>name.includes('i
 const publicImageIssue=issue=>issue.startsWith('Publish selected images');
 function usableProductDefinitions(definitions,payload){
  if(!definitions||typeof definitions!=='object'||Array.isArray(definitions))return false;
- if(definitions.productType!=='BADGE_HOLDER'||definitions.requirements!=='LISTING_PRODUCT_ONLY')return false;
+ if(definitions.productType!==payload?.productType||definitions.requirements!=='LISTING_PRODUCT_ONLY')return false;
  const attributes=payload?.attributes;
  return Boolean(attributes&&typeof attributes==='object'&&!Array.isArray(attributes)&&Array.isArray(definitions.attributeNames)
   &&Object.entries(attributes).every(([name,value])=>Array.isArray(value)&&value.length&&definitions.attributeNames.includes(name)));
@@ -103,7 +115,19 @@ export function createListingAmazonProductionService({attempts=createProductionA
  }
  // The SKU of a draft that is on Amazon, or null when it has not been sent.
  const submittedSku=({workspaceId,draft})=>attempts.submittedSku({workspaceId,draftId:draft.id,sellerId:sellerId()});
- return {configured,describe,runImages,submittedSku,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
+ // Amazon's own guesses from a title. A person picks one.
+ async function suggestProductTypes({title}){
+  if(typeof title!=='string'||!title.trim())throw listingError(400,'Enter a title or a few words first.');
+  return api().searchProductTypes({itemName:title.trim().slice(0,200)});
+ }
+ async function describeProductType({workspaceId,draft,productType,include=[]}){
+  if(!isProductType(productType))throw listingError(400,'Choose an Amazon product type.');
+  // Some rules depend on other answers, so Amazon can ask for a field only when it checks the listing.
+  const attempt=(await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})).find(a=>a.action==='validate');
+  const refused=attempt&&(attempt.result?.productType||BADGE_HOLDER)===productType?(attempt.issues||[]).filter(i=>i.severity==='ERROR').flatMap(i=>i.attributeNames||[]):[];
+  return describeRequirements(await api().definitions({productType}),[...include,...refused]);
+ }
+ return {configured,describe,runImages,submittedSku,suggestProductTypes,describeProductType,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
   if(!['validate','submit','reconcile'].includes(action))throw listingError(400,'Unsupported production action.');
   if(action==='submit'&&confirmed!==true)throw listingError(400,'Confirm creation of a real Amazon product-only listing.');
@@ -125,8 +149,9 @@ export function createListingAmazonProductionService({attempts=createProductionA
     if(staged.issues.length)throw listingError(422,staged.issues.join(' '));
     payload=staged.payload;
     let definitions;
-    try{definitions=await amazon.definitions();}catch{throw listingError(503,'Unable to verify Amazon product requirements. Check production authorization and seller product-type access, then try again.');}
-    if(!usableProductDefinitions(definitions,payload))throw listingError(422,'Amazon product requirements could not be verified for BADGE_HOLDER. Check seller eligibility and product-only requirements, then try again.');
+    try{definitions=await amazon.definitions({productType:payload.productType});}catch{throw listingError(503,'Unable to verify Amazon product requirements. Check production authorization and seller product-type access, then try again.');}
+    if(definitions?.schema&&definitions.productType===payload.productType)payload=completePayload({payload,draft,definitions});
+    if(!usableProductDefinitions(definitions,payload))throw listingError(422,`Amazon product requirements could not be verified for ${productTypeLabel(payload.productType)}. Check seller eligibility and product-only requirements, then try again.`);
    }
    if(action==='submit'){
     if(await amazon.get({sku}))throw listingError(409,`SKU ${sku} already exists on Amazon. Creation stopped to avoid overwriting it. Match that Amazon listing on the Listings page, or give this Etsy listing its own SKU.`);
@@ -134,7 +159,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
     response=await amazon.submit({sku,payload});
    }else response=await(action==='validate'?amazon.preview({sku,payload}):amazon.get({sku}));
    remoteIssues=response?.issues||[];
-   result={status:response?.status||null,sku:response?.sku||null,submissionId:response?.submissionId||null,requestId:response?.requestId||null};
+   result={productType:payload.productType,status:response?.status||null,sku:response?.sku||null,submissionId:response?.submissionId||null,requestId:response?.requestId||null};
    if(action==='reconcile'){
     const summary=response?.summaries?.find(s=>s.marketplaceId===MARKETPLACE);
     const states=summary?.status;

@@ -85,7 +85,7 @@ describe("production listing client", () => {
     await expect(client.submit({sku:"TFY-1",payload:{...payload,attributes:{[key]:[]}}})).rejects.toMatchObject({statusCode:422});
     expect(fetchImpl).not.toHaveBeenCalled();
   });
-  it.each([{...payload,requirements:"LISTING"},{...payload,productType:"PRODUCT"}])("rejects other submission types",async body=>{
+  it.each([{...payload,requirements:"LISTING"},{...payload,productType:"name tag"}])("rejects other submission types",async body=>{
     const {client,fetchImpl}=setup();
     await expect(client.submit({sku:"TFY-1",payload:body})).rejects.toMatchObject({statusCode:422});
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -112,12 +112,22 @@ describe("production listing client", () => {
     const body={productType:"BADGE_HOLDER",requirements:"LISTING_PRODUCT_ONLY",schema:{link:{resource:"https://example.com/schema"}}};
     const schema={properties:{item_name:{},product_description:{},bullet_point:{},brand:{},country_of_origin:{},batteries_required:{},supplier_declared_dg_hz_regulation:{}}};
     const {client,fetchImpl}=setup(response(body),response(schema));
-    expect(await client.definitions()).toEqual({productType:"BADGE_HOLDER",requirements:"LISTING_PRODUCT_ONLY",attributeNames:Object.keys(schema.properties)});
+    expect(await client.definitions()).toEqual({productType:"BADGE_HOLDER",requirements:"LISTING_PRODUCT_ONLY",attributeNames:Object.keys(schema.properties),schema});
     const url=new URL(fetchImpl.mock.calls[1][0]);
     expect(url.pathname).toBe("/definitions/2020-09-01/productTypes/BADGE_HOLDER");
     expect(url.searchParams.get("sellerId")).toBe(env.AMAZON_PRODUCTION_SELLER_ID);
     expect(url.searchParams.get("requirements")).toBe("LISTING_PRODUCT_ONLY");
     expect(fetchImpl.mock.calls[2][0]).toBe("https://example.com/schema");
+  });
+  it("asks Amazon for types that fit a title, and reads the chosen type", async()=>{
+    const {client,fetchImpl}=setup(response({productTypes:[{name:"NAME_TAG",displayName:"Name Tag",marketplaceIds:[]},{name:"../x"},{name:"BADGE_HOLDER"}]}),response({productType:"NAME_TAG",requirements:"LISTING_PRODUCT_ONLY",schema:{link:{resource:"https://example.com/schema"}}}),response({properties:{item_name:{}}}),response({status:"VALID",issues:[]}));
+    expect(await client.searchProductTypes({itemName:"Nurse name tag"})).toEqual([{name:"NAME_TAG",label:"Name Tag"},{name:"BADGE_HOLDER",label:null}]);
+    const url=new URL(fetchImpl.mock.calls[1][0]);
+    expect(url.pathname).toBe("/definitions/2020-09-01/productTypes");expect(url.searchParams.get("itemName")).toBe("Nurse name tag");expect(url.searchParams.has("keywords")).toBe(false);
+    expect(await client.definitions({productType:"NAME_TAG"})).toMatchObject({productType:"NAME_TAG"});
+    expect(new URL(fetchImpl.mock.calls[2][0]).pathname).toBe("/definitions/2020-09-01/productTypes/NAME_TAG");
+    await expect(client.preview({sku:"TFY-1",payload:{...payload,productType:"NAME_TAG",attributes:{item_package_quantity:[{value:1}]}}})).resolves.toMatchObject({status:"VALID"});
+    await expect(client.definitions({productType:"../orders"})).rejects.toMatchObject({statusCode:400});
   });
   it("refuses a non-public schema link before retrieving it",async()=>{
     const body={productType:"BADGE_HOLDER",requirements:"LISTING_PRODUCT_ONLY",schema:{link:{resource:"https://127.0.0.1/schema"}}};

@@ -1,4 +1,6 @@
 import { isIP } from "node:net";
+import { BADGE_HOLDER, isProductType } from "../../src/amazon-product-details.js";
+import { isOfferAttribute } from "./amazon-product-requirements.js";
 
 const LWA_TOKEN_URL = "https://api.amazon.com/auth/o2/token";
 const PRODUCTION_NA_URL = "https://sellingpartnerapi-na.amazon.com";
@@ -132,10 +134,10 @@ function assertRequest({ sku, payload, method }) {
     throw new AmazonProductionError({ statusCode: 422 });
   }
   if (method === "PUT" && (!payload || typeof payload !== "object" || Array.isArray(payload)
-    || payload.productType !== "BADGE_HOLDER" || payload.requirements !== "LISTING_PRODUCT_ONLY"
+    || !isProductType(payload.productType) || payload.requirements !== "LISTING_PRODUCT_ONLY"
     || !payload.attributes || typeof payload.attributes !== "object" || Array.isArray(payload.attributes)
     || Object.keys(payload).some((key) => !["productType", "requirements", "attributes"].includes(key))
-    || Object.keys(payload.attributes).some((key) => /offer|fulfillment|inventory|quantity|price|availability|condition_type|merchant_shipping_group|list_price/i.test(key))
+    || Object.keys(payload.attributes).some(isOfferAttribute)
     || Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_RESPONSE_BYTES)) {
     throw new AmazonProductionError({ statusCode: 422 });
   }
@@ -212,7 +214,7 @@ function definitionSchemaUrl(value) {
 
 function definitionAttributeNames(schema) {
   const names = schema?.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties) ? Object.keys(schema.properties) : null;
-  if (!names || names.length > 500 || names.some(name => !/^[a-z][a-z0-9_]{0,127}$/.test(name))) return null;
+  if (!names || names.length > 2000 || names.some(name => !/^[a-z][a-z0-9_]{0,127}$/.test(name))) return null;
   return names;
 }
 
@@ -357,31 +359,49 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     return readListings(`/${encodeURIComponent(sku)}`, {}, { allowMissing: true });
   }
 
-  async function definitions() {
+  /** Product types whose items look like this title, best match first. */
+  async function searchProductTypes({ itemName }) {
+    const query = new URLSearchParams({ marketplaceIds: US_MARKETPLACE_ID, itemName, locale: "en_US", searchLocale: "en_US" });
+    const currentToken = await accessToken();
+    let response;
+    try {
+      response = await fetchImpl(`${PRODUCTION_NA_URL}/definitions/2020-09-01/productTypes?${query}`, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { "x-amz-access-token": currentToken, Accept: "application/json" },
+      });
+    } catch { throw new AmazonProductionError({ message: "Unable to reach Amazon. Check the connection and try again." }); }
+    const body = await boundedJson(response);
+    if (!response?.ok || !Array.isArray(body?.productTypes)) throw new AmazonProductionError({ statusCode: response?.status === 429 ? 429 : 502, message: `Amazon could not suggest product types (HTTP ${response.status}). Try again in a few minutes.` });
+    return body.productTypes.filter((type) => isProductType(type?.name)).slice(0, 20).map(({ name, displayName }) => ({ name, label: safeText(displayName) || null }));
+  }
+
+  async function definitions({ productType = BADGE_HOLDER } = {}) {
+    if (!isProductType(productType)) throw new AmazonProductionError({ statusCode: 400, message: "Choose an Amazon product type." });
     const query = new URLSearchParams({ marketplaceIds: US_MARKETPLACE_ID, sellerId: configuredValue(env, "AMAZON_PRODUCTION_SELLER_ID"), requirements: "LISTING_PRODUCT_ONLY", requirementsEnforced: "ENFORCED", productTypeVersion: "LATEST", locale: "en_US" });
     const currentToken = await accessToken();
     let response;
     try {
-      response = await fetchImpl(`${PRODUCTION_NA_URL}/definitions/2020-09-01/productTypes/BADGE_HOLDER?${query}`, {
+      response = await fetchImpl(`${PRODUCTION_NA_URL}/definitions/2020-09-01/productTypes/${productType}?${query}`, {
         method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         headers: { "x-amz-access-token": currentToken, Accept: "application/json" },
       });
     } catch { throw new AmazonProductionError(); }
     const body = await boundedJson(response);
     const schemaUrl = definitionSchemaUrl(body?.schema?.link?.resource);
-    if (!response?.ok || !body || body.productType !== "BADGE_HOLDER" || body.requirements !== "LISTING_PRODUCT_ONLY" || !schemaUrl) throw new AmazonProductionError({ statusCode: response?.status === 429 ? 429 : 502 });
+    if (!response?.ok || !body || body.productType !== productType || body.requirements !== "LISTING_PRODUCT_ONLY" || !schemaUrl) throw new AmazonProductionError({ statusCode: response?.status === 429 ? 429 : 502 });
     let schemaResponse;
     try {
       schemaResponse = await fetchImpl(schemaUrl, { method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), headers: { Accept: "application/json" } });
     } catch { throw new AmazonProductionError(); }
-    const schema = await boundedJson(schemaResponse);
+    const schema = await boundedJson(schemaResponse, MAX_READ_RESPONSE_BYTES);
     const attributeNames = definitionAttributeNames(schema);
     if (!schemaResponse?.ok || !attributeNames) throw new AmazonProductionError({ statusCode: schemaResponse?.status === 429 ? 429 : 502 });
-    return { productType: body.productType, requirements: body.requirements, attributeNames };
+    return { productType: body.productType, requirements: body.requirements, attributeNames, schema };
   }
 
   return Object.freeze({
     definitions,
+    searchProductTypes,
     searchAll,
     read,
     preview: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", preview: true }),

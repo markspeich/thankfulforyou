@@ -12,6 +12,7 @@ import { createListingCatalogService } from "./listing-catalog-service.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
+import { isAttributeName } from "../../src/amazon-product-details.js";
 
 function readBody(req) {
   let payload = req.body ?? {};
@@ -80,6 +81,14 @@ export function createListingsHandler({
         const { sku } = await requireSubmitted(req.query.draftId);
         return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku }) });
       }
+      if (req.method === "GET" && ["amazonProductTypes", "amazonProductFields"].includes(req.query?.view)) {
+        if (!production) throw listingError(409, "Amazon production credentials are not configured.");
+        if (req.query.view === "amazonProductTypes") return res.status(200).json({ types: await production.suggestProductTypes({ title: req.query.title }) });
+        const draft = await store.getDraft({ workspaceId, id: req.query.draftId });
+        if (!draft) throw listingError(404, "Listing draft not found.");
+        const include = typeof req.query.fields === "string" ? req.query.fields.split(",").filter(isAttributeName).slice(0, 100) : [];
+        return res.status(200).json({ requirements: await production.describeProductType({ workspaceId, draft, productType: req.query.productType, include }) });
+      }
       if (req.method === "GET") {
         if (req.query?.setting === "copyPrompt") return res.status(200).json({ prompt: await store.getCopyPrompt({ workspaceId }) });
         const id = typeof req.query?.id === "string" ? req.query.id.trim() : "";
@@ -90,7 +99,7 @@ export function createListingsHandler({
       }
       const payload = readBody(req);
       if (req.method === "PATCH") {
-        return res.status(200).json({ draft: await withSandbox(await store.updateDraft({ workspaceId, id: payload.id, revision: payload.revision, changes: payload.changes })) });
+        return res.status(200).json({ draft: await withSandbox(await store.updateDraft({ workspaceId, id: payload.id, revision: payload.revision, changes: payload.changes, ...(production ? { isTypeLocked: async (draft) => Boolean(await production.submittedSku({ workspaceId, draft })) } : {}) })) });
       }
       if (payload.action === "import") {
         const result = await store.runOperation({ workspaceId, sourceKey: parseEtsyListingSource(payload.source), type: "import", run: async () => {

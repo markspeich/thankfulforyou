@@ -1,14 +1,14 @@
-import { fetchAmazonOffer, fetchListingCopyPrompt, saveListingCopyPrompt, fetchListings, runCatalogAction, runListingAction, saveListingDraft } from "./listings-api.js";
+import { fetchAmazonOffer, fetchAmazonProductFields, fetchAmazonProductTypes, fetchListingCopyPrompt, saveListingCopyPrompt, fetchListings, runCatalogAction, runListingAction, saveListingDraft } from "./listings-api.js";
 import { runAuthenticatedRequest } from "./authenticated-request.js";
 import { canPutOnSale, offerPanelMarkup, offerReviewMarkup } from "./amazon-offer-panel.js";
+import { BADGE_HOLDER, DETAIL_KEYS_BY_ATTRIBUTE, NUMBER_KEYS, TEXT_KEYS, answerKey, changeProductType, detailIssues, detailProblems, isBlank, productTypeOf } from "./amazon-product-details.js";
+import { productPanelMarkup } from "./amazon-product-panel.js";
 import { photoThumbnailMarkup } from "./photo-viewer.js";
 
 const EMPTY_BULLETS = Object.freeze(["", "", "", "", ""]);
 const editableKeys = ["title", "description", "bullets", "basePriceCents", "copyApproved", "images", "amazonProductionDetails"];
 const sandboxStatuses = new Set(["checked", "invalid", "accepted", "unknown", "failed", "unconfirmed", "running", "inactive", "buyable"]);
-const productionDetailNumericKeys = ["packageLengthInches", "packageWidthInches", "packageHeightInches", "packageWeightOunces"];
 const DEFAULT_QUANTITY = 500;
-const productionDetailStringKeys = ["manufacturer", "partNumber", "specialFeature", "closureType"];
 
 function normalizeProductionDetailNumber(value) {
   if (value === null || value === undefined || String(value).trim() === "") return "";
@@ -18,21 +18,18 @@ function normalizeProductionDetailNumber(value) {
 
 function normalizeProductionDetails(value = {}) {
   const details = value && typeof value === "object" ? value : {};
+  const answers = Object.entries(details.attributes || {}).map(([attribute, parts]) => [attribute, Object.fromEntries(Object.entries(parts).filter(([, answer]) => !isBlank(answer)))]).filter(([, parts]) => Object.keys(parts).length);
   return {
-    ...Object.fromEntries(productionDetailNumericKeys.map((key) => [key, normalizeProductionDetailNumber(details[key])])),
-    ...Object.fromEntries(productionDetailStringKeys.map((key) => [key, String(details[key] ?? "").trim()])),
+    ...Object.fromEntries(NUMBER_KEYS.map((key) => [key, normalizeProductionDetailNumber(details[key])])),
+    ...Object.fromEntries(TEXT_KEYS.map((key) => [key, String(details[key] ?? "").trim()])),
     quantity: normalizeProductionDetailNumber(details.quantity ?? DEFAULT_QUANTITY),
+    ...(productTypeOf(details) === BADGE_HOLDER ? {} : { productType: details.productType }),
+    ...(answers.length ? { attributes: Object.fromEntries(answers) } : {}),
   };
 }
 
-function productionDetailIssues(details) {
-  const normalized = normalizeProductionDetails(details);
-  return {
-    ...Object.fromEntries(productionDetailNumericKeys.filter((key) => !Number.isFinite(Number(normalized[key])) || Number(normalized[key]) <= 0).map((key) => [key, "Enter a positive number."])),
-    ...Object.fromEntries(productionDetailStringKeys.filter((key) => !normalized[key] || normalized[key].length > 200).map((key) => [key, normalized[key] ? "Use 200 characters or fewer." : "This field is required."])),
-    ...(Number.isInteger(normalized.quantity) && normalized.quantity <= 99_999 ? {} : { quantity: "Enter a whole number from 1 to 99,999." }),
-  };
-}
+// Quantity is only sent with Put on sale, so it is checked apart from the product facts.
+const quantityIssue = ({ quantity }) => (Number.isInteger(quantity) && quantity <= 99_999 ? {} : { quantity: "Enter a whole number from 1 to 99,999." });
 
 function normalizeSandbox(value = {}) {
   return {
@@ -82,7 +79,7 @@ export function mergeUploadedDraft(local, uploaded) {
 
 function escapeHtml(value) { return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 function getChanges(draft) { return Object.fromEntries(editableKeys.filter((key) => JSON.stringify(draft[key]) !== JSON.stringify(draft._saved?.[key])).map((key) => [key, draft[key]])); }
-function localReadiness(draft, { includeProductionDetails = false } = {}) {
+function localReadiness(draft) {
   const issues = [...draft.amazonSandbox.localIssues];
   if (!draft.title.trim()) issues.push("Title is required.");
   if (!draft.description.trim()) issues.push("Description is required.");
@@ -91,11 +88,7 @@ function localReadiness(draft, { includeProductionDetails = false } = {}) {
   const selected = draft.images.filter((image) => image.selected);
   if (!selected.some((image) => image.main && image.approved)) issues.push("One selected approved main image is required.");
   if (selected.some((image) => !image.approved)) issues.push("Every selected image must be approved.");
-  if (includeProductionDetails) issues.push(...Object.entries(productionDetailIssues(draft.amazonProductionDetails)).map(([key, message]) => `${productionDetailLabel(key)}: ${message}`));
   return [...new Set(issues)];
-}
-function productionDetailLabel(key) {
-  return ({ packageLengthInches: "Package length", packageWidthInches: "Package width", packageHeightInches: "Package height", packageWeightOunces: "Package weight", manufacturer: "Manufacturer", partNumber: "Part number", specialFeature: "Special feature", closureType: "Closure type", quantity: "Quantity" })[key] || key;
 }
 function sandboxState(draft) {
   const attempts = draft.amazonSandbox.attempts;
@@ -112,7 +105,7 @@ function sandboxState(draft) {
 }
 
 export function createListingsWorkspace({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {} }) {
-  let drafts = []; let selectedId = null; let hasLoaded = false; let capabilities = { amazon: false, amazonSandbox: false, copyGeneration: false, imagePreparation: false }; let loading = false; let error = ""; let priceError = ""; let priceInput = null; let refreshedToken = null; let epoch = 0; let errorDialog = null; let confirmation = null; let promptEditor = null; let resultDialog = null; let photoReview = null; let offerReview = null; const offers = new Map(); const revealedAmazonDrafts = new Set(); const validationDrafts = new Set(); const chosenSkus = new Map(); let workingMessage = "Updating listing...";
+  let drafts = []; let selectedId = null; let hasLoaded = false; let capabilities = { amazon: false, amazonSandbox: false, copyGeneration: false, imagePreparation: false }; let loading = false; let error = ""; let priceError = ""; let priceInput = null; let refreshedToken = null; let epoch = 0; let errorDialog = null; let confirmation = null; let promptEditor = null; let resultDialog = null; let photoReview = null; let offerReview = null; const offers = new Map(); const typeSuggestions = new Map(); const typeSearches = new Map(); const typeFields = new Map(); const staleFields = new Set(); const revealedAmazonDrafts = new Set(); const validationDrafts = new Set(); const chosenSkus = new Map(); let workingMessage = "Updating listing...";
   const token = () => refreshedToken || getAccessToken?.() || null;
   const saveSnapshot = (draft) => ({ ...normalizeListingDraft(draft), _saved: normalizeListingDraft(draft) });
   const selected = () => drafts.find((draft) => draft.id === selectedId) || null;
@@ -163,11 +156,54 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     const chosen = productionSku(draft);
     return `<label class="production-sku">Amazon SKU<select data-production-sku><option value="" ${chosen ? "" : "selected"}>Choose a SKU</option>${skuChoices.map(value => `<option value="${escapeHtml(value)}" ${value === chosen ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select><span>This Etsy listing has several SKUs. Choose the one this Amazon listing is for. It can't be changed after the listing is created.</span></label>`;
   };
+  // What Amazon asks for the draft's product type, read in the background. Badge reels work without it.
+  const FIELDS_UNKNOWN = "The fields Amazon requires for this product type are not loaded yet.";
+  const fieldsKey = draft => `${draft.id}:${productTypeOf(draft.amazonProductionDetails)}`;
+  const requirementsFor = draft => typeFields.get(fieldsKey(draft))?.requirements || null;
+  const needsFields = draft => productTypeOf(draft.amazonProductionDetails) !== BADGE_HOLDER;
+  const factIssues = draft => ({ ...detailIssues(draft.amazonProductionDetails, requirementsFor(draft)), ...quantityIssue(draft.amazonProductionDetails) });
+  const isSubmitted = draft => draft.amazonProduction.attempts.some(a => a.action === "submit" && ["accepted", "unknown", "unconfirmed", "inactive", "buyable", "running"].includes(a.status));
+  const productPanel = draft => productPanelMarkup({ details: draft.amazonProductionDetails, locked: isSubmitted(draft), suggestions: typeSuggestions.get(draft.id), fields: typeFields.get(fieldsKey(draft)), search: typeSearches.get(draft.id) ?? draft.title });
+  // An answer from Amazon can arrive while someone types in the panel.
+  const renderProduct = () => {
+    const panel = root.querySelector("[data-product-panel]"); const draft = selected();
+    if (!panel || !draft || loading) return;
+    const active = panel.contains(document.activeElement) ? document.activeElement : null;
+    const attribute = active && ["data-production-detail", "data-amazon-path", "data-product-type-search", "data-product-type", "data-action"].find(name => active.hasAttribute(name));
+    const selector = attribute && `${active.dataset.amazonAttribute ? `[data-amazon-attribute="${active.dataset.amazonAttribute}"]` : ""}[${attribute}="${active.getAttribute(attribute)}"]`;
+    const caret = active?.matches("input") ? active.selectionStart : null;
+    panel.innerHTML = productPanel(draft);
+    const next = selector && panel.querySelector(selector);
+    next?.focus({ preventScroll: true });
+    if (next && caret !== null) next.setSelectionRange(caret, caret);
+    markDirty(); updateValidation();
+  };
+  // Reads something for the open draft; `store` keeps it under `key`. A newer read or a sign-out replaces it.
+  async function loadProductInfo(store, key, read, kept = {}) {
+    const requestEpoch = epoch; const state = { ...kept, loading: true };
+    store.set(key, state); renderProduct();
+    let next;
+    try { next = await runAuthenticatedRequest(read, { accessToken: token(), onAccessToken(nextToken) { if (requestEpoch !== epoch) return; refreshedToken = nextToken; onAccessToken?.(nextToken); } }); }
+    catch (caught) {
+      if (requestEpoch === epoch && caught?.status === 401) onAuthenticationRequired(caught.message);
+      next = { ...kept, error: caught instanceof Error ? caught.message : "Unable to read from Amazon. Try again." };
+    }
+    if (requestEpoch !== epoch || store.get(key) !== state) return;
+    store.set(key, next); renderProduct();
+  }
+  const loadSuggestions = draft => { const title = typeSearches.get(draft.id) ?? draft.title; return loadProductInfo(typeSuggestions, draft.id, () => fetchAmazonProductTypes({ title, accessToken: token() })); };
+  const loadFields = draft => {
+    const { attributes = {}, ...details } = draft.amazonProductionDetails; const requirements = requirementsFor(draft);
+    return loadProductInfo(typeFields, fieldsKey(draft), () => fetchAmazonProductFields({ draftId: draft.id, productType: productTypeOf(details), fields: Object.keys(attributes), accessToken: token() }), requirements ? { requirements } : {});
+  };
+  const issueItems = issues => issues.map(issue => `<li>${escapeHtml(issue)}</li>`).join("");
   const productionState = draft => {
     const attempts = draft.amazonProduction.attempts;
     const latest = attempts.filter(a => a.action === "validate" && a.revision === draft.revision && a.sku === productionSku(draft)).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
-    const submitted = attempts.some(a => a.action === "submit" && ["accepted", "unknown", "unconfirmed", "inactive", "buyable", "running"].includes(a.status));
-    const issues = localReadiness({ ...draft, amazonSandbox: draft.amazonProduction }, { includeProductionDetails: true });
+    const submitted = isSubmitted(draft);
+    const issues = localReadiness({ ...draft, amazonSandbox: draft.amazonProduction });
+    if (needsFields(draft) && !requirementsFor(draft)) issues.push(FIELDS_UNKNOWN);
+    issues.push(...detailProblems(draft.amazonProductionDetails, requirementsFor(draft)), ...Object.values(quantityIssue(draft.amazonProductionDetails)).map(issue => `Quantity: ${issue}`));
     if (draft.images.filter(image => image.selected).length > 9) issues.push("Select no more than nine images.");
     return { attempts, submitted, canSubmit: capabilities.amazonConfirm !== false && latest?.status === "checked" && !submitted && !issues.length, issues };
   };
@@ -203,11 +239,9 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
   const renderProduction = (draft, dirty) => {
     if (!capabilities.amazonProduction) return "";
     const state = productionState(draft);
-    const details = draft.amazonProductionDetails;
-    const detailIssues = productionDetailIssues(details);
-    const detailField = (key, label, suffix = "") => `<label>${escapeHtml(label)}<input data-production-detail="${key}" value="${escapeHtml(details[key])}" ${productionDetailStringKeys.includes(key) ? 'maxlength="200"' : 'inputmode="decimal"'} aria-describedby="production-detail-error-${key}" />${detailIssues[key] ? `<span id="production-detail-error-${key}" class="production-detail-error" hidden>${escapeHtml(detailIssues[key])}</span>` : `<span id="production-detail-error-${key}" class="production-detail-error" hidden></span>`}${suffix}</label>`;
-    return `<section class="amazon-sandbox-card amazon-production-card"><header><h3>Amazon production</h3></header><p>${escapeHtml(draft.amazonProduction.notice || "Create a product-only listing without price, inventory, or sales terms. Review its status in Seller Central before offering it for sale.")}</p>${renderSku(draft)}<section class="production-details-card" aria-labelledby="production-details-title"><div><h4 id="production-details-title">Amazon production details</h4><p>Confirm the packaged product facts for this listing before validation.</p></div><div class="production-details-grid">${detailField("packageLengthInches", "Package length (in)")}${detailField("packageWidthInches", "Package width (in)")}${detailField("packageHeightInches", "Package height (in)")}${detailField("packageWeightOunces", "Package weight (oz)")}${detailField("manufacturer", "Manufacturer")}${detailField("partNumber", "Part number")}${detailField("specialFeature", "Special feature")}${detailField("closureType", "Closure type")}</div></section>${state.issues.length ? `<ul class="amazon-sandbox-issues">${state.issues.map(issue => `<li>${escapeHtml(issue)}</li>`).join("")}</ul>` : ""}${capabilities.amazonConfirm === false ? "<p>Your sign-in can validate this listing but not send it. Someone who can confirm Amazon changes has to create it or send its photos.</p>" : ""}<div class="amazon-sandbox-actions"><button type="button" data-action="production-validate" ${dirty ? "disabled" : ""}>Validate with Amazon</button><button type="button" data-action="production-submit" ${dirty || !state.canSubmit ? "disabled" : ""}>Create inactive Amazon listing</button><button type="button" data-action="production-status" ${dirty || !state.submitted ? "disabled" : ""}>Check Amazon status</button></div>${state.submitted ? `<section class="amazon-photo-update" data-offer-panel aria-label="Put on sale">${offerPanel(draft, dirty)}</section>` : ""}${renderPhotoUpdate(dirty, state.submitted)}<h4>Production attempt history</h4>${state.attempts.length ? "<p>Each entry shows what Amazon answered at that time. Put on sale shows how the listing stands now.</p>" : ""}<ul class="amazon-sandbox-history">${state.attempts.map(attempt => `<li class="amazon-sandbox-attempt"><strong>${escapeHtml(ATTEMPT_LABELS[attempt.action] || attempt.action)}</strong><span>${escapeHtml(attempt.status)}</span><span>Revision ${attempt.revision}${attempt.revision !== draft.revision ? " — not current" : ""}</span>${Number.isFinite(Date.parse(attempt.createdAt)) ? `<time datetime="${escapeHtml(attempt.createdAt)}">${escapeHtml(new Date(attempt.createdAt).toLocaleString("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" }))}</time>` : ""}${attempt.issues.map(issue => `<p class="${issue.severity.toUpperCase() === "ERROR" ? "amazon-sandbox-issues" : ""}">${escapeHtml(issue.message)}</p>`).join("")}</li>`).join("") || "<li>No production attempts yet.</li>"}</ul></section>`;
+    return `<section class="amazon-sandbox-card amazon-production-card"><header><h3>Amazon production</h3></header><p>${escapeHtml(draft.amazonProduction.notice || "Create a product-only listing without price, inventory, or sales terms. Review its status in Seller Central before offering it for sale.")}</p>${renderSku(draft)}<section class="production-details-card" data-product-panel aria-labelledby="production-details-title">${productPanel(draft)}</section><ul class="amazon-sandbox-issues" data-production-issues>${issueItems(state.issues)}</ul>${capabilities.amazonConfirm === false ? "<p>Your sign-in can validate this listing but not send it. Someone who can confirm Amazon changes has to create it or send its photos.</p>" : ""}<div class="amazon-sandbox-actions"><button type="button" data-action="production-validate" ${dirty ? "disabled" : ""}>Validate with Amazon</button><button type="button" data-action="production-submit" ${dirty || !state.canSubmit ? "disabled" : ""}>Create inactive Amazon listing</button><button type="button" data-action="production-status" ${dirty || !state.submitted ? "disabled" : ""}>Check Amazon status</button></div>${state.submitted ? `<section class="amazon-photo-update" data-offer-panel aria-label="Put on sale">${offerPanel(draft, dirty)}</section>` : ""}${renderPhotoUpdate(dirty, state.submitted)}<h4>Production attempt history</h4>${state.attempts.length ? "<p>Each entry shows what Amazon answered at that time. Put on sale shows how the listing stands now.</p>" : ""}<ul class="amazon-sandbox-history">${state.attempts.map(attempt => `<li class="amazon-sandbox-attempt"><strong>${escapeHtml(ATTEMPT_LABELS[attempt.action] || attempt.action)}</strong><span>${escapeHtml(attempt.status)}</span><span>Revision ${attempt.revision}${attempt.revision !== draft.revision ? " — not current" : ""}</span>${Number.isFinite(Date.parse(attempt.createdAt)) ? `<time datetime="${escapeHtml(attempt.createdAt)}">${escapeHtml(new Date(attempt.createdAt).toLocaleString("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" }))}</time>` : ""}${attempt.issues.map(issue => `<p class="${issue.severity.toUpperCase() === "ERROR" ? "amazon-sandbox-issues" : ""}">${escapeHtml(issue.message)}</p>`).join("")}</li>`).join("") || "<li>No production attempts yet.</li>"}</ul></section>`;
   };
+  const factKey = node => node.dataset.productionDetail || answerKey(node.dataset.amazonAttribute, node.dataset.amazonPath);
   function updateValidation() {
     const draft = selected();
     if (!draft) return;
@@ -217,18 +251,18 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     mark(root.querySelector('[data-field="description"]'), !draft.description.trim());
     root.querySelectorAll('[data-bullet]').forEach(node => mark(node, !draft.bullets[Number(node.dataset.bullet)]?.trim()));
     mark(root.querySelector('[data-copy-approved]'), !draft.copyApproved);
-    const detailIssues = productionDetailIssues(draft.amazonProductionDetails);
-    for (const key of [...productionDetailNumericKeys, ...productionDetailStringKeys, "quantity"]) {
-      const field = root.querySelector(`[data-production-detail="${key}"]`);
-      mark(field, Boolean(detailIssues[key]));
-      const detailError = root.querySelector(`#production-detail-error-${key}`);
-      if (detailError) { detailError.hidden = !(active && detailIssues[key]); detailError.textContent = active && detailIssues[key] ? detailIssues[key] : ""; }
-    }
+    const facts = factIssues(draft);
+    root.querySelectorAll("[data-production-detail], [data-amazon-attribute]").forEach(node => {
+      const issue = facts[factKey(node)];
+      mark(node, Boolean(issue));
+      const detailError = node.closest("label").querySelector(".production-detail-error");
+      detailError.hidden = !(active && issue); detailError.textContent = active && issue ? issue : "";
+    });
     const remote = draft.amazonProduction.attempts.filter(a => a.revision === draft.revision).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
     if (!isDirty(draft)) for (const issue of remote?.issues || []) {
       if (issue.severity.toUpperCase() !== "ERROR") continue;
       for (const name of issue.attributeNames || []) {
-        const selector = name === "item_name" ? '[data-field="title"]' : name === "product_description" ? '[data-field="description"]' : name === "bullet_point" ? '[data-bullet]' : /image/.test(name) ? '.listings-gallery' : null;
+        const selector = name === "item_name" ? '[data-field="title"]' : name === "product_description" ? '[data-field="description"]' : name === "bullet_point" ? '[data-bullet]' : /image/.test(name) ? '.listings-gallery' : [...(DETAIL_KEYS_BY_ATTRIBUTE[name] || []).map(key => `[data-production-detail="${key}"]`), `[data-amazon-attribute="${CSS.escape(name)}"]`].join();
         if (selector) root.querySelectorAll(selector).forEach(node => mark(node, true));
       }
     }
@@ -359,10 +393,15 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       dialog.querySelector("[autofocus]")?.focus();
     }
     if (draft && !loading && capabilities.amazonProduction && !offers.has(draft.id) && productionState(draft).submitted) void loadOffer(draft);
+    if (draft && !loading && capabilities.amazonProduction) {
+      const submitted = isSubmitted(draft);
+      if (!submitted && draft.title.trim() && !typeSuggestions.has(draft.id)) void loadSuggestions(draft);
+      if ((!submitted || needsFields(draft)) && (!typeFields.has(fieldsKey(draft)) || staleFields.delete(fieldsKey(draft)))) void loadFields(draft);
+    }
   };
   const replace = (next, requestEpoch = epoch) => { if (requestEpoch !== epoch) return false; const index = drafts.findIndex((draft) => draft.id === next.id); const stored = saveSnapshot(next); if (index >= 0) drafts[index] = stored; else drafts = [stored, ...drafts]; selectedId = stored.id; priceError = ""; priceInput = null; render(); return true; };
   const isDirty = (draft = selected()) => Boolean(priceError || (draft && Object.keys(getChanges(draft)).length));
-  function markDirty() { const draft = selected(); if (draft) { const state = productionState(draft); const dirty = isDirty(draft); for (const [action, disabled] of [["production-validate", dirty], ["production-submit", dirty || !state.canSubmit], ["production-status", dirty || !state.submitted], ["production-photos", dirty]]) { const button = root.querySelector(`[data-action="${action}"]`); if (button) button.disabled = disabled || loading; } renderOffer(); } const save = root.querySelector("[data-action=save]"); if (save) save.disabled = !draft || !isDirty(draft) || loading || Boolean(priceError); const copyApproved = root.querySelector("[data-copy-approved]"); if (copyApproved && draft) copyApproved.checked = draft.copyApproved; const status = root.querySelector(".listings-editor-header p:last-child"); if (status && draft) status.textContent = isDirty(draft) ? "Unsaved changes" : "Saved draft"; const notice = root.querySelector(".listings-status"); notice?.classList.toggle("is-error", Boolean(error || priceError)); if (notice) { notice.textContent = statusText(); notice.hidden = !notice.textContent; } }
+  function markDirty() { const draft = selected(); if (draft) { const state = productionState(draft); const dirty = isDirty(draft); for (const [action, disabled] of [["production-validate", dirty], ["production-submit", dirty || !state.canSubmit], ["production-status", dirty || !state.submitted], ["production-photos", dirty]]) { const button = root.querySelector(`[data-action="${action}"]`); if (button) button.disabled = disabled || loading; } const issues = root.querySelector("[data-production-issues]"); if (issues) issues.innerHTML = issueItems(state.issues); renderOffer(); } const save = root.querySelector("[data-action=save]"); if (save) save.disabled = !draft || !isDirty(draft) || loading || Boolean(priceError); const copyApproved = root.querySelector("[data-copy-approved]"); if (copyApproved && draft) copyApproved.checked = draft.copyApproved; const status = root.querySelector(".listings-editor-header p:last-child"); if (status && draft) status.textContent = isDirty(draft) ? "Unsaved changes" : "Saved draft"; const notice = root.querySelector(".listings-status"); notice?.classList.toggle("is-error", Boolean(error || priceError)); if (notice) { notice.textContent = statusText(); notice.hidden = !notice.textContent; } }
   function blockDirtyAction(message) { if (!isDirty()) return false; error = priceError || message; showErrorDialog(error); render(); return true; }
   async function request(operation, applyResult = null, message = "Updating listing...") { if (loading) return null; const requestEpoch = epoch; const requestFocusSelector = dialogFocusSelector(); loading = true; workingMessage = message; error = ""; errorDialog = null; render(); try { const result = await runAuthenticatedRequest(() => operation(), { accessToken: token(), onAccessToken(nextToken) { if (requestEpoch !== epoch) return; refreshedToken = nextToken; onAccessToken?.(nextToken); } }); if (requestEpoch !== epoch) return null; applyResult?.(result, requestEpoch); return result; } catch (caught) { if (requestEpoch === epoch) { error = caught instanceof Error ? caught.message : "Unable to update listing draft."; if (caught?.status === 401) onAuthenticationRequired(caught.message); else showErrorDialog(error, requestFocusSelector); } return null; } finally { if (requestEpoch === epoch) { loading = false; render(); if (!errorDialog && requestFocusSelector) root.querySelector(requestFocusSelector)?.focus(); } } }
   async function load(id = null) { if (loading || (hasLoaded && (!id || selectedId === id))) return; if (isDirty() && !window.confirm("Discard unsaved listing edits before loading another draft?")) return; await request(() => fetchListings({ id, accessToken: token() }), (payload, requestEpoch) => { capabilities = payload.capabilities || capabilities; hasLoaded = true; if (payload.draft) replace(payload.draft, requestEpoch); else { drafts = (payload.drafts || []).map(saveSnapshot); selectedId = id && drafts.some((draft) => draft.id === id) ? id : drafts[0]?.id || null; priceError = ""; render(); } }); }
@@ -388,11 +427,16 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     if (blockDirtyAction("Save draft before contacting Amazon production.")) return;
     const state = productionState(draft); const actionEpoch = epoch;
     if (action === "production-validate") {
-      const detailIssues = productionDetailIssues(draft.amazonProductionDetails);
-      if (Object.keys(detailIssues).length) {
+      const requirements = requirementsFor(draft); const facts = factIssues(draft);
+      if (needsFields(draft) && (!requirements || requirements.unsupported.length)) {
+        error = requirements ? detailProblems(draft.amazonProductionDetails, requirements)[0] : `${FIELDS_UNKNOWN} Wait a moment, or load them again.`;
+        showErrorDialog(error, requirements ? "[data-product-type]" : '[data-action="product-fields"], [data-product-type]'); render(); return;
+      }
+      if (Object.keys(facts).length) {
         error = "Complete the highlighted Amazon production details before validation.";
-        const firstInvalid = Object.keys(detailIssues)[0];
-        showErrorDialog(error, `[data-production-detail="${firstInvalid}"]`);
+        const firstInvalid = [...root.querySelectorAll("[data-production-detail], [data-amazon-attribute]")].find(node => facts[factKey(node)]);
+        const { productionDetail, amazonAttribute, amazonPath } = firstInvalid?.dataset || {};
+        showErrorDialog(error, productionDetail ? `[data-production-detail="${productionDetail}"]` : `[data-amazon-attribute="${amazonAttribute}"][data-amazon-path="${amazonPath}"]`);
         render();
         return;
       }
@@ -414,6 +458,8 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       const attempt = payload.draft.amazonProduction?.attempts?.filter(a => a.action === (action === "production-submit" ? "submit" : action === "production-status" ? "reconcile" : "validate")).sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
       const issues = (attempt?.issues || []).filter(issue => String(issue.severity).toUpperCase() === "ERROR");
       if (issues.length || ["invalid", "failed"].includes(attempt?.status)) {
+        // Amazon may now ask for a field it did not list before.
+        if (action === "production-validate") staleFields.add(fieldsKey(draft));
         error = issues.map(issue => issue.message).join(" ") || "Amazon could not validate this listing. Review the production attempt issues and correct the draft.";
         showErrorDialog(error, `[data-action="${action}"]`); return;
       }
@@ -472,7 +518,25 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       counter.classList.toggle("is-over-limit", count > 9);
     }
   });
-  root.addEventListener("input", (event) => { if (event.target.matches("input[type=checkbox], input[type=radio], input[type=file]")) return; error = ""; const draft = selected(); if (!draft || loading) return; const target = event.target; if (target.dataset.field) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { [target.dataset.field]: target.value }); if (target.dataset.bullet !== undefined) { const bullets = [...draft.bullets]; bullets[Number(target.dataset.bullet)] = target.value; drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { bullets }); } if (target.dataset.productionDetail) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { amazonProductionDetails: { ...draft.amazonProductionDetails, [target.dataset.productionDetail]: target.value } }); if (target.dataset.price !== undefined) { priceInput = target.value; const amount = Number(target.value); priceError = !target.value.trim() || !Number.isFinite(amount) || amount <= 0 || amount > 10000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001 ? "Enter a valid Amazon price." : ""; if (!priceError) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { basePriceCents: Math.round(amount * 100) }); } markDirty(); updateValidation(); });
+  root.addEventListener("input", (event) => { if (event.target.matches("input[type=checkbox], input[type=radio], input[type=file]")) return; error = ""; const draft = selected(); if (!draft || loading) return; const target = event.target; if (target.dataset.field) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { [target.dataset.field]: target.value }); if (target.dataset.bullet !== undefined) { const bullets = [...draft.bullets]; bullets[Number(target.dataset.bullet)] = target.value; drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { bullets }); } if (target.dataset.productionDetail) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { amazonProductionDetails: { ...draft.amazonProductionDetails, [target.dataset.productionDetail]: target.value } }); if (target.dataset.amazonAttribute) { const { amazonAttribute, amazonPath } = target.dataset; const { attributes = {}, ...details } = draft.amazonProductionDetails; drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { amazonProductionDetails: { ...details, attributes: { ...attributes, [amazonAttribute]: { ...attributes[amazonAttribute], [amazonPath]: target.value } } } }); } if (target.matches("[data-product-type-search]")) typeSearches.set(draft.id, target.value); if (target.dataset.price !== undefined) { priceInput = target.value; const amount = Number(target.value); priceError = !target.value.trim() || !Number.isFinite(amount) || amount <= 0 || amount > 10000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001 ? "Enter a valid Amazon price." : ""; if (!priceError) drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { basePriceCents: Math.round(amount * 100) }); } markDirty(); updateValidation(); });
+  root.addEventListener("click", event => {
+    const action = event.target.closest("[data-action]")?.dataset.action; const draft = selected();
+    if (!draft || loading) return;
+    if (action === "product-types") void loadSuggestions(draft);
+    if (action === "product-fields") void loadFields(draft);
+  });
+  root.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || loading || !event.target.matches("[data-product-type-search]")) return;
+    event.preventDefault();
+    const draft = selected(); if (draft && !typeSuggestions.get(draft.id)?.loading) void loadSuggestions(draft);
+  });
+  root.addEventListener("change", event => {
+    const draft = selected();
+    if (!draft || loading || !event.target.matches("[data-product-type]")) return;
+    drafts[drafts.indexOf(draft)] = applyDraftChanges(draft, { amazonProductionDetails: changeProductType(draft.amazonProductionDetails, event.target.value, draft.etsyListingId) });
+    render();
+    root.querySelector("[data-product-type]")?.focus({ preventScroll: true });
+  });
   root.addEventListener("change", (event) => {
     const draft = selected();
     if (!draft || loading || !event.target.matches("[data-production-sku]")) return;
@@ -567,5 +631,5 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       }
     }
   }
-  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, open: (id = null) => load(id), refresh, reset() { resultDialog = null; const pendingPhotos = photoReview; photoReview = null; pendingPhotos?.resolve(false); const pendingOffer = offerReview; offerReview = null; pendingOffer?.resolve(null); offers.clear(); chosenSkus.clear(); validationDrafts.clear(); promptEditor = null; revealedAmazonDrafts.clear(); epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; loading = false; render(); } };
+  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, open: (id = null) => load(id), refresh, reset() { resultDialog = null; const pendingPhotos = photoReview; photoReview = null; pendingPhotos?.resolve(false); const pendingOffer = offerReview; offerReview = null; pendingOffer?.resolve(null); offers.clear(); typeSuggestions.clear(); typeSearches.clear(); typeFields.clear(); chosenSkus.clear(); validationDrafts.clear(); promptEditor = null; revealedAmazonDrafts.clear(); epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; loading = false; render(); } };
 }

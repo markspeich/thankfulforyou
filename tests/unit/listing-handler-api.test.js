@@ -19,6 +19,17 @@ describe("listing preparation API", () => {
     const res = response(); await createListingsHandler(deps)({ method: "POST", body: { action: "submitAmazon", id: "draft-1" } }, res);
     expect(res).toMatchObject({ statusCode: 409, body: { error: "Amazon submission is not available yet." } });
   });
+  it("reads product types and their fields for a draft, and locks the type once sent", async () => {
+    const production = { configured: () => true, describe: vi.fn(), suggestProductTypes: vi.fn(async () => [{ name: "NAME_TAG", label: "Name Tag" }]), describeProductType: vi.fn(async () => ({ fields: [] })), submittedSku: vi.fn(async () => "SENT") };
+    const handler = createListingsHandler({ ...deps, productionService: production });
+    let res = response(); await handler({ method: "GET", query: { view: "amazonProductTypes", title: "Name tag" } }, res);
+    expect(res.body.types[0].name).toBe("NAME_TAG");
+    res = response(); await handler({ method: "GET", query: { view: "amazonProductFields", draftId: "draft-1", productType: "NAME_TAG", fields: "material,../x" } }, res);
+    expect(production.describeProductType).toHaveBeenCalledWith({ workspaceId: "workspace-1", draft, productType: "NAME_TAG", include: ["material"] });
+    deps.store.updateDraft.mockImplementation(async ({ isTypeLocked }) => { expect(await isTypeLocked(draft)).toBe(true); return draft; });
+    res = response(); await handler({ method: "PATCH", body: { id: "draft-1", revision: 3, changes: {} } }, res);
+    expect(res.statusCode).toBe(200);
+  });
   it("does not expose draft data before authenticating", async () => {
     deps.resolveAuth.mockRejectedValue(Object.assign(new Error("Authentication required."), { statusCode: 401, expose: true }));
     const res = response();
