@@ -4,7 +4,8 @@ import { createListingsWorkspace } from "./listings-workspace.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const AMAZON_ROUTE_PREFIX = "amazon:";
-const DRAFTS_ROUTE = "drafts";
+// The import form used to live here; old bookmarks open the Listings table.
+const RETIRED_DRAFTS_ROUTE = "drafts";
 const ETSY_RETURN_KEY = "listings-etsy-reconnect";
 const SOURCE_NAMES = { shipstation: "ShipStation", etsy: "Etsy", amazon: "Amazon" };
 
@@ -93,9 +94,9 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   root.innerHTML = `
     <section class="catalog-view catalog-list" data-view="catalog" aria-label="Listings"></section>
     <section class="catalog-view" data-view="amazon" aria-label="Live Amazon listing" hidden></section>
-    <div class="catalog-draft-view" data-view="draft" hidden><div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div><div data-editor></div></div>`;
+    <div class="catalog-draft-view" data-view="draft" hidden><h1 class="catalog-visually-hidden">Amazon draft</h1><div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div><div data-editor></div></div>`;
   const views = Object.fromEntries([...root.querySelectorAll("[data-view]")].map((node) => [node.dataset.view, node]));
-  const editor = createEditor({ root: root.querySelector("[data-editor]"), getAccessToken, onAccessToken, onAuthenticationRequired, onSelect: (id) => { itemId = id; onSelect(id); } });
+  const editor = createEditor({ root: root.querySelector("[data-editor]"), getAccessToken, onAccessToken, onAuthenticationRequired });
 
   let itemId = null;
   let catalog = null;
@@ -142,7 +143,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     for (const [name, node] of Object.entries(views)) node.hidden = name !== view;
     if (view === "catalog") { renderCatalog(); void loadCatalog(); }
     if (view === "amazon") void loadAmazonListing(itemId.slice(AMAZON_ROUTE_PREFIX.length));
-    if (view === "draft") void editor.open(itemId === DRAFTS_ROUTE ? null : itemId);
+    if (view === "draft") void editor.open(itemId);
   }
 
   async function loadCatalog() {
@@ -255,7 +256,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       <p class="catalog-empty" data-empty hidden></p><p class="catalog-count" data-count role="status"></p></div>` : catalogError ? "" : '<p class="catalog-empty" role="status">Loading listings...</p>';
     const searchFocused = document.activeElement?.matches?.("[data-search]") && views.catalog.contains(document.activeElement);
     views.catalog.innerHTML = `<header class="catalog-header"><div><h1>Listings</h1><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>
-      <div class="catalog-actions"><button type="button" class="catalog-button" data-route="${DRAFTS_ROUTE}">Import Etsy link</button><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><button type="button" class="catalog-button is-primary" data-action="refresh">Refresh</button></div></header>${notices()}${table}`;
+      <div class="catalog-actions"><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><button type="button" class="catalog-button is-primary" data-action="refresh">Refresh</button></div></header>${notices()}${table}`;
     if (catalog) renderRows();
     const scroller = views.catalog.querySelector("[data-table-scroll]");
     if (scroller) scroller.scrollTop = tableScroll;
@@ -393,7 +394,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   return {
     get selectedId() { return itemId; },
     isLoaded: () => Boolean(catalog) || editor.isLoaded(),
-    open(id = null) { itemId = id || null; show(); },
+    open(id = null) { itemId = id && id !== RETIRED_DRAFTS_ROUTE ? id : null; show(); },
     async refresh() { await Promise.all([catalog && !busy ? loadCatalog() : null, editor.refresh()]); },
     reset() {
       epoch += 1;

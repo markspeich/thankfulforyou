@@ -69,20 +69,6 @@ test("Listings shows a dismissible dialog for generation quota errors without lo
   await expect(page.locator(".listings-status")).toContainText("Gemini's rate limit, quota or prepaid credit has been reached.");
 });
 
-test("Listings workspace shows a disconnected preparation state", async ({ page }) => {
-  await page.addInitScript(() => {
-    window.__APP_CONFIG__ = { supabaseUrl: "https://example.supabase.co", supabaseAnonKey: "anon-key" };
-    window.__TFU_TEST_SUPABASE_CLIENT__ = { auth: { getSession: async () => ({ data: { session: { access_token: "token-1", user: { id: "user-1" } } }, error: null }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) } };
-  });
-  await page.route("**/api/batch-session", (route) => route.fulfill({ json: { operator: { id: "user-1" }, workspace: { id: "workspace-1" }, batch: { id: "batch-1", workspaceId: "workspace-1" } } }));
-  await page.route("**/api/production-batch?batchId=batch-1", (route) => route.fulfill({ json: { batch: { id: "batch-1", workspaceId: "workspace-1" }, orderItems: [] } }));
-  await page.route("**/api/listings", (route) => route.fulfill({ json: { drafts: [], capabilities: { amazon: false, copyGeneration: false, imagePreparation: false } } }));
-  await page.goto("/listings/drafts");
-  await expect(page.getByRole("heading", { name: "Listings" })).toBeVisible();
-  await expect(page.getByText("Amazon submission is unavailable", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Import Etsy listing" })).toBeVisible();
-});
-
 test("Listings saves only edited copy and keeps typing focus", async ({ page }) => {
   let draft = { id: "draft-1", revision: 2, sourceTitle: "Quoted \"source\"", title: "Original", description: "Description", bullets: ["One", "", "", "", ""], basePriceCents: 1999, facts: {}, warnings: [], copyApproved: true, images: [{ id: "image-1", url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", kind: "original", selected: true, main: true, approved: true }] };
   await page.addInitScript(() => { window.__APP_CONFIG__ = { supabaseUrl: "https://example.supabase.co", supabaseAnonKey: "anon-key" }; window.__TFU_TEST_SUPABASE_CLIENT__ = { auth: { getSession: async () => ({ data: { session: { access_token: "token-1", user: { id: "user-1" } } }, error: null }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) } }; });
@@ -102,17 +88,6 @@ test("Listings saves only edited copy and keeps typing focus", async ({ page }) 
   await expect(page.locator("[data-field=title]")).toHaveValue("First \"quoted\"");
   await expect(page.locator("[data-price]")).toHaveValue("21.50");
   await expect(page.locator("[data-copy-approved]")).not.toBeChecked();
-});
-
-test("Listings keeps the import error visible when Etsy import fails", async ({ page }) => {
-  await page.addInitScript(() => { window.__APP_CONFIG__ = { supabaseUrl: "https://example.supabase.co", supabaseAnonKey: "anon-key" }; window.__TFU_TEST_SUPABASE_CLIENT__ = { auth: { getSession: async () => ({ data: { session: { access_token: "token-1", user: { id: "user-1" } } }, error: null }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) } }; });
-  await page.route("**/api/batch-session", (route) => route.fulfill({ json: { operator: { id: "user-1" }, workspace: { id: "workspace-1" }, batch: { id: "batch-1", workspaceId: "workspace-1" } } }));
-  await page.route("**/api/production-batch?batchId=batch-1", (route) => route.fulfill({ json: { batch: { id: "batch-1", workspaceId: "workspace-1" }, orderItems: [] } }));
-  await page.route("**/api/listings", (route) => route.request().method() === "POST" ? route.fulfill({ status: 422, json: { error: "That Etsy listing is not available." } }) : route.fulfill({ json: { drafts: [], capabilities: { amazon: false, copyGeneration: false, imagePreparation: false } } }));
-  await page.goto("/listings/drafts");
-  await page.getByLabel("Etsy listing URL or ID").fill("not-a-listing");
-  await page.getByRole("button", { name: "Import Etsy listing" }).click();
-  await expect(page.getByRole("alert")).toHaveText("That Etsy listing is not available.");
 });
 
 test("pending generation shows a modal until completion and restores focus", async ({ page }) => {

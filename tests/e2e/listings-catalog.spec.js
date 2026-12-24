@@ -289,3 +289,29 @@ for (const [name, viewport] of [["desktop", { width: 1300, height: 800 }], ["pho
     await expect.poll(() => editor.evaluate((node) => node.getBoundingClientRect().bottom <= window.innerHeight + 1)).toBe(true);
   });
 }
+
+test("a draft page shows only its draft, without Etsy import controls", async ({ page }, testInfo) => {
+  await openApp(page, "/listings/draft-4");
+  await expect(page.getByRole("region", { name: "Etsy listing details" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Amazon draft", level: 1 })).toHaveCount(1);
+  await expect(page.getByLabel("Etsy listing URL or ID")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /import etsy/i })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("draft-page.png") });
+  await page.getByRole("link", { name: "Back to Listings" }).click();
+  await expect(row(page, "Doctor Reel").getByRole("link", { name: "Draft, not sent" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /import etsy/i })).toHaveCount(0);
+});
+
+test("the retired import address opens Listings", async ({ page }) => {
+  await openApp(page, "/listings/drafts");
+  await expect(row(page, "Medical Assistant Reel").getByRole("button", { name: "Create Amazon Listing" })).toBeVisible();
+});
+
+test("a draft that cannot be loaded says why", async ({ page }) => {
+  await openApp(page, "/listings");
+  await page.route("**/api/listings?id=**", (route) => route.fulfill({ status: 404, json: { error: "Listing draft not found." } }));
+  await row(page, "Doctor Reel").getByRole("link", { name: "Draft, not sent" }).click();
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "No draft open" })).toBeVisible();
+  await expect(page.locator(".listings-empty").getByRole("alert")).toHaveText("Listing draft not found.");
+});
