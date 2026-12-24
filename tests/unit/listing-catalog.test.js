@@ -176,6 +176,7 @@ describe("catalog page helpers", () => {
     const input = { products: [product("OLD")], etsyListings: [etsy("1", [])], amazonListings: [amazon("A")], drafts: [draft("d", "999")] };
     const all = buildCatalogRows(input);
     expect(filterCatalogRows(all).map((row) => row.key).sort()).toEqual(["amazon:A", "draft:d", "etsy:1"]);
+    expect(filterCatalogRows(all, { filter: "onAmazon" }).map((row) => row.key)).toEqual(["amazon:A"]);
     expect(filterCatalogRows(all, { filter: "notOnAmazon" }).map((row) => row.key)).toEqual(["etsy:1"]);
     expect(filterCatalogRows(all, { filter: "inactive" }).map((row) => row.key)).toEqual(["product:p-OLD"]);
     expect(filterCatalogRows(buildCatalogRows({ ...input, etsyComplete: false }))).toHaveLength(4);

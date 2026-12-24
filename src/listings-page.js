@@ -17,6 +17,7 @@ const TABLE_TYPE_LABELS = { none: "No customization", choices: "Choices only" };
 
 export const CATALOG_FILTERS = Object.freeze([
   { id: "all", label: "All", test: (row) => !row.isInactive },
+  { id: "onAmazon", label: "On Amazon", test: (row) => Boolean(row.amazon) },
   { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive && !row.isAddOn },
   { id: "drafts", label: "Drafts", test: (row) => !row.amazon && Boolean(row.draft) },
   { id: "attention", label: "Needs attention", test: (row) => row.needsAttention },

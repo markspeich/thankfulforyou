@@ -57,6 +57,11 @@ test("lists products with marketplace status, filters, and search", async ({ pag
   await page.screenshot({ path: testInfo.outputPath("listings.png"), fullPage: true });
   await page.getByRole("button", { name: "Needs matching 1" }).click();
   await expect(page.getByText("Showing 1 of 6 products")).toBeVisible();
+  await page.getByRole("button", { name: "On Amazon 3", exact: true }).click();
+  await expect(page.getByText("Showing 3 of 6 products")).toBeVisible();
+  await expect(row(page, "LVN Badge Reel")).toContainText("Not buyable");
+  await expect(row(page, "Doctor Reel")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("on-amazon.png") });
   await page.getByRole("button", { name: "All 5" }).click();
   const search = page.getByRole("searchbox", { name: "Search product or SKU" });
   await search.pressSequentially("reel teach");
