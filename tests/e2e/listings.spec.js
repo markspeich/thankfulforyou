@@ -118,14 +118,14 @@ test("invalid price survives blocked actions and recovers after correction", asy
   await mountIsolatedWorkspace(page);
   await page.route("**/api/listings", route => route.fulfill({ json: { drafts: [{ ...testDraft(), copyApproved: false }], capabilities: { copyGeneration: true } } }));
   await page.evaluate(() => window.listingTest.open());
-  await page.getByLabel("Base price (USD)", { exact: true }).fill("0");
+  await page.getByLabel("Amazon price (USD)", { exact: true }).fill("0");
   await page.getByRole("button", { name: "Generate copy", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Listing request failed" })).toBeVisible();
   await page.getByRole("button", { name: "OK", exact: true }).click();
-  await expect(page.getByLabel("Base price (USD)", { exact: true })).toHaveValue("0");
+  await expect(page.getByLabel("Amazon price (USD)", { exact: true })).toHaveValue("0");
   await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save draft", exact: true })).toBeDisabled();
-  await page.getByLabel("Base price (USD)", { exact: true }).fill("19.99");
+  await page.getByLabel("Amazon price (USD)", { exact: true }).fill("19.99");
   await expect(page.locator(".listings-status")).not.toHaveClass(/is-error/);
   await expect(page.getByText("Saved draft", { exact: true })).toBeVisible();
 });

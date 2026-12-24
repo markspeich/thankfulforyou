@@ -12,7 +12,7 @@ This first phase prepares saved drafts. It does not create, update, or activate 
 
 1. Open **Listings** and paste an Etsy listing URL or numeric ID from the connected shop.
 2. Review the imported facts and photos. Reimporting the same listing opens its saved draft.
-3. Edit the title, description, and five bullet points. The default price is **$19.99 for the topper only**. Reel surcharges belong in the Amazon customization template.
+3. Edit the title, description, and five bullet points. The default price is **$19.99 for the topper only**. The default quantity is **500**. Reel surcharges belong in the Amazon customization template. Neither is sent when the listing is created; use **Put on sale** after its customization is set up in Seller Central.
 4. Select the gallery images and main image. If configured, prepare a white-background image; otherwise upload a prepared replacement. Check lettering, product contours, and clear straps before approving an image.
 5. Save edits, then approve the reviewed copy and images. Content or image-role changes require renewed approval.
 

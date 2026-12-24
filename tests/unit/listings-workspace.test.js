@@ -66,6 +66,7 @@ describe("listings workspace helpers", () => {
       partNumber: "TFY-4357670739",
       specialFeature: "Personalized",
       closureType: "Clip",
+      quantity: 500,
     });
     expect(changed.amazonProductionDetails).toMatchObject({ manufacturer: "Thankful For You LLC", packageWeightOunces: 1.1 });
   });

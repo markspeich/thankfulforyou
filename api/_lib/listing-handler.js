@@ -1,6 +1,6 @@
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { resolveProductionBatchAuth } from "./production-batch-auth.js";
-import { cleanCopyPrompt, createListingStore, listingError, parseEtsyListingSource } from "./listing-store.js";
+import { cleanCopyPrompt, createListingStore, draftQuantity, listingError, parseEtsyListingSource } from "./listing-store.js";
 import { getListingCapabilities, generateListingCopy, prepareListingImage, ListingProviderError } from "./listing-providers.js";
 import { createListingImportService } from "./listing-import-service.js";
 import { getEtsyConnectionCredentials } from "./etsy-connection-store.js";
@@ -67,6 +67,19 @@ export function createListingsHandler({
         if (!draft) return draft;
         return { ...draft, ...(sandbox ? { amazonSandbox: await sandbox.describe({workspaceId,draft}) } : {}), ...(production ? { amazonProduction: await production.describe({workspaceId,draft}) } : {}) };
       };
+      // The draft must be on Amazon before it can have a price and stock there.
+      const requireSubmitted = async (id) => {
+        if (!production) throw listingError(409, "Amazon production credentials are not configured.");
+        const draft = await store.getDraft({ workspaceId, id });
+        if (!draft) throw listingError(404, "Listing draft not found.");
+        const sku = await production.submittedSku({ workspaceId, draft });
+        if (!sku) throw listingError(409, "This draft has not been sent to Amazon yet. Create the listing first.");
+        return { draft, sku };
+      };
+      if (req.method === "GET" && req.query?.view === "amazonOffer") {
+        const { sku } = await requireSubmitted(req.query.draftId);
+        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku }) });
+      }
       if (req.method === "GET") {
         if (req.query?.setting === "copyPrompt") return res.status(200).json({ prompt: await store.getCopyPrompt({ workspaceId }) });
         const id = typeof req.query?.id === "string" ? req.query.id.trim() : "";
@@ -114,6 +127,11 @@ export function createListingsHandler({
         if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
         await production.run({ workspaceId, draft, action: productionAction, confirmed: payload.confirmProduction === true, sku: typeof payload.sku === "string" ? payload.sku : null });
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({workspaceId,id:draft.id})) });
+      }
+      if (payload.action === "prepareAmazonOffer") {
+        const { draft, sku } = await requireSubmitted(payload.id);
+        if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
+        return res.status(200).json({ offer: await changes().prepareOffer({ workspaceId, userId, sku, priceCents: draft.basePriceCents, quantity: draftQuantity(draft.amazonProductionDetails) }) });
       }
       const imageAction = { previewAmazonImages: "validate_images", sendAmazonImages: "submit_images" }[payload.action];
       if (imageAction) {

@@ -1,11 +1,11 @@
 // Changes to live Amazon listings. Any member prepares a change; only a confirmer sends it.
 // Every step reads the listing again, so what is confirmed is what Amazon has at that moment.
 import { createAmazonListingChangeStore } from "./amazon-listing-change-store.js";
-import { attributeNames, buildChanges, buildPatches, isApplied, priceProblem, readEditableFields, rebaseChanges, willStartSelling } from "./amazon-listing-fields.js";
+import { attributeNames, buildChanges, buildPatches, isApplied, isOfferChange, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, willStartSelling } from "./amazon-listing-fields.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
-import { normalizeAmazonDetail } from "./listing-catalog.js";
+import { amazonProblemEntries, normalizeAmazonDetail } from "./listing-catalog.js";
 import { listingError } from "./listing-store.js";
 
 const SENDING_TIMEOUT_MS = 5 * 60_000;
@@ -84,9 +84,61 @@ export function createAmazonListingChangeService({
     };
   }
 
+  async function prepareItem({ workspaceId, userId, client, live, fields }) {
+    const { item, productType, title } = live;
+    const { sku } = item;
+    const changes = buildChanges(item, fields);
+    if (!changes.length) throw listingError(422, "Amazon already has these values, so there is nothing to change.");
+    assertPrice(item, changes);
+    const preview = await client.previewPatches({ sku, productType, patches: buildPatches(item, changes) });
+    const names = new Set(attributeNames(changes));
+    const related = preview.issues.filter((issue) => issue.attributeNames.some((name) => names.has(name)));
+    const refused = related.filter((issue) => issue.severity === "ERROR");
+    if (!["VALID", "ACCEPTED"].includes(preview.status) || refused.length) {
+      const reasons = (refused.length ? refused : preview.issues.filter((issue) => issue.severity === "ERROR")).map((issue) => issue.message);
+      throw listingError(422, `Amazon would not accept this change. Nothing was sent. ${[...new Set(reasons)].slice(0, 5).join(" ") || "Amazon gave no reason. Try again in a few minutes."}`);
+    }
+    return store.addChange({ workspaceId, userId, sku, title, productType, changes, issues: related.map(toIssue) });
+  }
+
+  /** Where a listing's price and quantity stand: what Amazon has, what is missing, and the last change to them. */
+  async function describeOffer({ workspaceId, userId, sku, item }) {
+    const listing = normalizeAmazonDetail({ ...item, sku });
+    const { changes, canConfirm } = await describe({ workspaceId, userId, sku, item });
+    return {
+      sku, found: true, buyable: listing.buyable, priceCents: listing.regularPriceCents, quantity: listing.quantity,
+      missing: missingOffer(item), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
+      change: changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null,
+    };
+  }
+
   return {
     describe,
     recordLive,
+    /** The same, read from Amazon now. A listing Amazon is still creating is not an error. */
+    async getOffer({ workspaceId, userId, sku }) {
+      const item = await amazon().read({ sku });
+      return item ? describeOffer({ workspaceId, userId, sku, item }) : { sku, found: false };
+    },
+    /** Prepares the draft's price and quantity for a listing that has none, using the same review as any other change. */
+    async prepareOffer({ workspaceId, userId = null, sku, priceCents, quantity }) {
+      const client = amazon();
+      const live = await readLive(client, sku);
+      const wanted = { price: (priceCents / 100).toFixed(2), quantity: String(quantity) };
+      const missing = missingOffer(live.item);
+      if (!missing.length) throw listingError(409, "Amazon already has a price and quantity for this listing. Change them with Edit listing on its page.");
+      const fields = Object.fromEntries(missing.map((id) => [id, wanted[id]]));
+      const planned = buildChanges(live.item, fields);
+      const isSame = (change) => change.changes.length === planned.length && planned.every((entry) => change.changes.some((other) => other.field === entry.field && sameValue(other.after, entry.after)));
+      const offers = (await store.listChanges({ workspaceId, sku })).filter(isOfferChange);
+      if (offers.some((change) => ["sending", "accepted"].includes(change.status))) throw listingError(409, "A price or quantity was already sent and Amazon does not show it yet. If it still does not after a day, use Edit listing on the listing's page.");
+      const waiting = offers.filter((change) => change.status === "ready");
+      const kept = waiting.find(isSame);
+      if (!kept) await prepareItem({ workspaceId, userId, client, live, fields });
+      // Only the values on the draft now may still be confirmed.
+      for (const change of waiting) if (change !== kept) await store.discardChange({ workspaceId, id: change.id });
+      return describeOffer({ workspaceId, userId, sku, item: live.item });
+    },
     requireConfirmer,
     canConfirm: ({ workspaceId, userId }) => store.isConfirmer({ workspaceId, userId }),
     /** How many changes wait for a Confirm, by SKU. */
@@ -98,19 +150,7 @@ export function createAmazonListingChangeService({
     /** Checks a change with Amazon without making it, and saves it for a confirmer. */
     async prepare({ workspaceId, userId = null, sku, fields }) {
       const client = amazon();
-      const { item, productType, title } = await readLive(client, sku);
-      const changes = buildChanges(item, fields);
-      if (!changes.length) throw listingError(422, "Amazon already has these values, so there is nothing to change.");
-      assertPrice(item, changes);
-      const preview = await client.previewPatches({ sku, productType, patches: buildPatches(item, changes) });
-      const names = new Set(attributeNames(changes));
-      const related = preview.issues.filter((issue) => issue.attributeNames.some((name) => names.has(name)));
-      const refused = related.filter((issue) => issue.severity === "ERROR");
-      if (!["VALID", "ACCEPTED"].includes(preview.status) || refused.length) {
-        const reasons = (refused.length ? refused : preview.issues.filter((issue) => issue.severity === "ERROR")).map((issue) => issue.message);
-        throw listingError(422, `Amazon would not accept this change. Nothing was sent. ${[...new Set(reasons)].slice(0, 5).join(" ") || "Amazon gave no reason. Try again in a few minutes."}`);
-      }
-      const change = await store.addChange({ workspaceId, userId, sku, title, productType, changes, issues: related.map(toIssue) });
+      const change = await prepareItem({ workspaceId, userId, client, live: await readLive(client, sku), fields });
       return { changeId: change.id };
     },
     async confirm({ workspaceId, userId, id, revision, confirmed, customizationReady = false }) {

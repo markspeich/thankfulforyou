@@ -101,7 +101,9 @@ export function createListingAmazonProductionService({attempts=createProductionA
   await attempts.finish({workspaceId,id:claim.id,status,issues:remoteIssues,result});
   return {imagePreview};
  }
- return {configured,describe,runImages,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
+ // The SKU of a draft that is on Amazon, or null when it has not been sent.
+ const submittedSku=({workspaceId,draft})=>attempts.submittedSku({workspaceId,draftId:draft.id,sellerId:sellerId()});
+ return {configured,describe,runImages,submittedSku,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
   if(!['validate','submit','reconcile'].includes(action))throw listingError(400,'Unsupported production action.');
   if(action==='submit'&&confirmed!==true)throw listingError(400,'Confirm creation of a real Amazon product-only listing.');

@@ -217,6 +217,58 @@ describe("Amazon listing changes", () => {
   });
 });
 
+describe("putting a new listing on sale", () => {
+  const created = (values = {}) => { const item = listing({}, { summaries: [{ marketplaceId: US, productType: "BADGE_HOLDER", status: [] }], fulfillmentAvailability: [], ...values }); delete item.attributes.purchasable_offer; delete item.attributes.condition_type; return item; };
+  const offer = (context, values = {}) => context.service.prepareOffer({ workspaceId: "w", userId: "assistant", sku: "A 1/2", priceCents: 1999, quantity: 500, ...values });
+  const after = (row) => Object.fromEntries(row.changes.map((change) => [change.field, change.after]));
+
+  it("prepares both values with a condition, and sends them only after the tick and Confirm", async () => {
+    const context = setup({ item: created() });
+    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2" })).toMatchObject({ found: true, buyable: false, missing: ["price", "quantity"], change: null, canConfirm: true });
+    const prepared = await offer(context);
+    expect(after(context.rows[0])).toEqual({ price: 1999, quantity: 500, condition: "New" });
+    expect(prepared).toMatchObject({ canConfirm: false, change: { status: "ready", needsCustomizationCheck: true } });
+    expect(context.client.submitPatches).not.toHaveBeenCalled();
+    await expect(context.confirm(prepared.change.id)).rejects.toMatchObject({ statusCode: 422 });
+    expect(await context.confirm(prepared.change.id, { customizationReady: true })).toMatchObject({ status: "accepted" });
+    expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.path)).toEqual(expect.arrayContaining(["/attributes/purchasable_offer", "/attributes/fulfillment_availability", "/attributes/condition_type"]));
+    await expect(offer(context)).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("leaves a price or quantity Amazon already has alone, including stock set to 0 to stop sales", async () => {
+    const priced = setup({ item: listing({}, { fulfillmentAvailability: [] }) });
+    await offer(priced);
+    expect(after(priced.rows[0])).toEqual({ quantity: 500 });
+    const stopped = setup({ item: listing({}, { fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: 0 }] }) });
+    await expect(offer(stopped)).rejects.toMatchObject({ statusCode: 409 });
+    expect(stopped.client.previewPatches).not.toHaveBeenCalled();
+  });
+  it("treats stock of 0 on a listing that never had a price as not set", async () => {
+    const context = setup({ item: created({ fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: 0 }] }) });
+    await offer(context);
+    expect(after(context.rows[0])).toMatchObject({ price: 1999, quantity: 500 });
+  });
+  it("keeps one waiting change: the same values are reused and other values replace it", async () => {
+    const context = setup({ item: created() });
+    const first = await offer(context);
+    expect((await offer(context)).change.id).toBe(first.change.id);
+    const second = await offer(context, { priceCents: 2499 });
+    expect(second.change.id).not.toBe(first.change.id);
+    expect(context.rows.map((row) => row.status)).toEqual(["discarded", "ready"]);
+  });
+  it("keeps the waiting change when Amazon refuses the new values", async () => {
+    const context = setup({ item: created() });
+    await offer(context);
+    context.client.previewPatches.mockResolvedValueOnce({ status: "INVALID", issues: [] });
+    await expect(offer(context, { priceCents: 1 })).rejects.toMatchObject({ statusCode: 422 });
+    expect(context.rows.map((row) => row.status)).toEqual(["ready"]);
+  });
+  it("says so when Amazon has not made the listing yet", async () => {
+    const context = setup();
+    context.client.read.mockResolvedValue(null);
+    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2" })).toEqual({ sku: "A 1/2", found: false });
+  });
+});
+
 describe("Amazon change requests", () => {
   const call = async (body, changeService, extra = {}) => {
     const res = { setHeader() {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; } };
@@ -227,6 +279,18 @@ describe("Amazon change requests", () => {
     const confirm = vi.fn(async () => ({ status: "accepted" }));
     await call({ action: "confirmAmazonChange", id: "c", revision: 1, confirmAmazonChange: true, workspaceId: "other", userId: "other" }, { confirm });
     expect(confirm).toHaveBeenCalledWith({ workspaceId: "w", userId: "u", id: "c", revision: 1, confirmed: true, customizationReady: undefined });
+  });
+  it("puts on sale only a draft that is on Amazon, with the saved price and quantity", async () => {
+    const prepareOffer = vi.fn(async () => ({ sku: "S" }));
+    const submittedSku = vi.fn(async () => null);
+    const extra = { store: { getDraft: async () => ({ id: "d", revision: 2, basePriceCents: 2100, amazonProductionDetails: {} }) }, productionService: { configured: () => true, submittedSku } };
+    const body = { action: "prepareAmazonOffer", id: "d", revision: 2, priceCents: 1, quantity: 1, sku: "OTHER" };
+    expect((await call(body, { prepareOffer }, extra)).statusCode).toBe(409);
+    submittedSku.mockResolvedValue("S");
+    expect((await call({ ...body, revision: 1 }, { prepareOffer }, extra)).statusCode).toBe(409);
+    expect(prepareOffer).not.toHaveBeenCalled();
+    expect((await call(body, { prepareOffer }, extra)).body).toEqual({ offer: { sku: "S" } });
+    expect(prepareOffer).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", userId: "u", sku: "S", priceCents: 2100, quantity: 500 });
   });
   it.each(["submitAmazonProduction", "sendAmazonImages"])("needs the same permission for %s", async (action) => {
     const requireConfirmer = vi.fn(async () => { throw Object.assign(new Error("no"), { statusCode: 403, expose: true }); });

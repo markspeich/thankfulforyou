@@ -28,18 +28,27 @@ function cleanText(value, field, { max = 10000, allowEmpty = true } = {}) {
   if (typeof value !== "string") throw listingError(400, `${field} must be text.`);
   const text = value.trim(); if ((!allowEmpty && !text) || text.length > max) throw listingError(400, `${field} is invalid.`); return text;
 }
+const DEFAULT_QUANTITY = 500;
+/** The quantity to put on sale. Drafts saved before this setting existed have none, so they get the default. */
+export function draftQuantity(details) {
+  const quantity = details?.quantity ?? DEFAULT_QUANTITY;
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99_999) throw listingError(400, "Enter the quantity as a whole number from 1 to 99,999.");
+  return quantity;
+}
 export function normalizeAmazonProductionDetails(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw listingError(400, "amazonProductionDetails is invalid.");
   const numericFields = ["packageLengthInches", "packageWidthInches", "packageHeightInches", "packageWeightOunces"];
   const textFields = ["manufacturer", "partNumber", "specialFeature", "closureType"];
   const allowed = new Set([...numericFields, ...textFields]);
-  if (Object.keys(value).length !== allowed.size || Object.keys(value).some((key) => !allowed.has(key))) throw listingError(400, "amazonProductionDetails is invalid.");
+  const { quantity: _quantity, ...facts } = value;
+  if (Object.keys(facts).length !== allowed.size || Object.keys(facts).some((key) => !allowed.has(key))) throw listingError(400, "amazonProductionDetails is invalid.");
   const details = {};
   for (const key of numericFields) {
     if (!Number.isFinite(value[key]) || value[key] <= 0) throw listingError(400, `${key} is invalid.`);
     details[key] = value[key];
   }
   for (const key of textFields) details[key] = cleanText(value[key], key, { max: 200, allowEmpty: false });
+  details.quantity = draftQuantity(value);
   return details;
 }
 export function normalizeListingChanges(changes, ownedImages = []) {

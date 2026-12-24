@@ -131,6 +131,19 @@ export function buildChanges(item, submitted) {
   return changes;
 }
 
+// A first price brings the condition with it, so it belongs to the offer too.
+const OFFER_CHANGES = new Set(["price", "quantity", "condition"]);
+export const isOfferChange = ({ changes }) => changes.length > 0 && changes.every((change) => OFFER_CHANGES.has(change.field));
+
+/** Which of price and quantity Amazon does not have yet. A price or stock that is set, even to 0 to stop sales, is left alone. */
+export function missingOffer(item) {
+  const values = new Map(readEditableFields(item).map((field) => [field.id, field.value]));
+  const hasPrice = values.get("price") != null;
+  // Amazon can report 0 for a new listing that never had any stock.
+  const hasQuantity = values.get("quantity") != null && (values.get("quantity") !== 0 || hasPrice);
+  return [values.has("price") && !hasPrice && "price", values.has("quantity") && !hasQuantity && "quantity"].filter(Boolean);
+}
+
 /** The same changes against what Amazon has now, and whether any old value moved. */
 export function rebaseChanges(item, changes) {
   const current = new Map(readEditableFields(item).map((field) => [field.id, field.value]));

@@ -40,8 +40,13 @@ describe("listing draft behavior", () => {
     };
     const changes = normalizeListingChanges({ amazonProductionDetails: details });
     const result = applyListingChanges({ copyApproved: true, images: [] }, changes);
-    expect(changes.amazonProductionDetails).toEqual({ ...details, manufacturer: "Thankful For You", partNumber: "TFY-123", specialFeature: "Personalized", closureType: "Clip" });
+    expect(changes.amazonProductionDetails).toEqual({ ...details, manufacturer: "Thankful For You", partNumber: "TFY-123", specialFeature: "Personalized", closureType: "Clip", quantity: 500 });
     expect(result.copyApproved).toBe(true);
+  });
+  it("keeps a quantity saved with the draft and rejects one Amazon can't hold", () => {
+    const details = { packageLengthInches: 3, packageWidthInches: 2, packageHeightInches: 1, packageWeightOunces: 1.1, manufacturer: "T", partNumber: "P", specialFeature: "S", closureType: "Clip" };
+    expect(normalizeListingChanges({ amazonProductionDetails: { ...details, quantity: 25 } }).amazonProductionDetails.quantity).toBe(25);
+    for (const quantity of [0, -1, 1.5, "25", "", 100_000]) expect(() => normalizeListingChanges({ amazonProductionDetails: { ...details, quantity } })).toThrow("whole number");
   });
 
   it.each([

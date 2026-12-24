@@ -50,6 +50,9 @@ export async function fetchAlerts({ accessToken = null } = {}) {
 export async function fetchDraftCustomization({ draftId, accessToken = null }) {
   return responseJson(await fetch(`/api/listings?view=customization&draftId=${encodeURIComponent(draftId)}`, { headers: headers(accessToken) }), "Unable to load the customization type.");
 }
+export async function fetchAmazonOffer({ draftId, accessToken = null }) {
+  return responseJson(await fetch(`/api/listings?view=amazonOffer&draftId=${encodeURIComponent(draftId)}`, { headers: headers(accessToken) }), "Unable to read the price and stock from Amazon.");
+}
 export async function runCatalogAction({ accessToken = null, ...payload }) {
   return responseJson(await fetch("/api/listings", { method: "POST", headers: headers(accessToken, { "Content-Type": "application/json" }), body: JSON.stringify(payload) }), "Unable to update listings.");
 }
