@@ -201,17 +201,14 @@ test("copy confirmation supports Cancel and Escape without making a request", as
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Reviewed title");
 });
 
-test("source stays read-only and Generate copy reveals Amazon below the button", async ({ page }) => {
+test("source stays read-only and the Amazon part shows before any copy is generated", async ({ page }) => {
   await mountIsolatedWorkspace(page);
   await page.route("**/api/listings", route => route.fulfill({ json: { drafts: [{ ...testDraft(), sourceDescription: "Original Etsy description", bullets: ["", "", "", "", ""] }], capabilities: { copyGeneration: true } } }));
   await page.evaluate(() => window.listingTest.open());
   const source = page.getByRole("region", { name: "Etsy listing details" });
-  const amazon = page.getByRole("region", { name: "Amazon listing details", includeHidden: true });
+  const amazon = page.getByRole("region", { name: "Amazon listing details" });
   await expect(source).toContainText("Original Etsy description");
   await expect(source.locator("input, textarea, button, [contenteditable=true]")).toHaveCount(0);
-  await expect(amazon).toBeHidden();
-  await page.getByRole("button", { name: "Generate copy", exact: true }).click();
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(amazon).toBeVisible();
   const order = await page.locator(".listings-editor-body").evaluate(el => Array.from(el.children).map(child => child.className));
   expect(order[0]).toBe("listings-etsy-card");

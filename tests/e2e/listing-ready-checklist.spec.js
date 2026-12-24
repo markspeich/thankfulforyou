@@ -57,6 +57,14 @@ test("the list follows the draft and leads to what is missing", async ({ page },
   await page.screenshot({ path: testInfo.outputPath("before.png"), fullPage: true });
 });
 
+test("a new draft without copy shows the list and the product type right away", async ({ page }, testInfo) => {
+  await mount(page, draft({ bullets: ["", "", "", "", ""], copyApproved: false, images: [{ id: "i1", url: "https://example.com/image.jpg", selected: true, main: true, approved: false }] }));
+  await expect(line(page, "copy")).toContainText("Add 5 more bullets.");
+  await expect(page.getByLabel(/^Product type/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Validate with Amazon" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("new-draft.png"), fullPage: true });
+});
+
 test("a long title does not stop creation", async ({ page }) => {
   await mount(page, draft({ title: "a".repeat(90), amazonProduction: { sku: "sku", localIssues: [], attempts: [attempt("checked")] } }));
   await expect(line(page, "copy")).toContainText("90 characters");

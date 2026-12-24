@@ -942,7 +942,7 @@ For batch Etsy order sessions, the preferred workflow is:
 
 - Listing copy replacement and image preparation confirmations must use accessible in-app dialogs matching the app dialog styling, with explicit action and Cancel buttons, Escape dismissal, and focus restoration. Do not use browser-level confirmation prompts for these actions.
 
-- Listings preparation uses a top, entirely read-only Etsy source card (title, description, original images, and source facts), then Generate copy, then an Amazon details card containing editable copy, gallery review, approvals, save, and sandbox controls. Hide the Amazon card for newly imported listings until Generate copy is pressed; already-generated saved copy remains accessible when reopening its draft.
+- Listings preparation uses a top, entirely read-only Etsy source card (title, description, original images, and source facts), then Generate copy, then an Amazon details card containing editable copy, gallery review, approvals, save, and sandbox controls. The Amazon card shows as soon as a draft opens, before any copy is generated (changed December 24, 2026; it used to stay hidden until Generate copy was pressed), so the product type, details, and checklist can be used first.
 - The Amazon details card must present copy, gallery review, and sandbox controls as flat sections within the main card, without nested card borders, backgrounds, or inset padding. Use headings and spacing to distinguish sections.
 
 - Selecting a main listing image or changing gallery/copy approval checkboxes must preserve page and editor scroll position and keyboard focus.

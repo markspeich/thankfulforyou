@@ -291,7 +291,7 @@ for (const [name, viewport] of [["desktop", { width: 1300, height: 800 }], ["pho
     await page.goto("/listings/draft-4");
     const editor = page.locator("[data-editor] .listings-editor");
     await expect(editor).toBeVisible();
-    await page.locator("[data-editor]").hover({ position: { x: 20, y: 40 } });
+    await editor.getByRole("heading", { name: "Etsy listing details" }).hover();
     await page.mouse.wheel(0, 20_000);
     await expect.poll(() => editor.evaluate((node) => node.getBoundingClientRect().bottom <= window.innerHeight + 1)).toBe(true);
   });
