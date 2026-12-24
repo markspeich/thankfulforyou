@@ -193,6 +193,25 @@ export function buildPatches(item, changes) {
   });
 }
 
+const SELECTORS = ["marketplace_id", "audience", "currency", "fulfillment_channel_code"];
+/**
+ * The same patches for Amazon's check-only mode, which refuses a merge (HTTP 400, InvalidInput).
+ * Each merge becomes the whole attribute as it will be afterward. Never send these for real:
+ * replacing would undo anything that changed on Amazon in between.
+ */
+export function toPreviewPatches(item, patches) {
+  return patches.map((patch) => {
+    if (patch.op !== "merge") return patch;
+    const entries = structuredClone(list(item.attributes?.[patch.path.split("/").at(-1)]));
+    for (const update of patch.value) {
+      const index = entries.findIndex((entry) => SELECTORS.every((key) => entry[key] === undefined || update[key] === undefined || entry[key] === update[key]));
+      const merged = Object.fromEntries(Object.entries({ ...entries[index], ...update }).filter(([, value]) => value !== null));
+      if (index < 0) entries.push(merged); else entries[index] = merged;
+    }
+    return { ...patch, op: "replace", value: entries };
+  });
+}
+
 export const attributeNames = (changes) => changes.map((change) => (change.field === "condition" ? "condition_type" : FIELDS.get(change.field)?.attribute)).filter(Boolean);
 
 /** Whether Amazon now has the new value. */

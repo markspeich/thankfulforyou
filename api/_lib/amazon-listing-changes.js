@@ -1,7 +1,7 @@
 // Changes to live Amazon listings. Any member prepares a change; only a confirmer sends it.
 // Every step reads the listing again, so what is confirmed is what Amazon has at that moment.
 import { createAmazonListingChangeStore } from "./amazon-listing-change-store.js";
-import { attributeNames, buildChanges, buildPatches, isApplied, isOfferChange, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, willStartSelling } from "./amazon-listing-fields.js";
+import { attributeNames, buildChanges, buildPatches, isApplied, isOfferChange, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, toPreviewPatches, willStartSelling } from "./amazon-listing-fields.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
@@ -90,7 +90,7 @@ export function createAmazonListingChangeService({
     const changes = buildChanges(item, fields);
     if (!changes.length) throw listingError(422, "Amazon already has these values, so there is nothing to change.");
     assertPrice(item, changes);
-    const preview = await client.previewPatches({ sku, productType, patches: buildPatches(item, changes) });
+    const preview = await client.previewPatches({ sku, productType, patches: toPreviewPatches(item, buildPatches(item, changes)) });
     const names = new Set(attributeNames(changes));
     const related = preview.issues.filter((issue) => issue.attributeNames.some((name) => names.has(name)));
     const refused = related.filter((issue) => issue.severity === "ERROR");

@@ -31,7 +31,7 @@ describe("production listing client", () => {
   it("sends a reviewed change for a SKU with spaces, and previews it without saving", async()=>{
     const {client,fetchImpl}=setup(response({status:"VALID",issues:[]}),response({status:"ACCEPTED",issues:[]}));
     const change={sku:"LVN 1/2",productType:"BADGE_HOLDER",patches:[{op:"replace",path:"/attributes/material",value:[{value:"Acrylic"}]},...["recommended_uses_for_product","subject_character"].map((name)=>({op:"replace",path:`/attributes/${name}`,value:[{value:"Dental"}]})),{op:"merge",path:"/attributes/fulfillment_availability",value:[{quantity:4}]}]};
-    await client.previewPatches(change); await client.submitPatches(change);
+    await client.previewPatches({...change,patches:change.patches.map((patch)=>({...patch,op:"replace"}))}); await client.submitPatches(change);
     const [preview,send]=fetchImpl.mock.calls.slice(1);
     expect(new URL(preview[0]).searchParams.get("mode")).toBe("VALIDATION_PREVIEW");
     expect(send[0]).toContain("/LVN%201%2F2?");
@@ -45,6 +45,15 @@ describe("production listing client", () => {
     await expect((async()=>client.submitPatches({sku:"A",productType:"BADGE_HOLDER",patches:[patch]}))()).rejects.toMatchObject({statusCode:422});
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+  it("never sends a merge to Amazon's check-only mode, which refuses it",async()=>{
+    const {client,fetchImpl}=setup();
+    await expect((async()=>client.previewPatches({sku:"A",productType:"BADGE_HOLDER",patches:[{op:"merge",path:"/attributes/purchasable_offer",value:[{}]}]}))()).rejects.toMatchObject({statusCode:422});
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+  it('says nothing Amazon wrote about a credentials failure',async()=>{
+    const {client}=setup(response({errors:[{code:'Unauthorized',message:'token detail'}]},403));
+    await expect(client.submit({sku:'TFY-1',payload})).rejects.toMatchObject({message:expect.not.stringContaining('token detail')});
+  });
   it('omits preview-only identifiers when creating a listing',async()=>{
     const {client,fetchImpl}=setup(response({status:'ACCEPTED',issues:[]}));
     await client.submit({sku:'TFY-1',payload});
@@ -52,9 +61,9 @@ describe("production listing client", () => {
     expect(query.get('includedData')).toBe('issues');
     expect(query.has('mode')).toBe(false);
   });
-  it('reports HTTP status and safe Amazon error codes without raw response details',async()=>{
-    const {client}=setup(response({errors:[{code:'InvalidInput',message:'secret-token'}]},400));
-    await expect(client.submit({sku:'TFY-1',payload})).rejects.toMatchObject({message:'Amazon submission failed (HTTP 400; InvalidInput). Review the request and Amazon requirements before trying again.'});
+  it('reports HTTP status and safe Amazon error codes and why it refused, without credentials',async()=>{
+    const {client}=setup(response({errors:[{code:'InvalidInput',message:`Merge is not supported for ${env.AMAZON_PRODUCTION_SELLER_ID} Atza|abc.def`}],other:'must not expose'},400));
+    await expect(client.submit({sku:'TFY-1',payload})).rejects.toMatchObject({message:'Amazon submission failed (HTTP 400; InvalidInput). Amazon says: Merge is not supported for [hidden] [hidden]. Review the request and Amazon requirements before trying again.'});
   });
   it("requires isolated production credentials and seller ID", () => {
     expect(hasAmazonProductionConfig(env)).toBe(true);

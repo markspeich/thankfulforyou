@@ -78,6 +78,14 @@ async function boundedJson(response, maximumBytes = MAX_RESPONSE_BYTES) {
   }
 }
 
+// Why Amazon refused a request, in its words. Only for rejected input: other failures can be about credentials.
+function rejectionReasons(body, env) {
+  const secrets = CONFIG_KEYS.map((key) => configuredValue(env, key)).filter(Boolean);
+  const reasons = (Array.isArray(body?.errors) ? body.errors : []).flatMap((error) => [error?.message, error?.details]).filter((value) => typeof value === "string" && value.trim())
+    .map((value) => secrets.reduce((text, secret) => text.replaceAll(secret, "[hidden]"), value).replace(/Atz[a-z]\|\S+/g, "[hidden]").replace(/\s+/g, " ").trim().slice(0, 300));
+  return [...new Set(reasons)].slice(0, 3);
+}
+
 function normalizedIssues(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_ISSUES) return null;
@@ -149,10 +157,12 @@ const PATCH_OPS = new Map(Object.entries({
   purchasable_offer: ["merge"],
   fulfillment_availability: ["merge"],
 }));
-function listingPatch({ productType, patches }) {
+// Amazon's check-only mode refuses a merge, so a check sends the whole attribute instead.
+const PREVIEW_PATCH_OPS = new Map([...PATCH_OPS].map(([name, ops]) => [name, ops.map((op) => (op === "merge" ? "replace" : op))]));
+function listingPatch({ productType, patches }, allowedOps = PATCH_OPS) {
   if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(patches) || !patches.length
     || new Set(patches.map((patch) => patch?.path)).size !== patches.length
-    || patches.some((patch) => !PATCH_OPS.get(/^\/attributes\/([a-z_]+)$/.exec(patch?.path || "")?.[1])?.includes(patch.op) || !Array.isArray(patch.value) || !patch.value.length)) throw new AmazonProductionError({ statusCode: 422 });
+    || patches.some((patch) => !allowedOps.get(/^\/attributes\/([a-z_]+)$/.exec(patch?.path || "")?.[1])?.includes(patch.op) || !Array.isArray(patch.value) || !patch.value.length)) throw new AmazonProductionError({ statusCode: 422 });
   return { productType, patches: patches.map(({ op, path, value }) => ({ op, path, value })) };
 }
 
@@ -275,10 +285,11 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
       const body = await boundedJson(response);
       if (!response.ok) {
         const codes = (Array.isArray(body?.errors) ? body.errors : []).map(error => error?.code).filter(code => typeof code === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(code)).slice(0,5);
+        const reasons = [400, 413, 415, 422].includes(response.status) ? rejectionReasons(body, env).map((reason) => (/[.!?]$/.test(reason) ? reason : `${reason}.`)) : [];
         const operation = get ? 'SKU lookup' : preview ? 'validation' : 'submission';
         const uncertain = submission && response.status >= 500;
         const nextStep = uncertain ? 'Check listing status before submitting again.' : response.status === 403 || response.status === 401 ? 'Check the production app authorization and Product Listing role.' : response.status === 429 ? 'Wait briefly before trying again.' : 'Review the request and Amazon requirements before trying again.';
-        throw new AmazonProductionError({ statusCode: response.status === 429 ? 429 : response.status >= 500 ? 502 : response.status, uncertain, message: `Amazon ${operation} failed (HTTP ${response.status}${codes.length ? '; '+codes.join(', ') : ''}). ${nextStep}` });
+        throw new AmazonProductionError({ statusCode: response.status === 429 ? 429 : response.status >= 500 ? 502 : response.status, uncertain, message: `Amazon ${operation} failed (HTTP ${response.status}${codes.length ? '; '+codes.join(', ') : ''}). ${reasons.length ? `Amazon says: ${reasons.join(' ')} ` : ''}${nextStep}` });
       }
       const result = get ? normalizeGet(body, response, sku) : normalizePut(body, response, sku);
       if (!result) throw new AmazonProductionError({ statusCode: 502, uncertain: submission });
@@ -377,7 +388,7 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     submit: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", submission: true }),
     previewImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", preview: true }),
     submitImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", submission: true }),
-    previewPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", preview: true }),
+    previewPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }, PREVIEW_PATCH_OPS), method: "PATCH", preview: true }),
     submitPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", submission: true }),
     get: ({ sku }) => listingsRequest({ sku, method: "GET", get: true }),
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createAmazonListingChangeService } from "../../api/_lib/amazon-listing-changes.js";
-import { buildChanges, buildPatches, readEditableFields } from "../../api/_lib/amazon-listing-fields.js";
+import { buildChanges, buildPatches, readEditableFields, toPreviewPatches } from "../../api/_lib/amazon-listing-fields.js";
 import { createListingsHandler } from "../../api/_lib/listing-handler.js";
 
 const US = "ATVPDKIKX0DER";
@@ -31,6 +31,21 @@ describe("Amazon listing fields", () => {
       { op: "merge", path: "/attributes/purchasable_offer", value: [{ marketplace_id: US, currency: "USD", audience: "ALL", our_price: [{ schedule: [{ value_with_tax: 21.5 }] }] }] },
       { op: "merge", path: "/attributes/fulfillment_availability", value: [{ fulfillment_channel_code: "DEFAULT", quantity: 40 }] },
     ]);
+  });
+  it("checks a merge as the whole attribute it will become, keeping what the merge would keep", () => {
+    const item = listing({ fulfillment_availability: [{ fulfillment_channel_code: "DEFAULT", quantity: 25, lead_time_to_ship_max_days: 3 }] });
+    const [offer] = item.attributes.purchasable_offer;
+    const { discounted_price: _sale, ...withoutSale } = offer;
+    const business = { ...withoutSale, audience: "B2B" };
+    item.attributes.purchasable_offer.push(business);
+    const check = (fields) => toPreviewPatches(item, buildPatches(item, buildChanges(item, fields)));
+    expect(check({ price: "21.5", quantity: "40" })).toEqual([
+      { op: "replace", path: "/attributes/purchasable_offer", value: [{ ...offer, our_price: [{ schedule: [{ value_with_tax: 21.5 }] }] }, business] },
+      { op: "replace", path: "/attributes/fulfillment_availability", value: [{ fulfillment_channel_code: "DEFAULT", quantity: 40, lead_time_to_ship_max_days: 3 }] },
+    ]);
+    expect(check({ salePrice: "" })[0].value).toEqual([withoutSale, business]);
+    const none = listing({ purchasable_offer: undefined });
+    expect(toPreviewPatches(none, buildPatches(none, buildChanges(none, { price: "20" })))[0]).toMatchObject({ op: "replace", value: [{ marketplace_id: US, currency: "USD", audience: "ALL" }] });
   });
   it("sends the regular price and the sale as one update, and leaves an unchanged date as Amazon had it", () => {
     const item = listing();
@@ -226,12 +241,14 @@ describe("putting a new listing on sale", () => {
     const context = setup({ item: created() });
     expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2" })).toMatchObject({ found: true, buyable: false, missing: ["price", "quantity"], change: null, canConfirm: true });
     const prepared = await offer(context);
+    expect(context.client.previewPatches.mock.calls[0][0].patches.map((patch) => patch.op)).toEqual(["replace", "replace", "replace"]);
     expect(after(context.rows[0])).toEqual({ price: 1999, quantity: 500, condition: "New" });
     expect(prepared).toMatchObject({ canConfirm: false, change: { status: "ready", needsCustomizationCheck: true } });
     expect(context.client.submitPatches).not.toHaveBeenCalled();
     await expect(context.confirm(prepared.change.id)).rejects.toMatchObject({ statusCode: 422 });
     expect(await context.confirm(prepared.change.id, { customizationReady: true })).toMatchObject({ status: "accepted" });
     expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.path)).toEqual(expect.arrayContaining(["/attributes/purchasable_offer", "/attributes/fulfillment_availability", "/attributes/condition_type"]));
+    expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.op).sort()).toEqual(["merge", "merge", "replace"]);
     await expect(offer(context)).rejects.toMatchObject({ statusCode: 409 });
   });
   it("leaves a price or quantity Amazon already has alone, including stock set to 0 to stop sales", async () => {
