@@ -78,8 +78,8 @@ export function createListingsHandler({
         return { draft, sku };
       };
       if (req.method === "GET" && req.query?.view === "amazonOffer") {
-        const { sku } = await requireSubmitted(req.query.draftId);
-        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku }) });
+        const { draft, sku } = await requireSubmitted(req.query.draftId);
+        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku }), customizationCheck: draft.customizationCheck || null });
       }
       if (req.method === "GET" && ["amazonProductTypes", "amazonProductFields"].includes(req.query?.view)) {
         if (!production) throw listingError(409, "Amazon production credentials are not configured.");
@@ -114,7 +114,19 @@ export function createListingsHandler({
         return res.status(200).json(await catalog().saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }));
       }
       if (payload.action === "prepareAmazonChange") return res.status(200).json(await changes().prepare({ workspaceId, userId, sku: payload.amazonSku, fields: payload.fields }));
-      if (payload.action === "confirmAmazonChange") return res.status(200).json(await changes().confirm({ workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmAmazonChange, customizationReady: payload.customizationReady }));
+      if (payload.action === "saveCustomizationCheck") {
+        const { draft } = await requireSubmitted(payload.id);
+        return res.status(200).json({ customizationCheck: await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: payload.checked }) });
+      }
+      if (payload.action === "confirmAmazonChange") {
+        const change = { workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmAmazonChange, customizationReady: payload.customizationReady };
+        if (!payload.draftId) return res.status(200).json(await changes().confirm(change));
+        // Put on sale and the draft's checklist share one customization tick, so nobody is asked twice.
+        await changes().requireConfirmer({ workspaceId, userId });
+        const { draft, sku } = await requireSubmitted(payload.draftId);
+        const customizationCheck = draft.customizationCheck || (payload.customizationReady === true ? await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: true }) : null);
+        return res.status(200).json({ ...await changes().confirm({ ...change, customizationReady: false, checkedSku: customizationCheck ? sku : null }), customizationCheck });
+      }
       if (payload.action === "discardAmazonChange") return res.status(200).json(await changes().discard({ workspaceId, id: payload.id }));
       if (payload.action === "setAmazonConfirmer") return res.status(200).json(await changes().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));
       if (payload.action === "dismissAlerts") return res.status(200).json(await alerts().dismiss({ workspaceId, userId, keys: payload.keys }));
@@ -140,7 +152,7 @@ export function createListingsHandler({
       if (payload.action === "prepareAmazonOffer") {
         const { draft, sku } = await requireSubmitted(payload.id);
         if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
-        return res.status(200).json({ offer: await changes().prepareOffer({ workspaceId, userId, sku, priceCents: draft.basePriceCents, quantity: draftQuantity(draft.amazonProductionDetails) }) });
+        return res.status(200).json({ offer: await changes().prepareOffer({ workspaceId, userId, sku, priceCents: draft.basePriceCents, quantity: draftQuantity(draft.amazonProductionDetails) }), customizationCheck: draft.customizationCheck || null });
       }
       const imageAction = { previewAmazonImages: "validate_images", sendAmazonImages: "submit_images" }[payload.action];
       if (imageAction) {

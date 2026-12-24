@@ -285,6 +285,8 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   const CUSTOMIZATION_NOTE = "An Amazon order missing any of this raises an alert. Not set works like Color and text.";
 
   function renderDraftCustomization() {
+    // The draft's checklist needs to know whether this product has customization at all.
+    if (itemId) editor.setCustomizationType?.(itemId, draftCustomization);
     views.draft.querySelector("[data-draft-customization]").innerHTML = draftCustomizationError
       ? `<span class="customization-error" role="alert">${escapeHtml(draftCustomizationError)}</span> <button type="button" class="catalog-link-button" data-action="reload-customization">Try again</button>`
       : draftCustomization === undefined ? "" : `${customizationControl(draftCustomization)}<span class="catalog-muted">${CUSTOMIZATION_NOTE}</span>`;

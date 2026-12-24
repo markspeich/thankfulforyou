@@ -1,0 +1,97 @@
+// The draft's "Ready to sell?" list. The drafts workspace owns the state; this file
+// turns it into lines and markup. Nothing here blocks an action.
+
+const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const formatTime = (value) => new Date(value).toLocaleString("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const LABELS = { done: "Done", missing: "Missing", unchecked: "Not checked yet" };
+const TONES = { done: "good", missing: "draft", unchecked: "neutral" };
+// Advice from seller guides, not an Amazon rule, so a longer title only gets a warning.
+export const TITLE_ADVICE = 75;
+const SELLER_CENTRAL = "https://sellercentral.amazon.com/inventory";
+
+export const titleWarning = (title) => {
+  const { length } = title.trim();
+  return length > TITLE_ADVICE ? `The title is ${length} characters, counting spaces. Seller guides advise ${TITLE_ADVICE} or fewer. You can still use it.` : "";
+};
+/** Who ticked the customization box, and when. */
+export const customizationCheckText = ({ by, at }) => `Marked done${by ? ` by ${by}` : ""} on ${formatTime(at)}.`;
+
+function copyLine(draft) {
+  const blankBullets = draft.bullets.filter((bullet) => !bullet.trim()).length;
+  const blank = [!draft.title.trim() && "a title", !draft.description.trim() && "a description", blankBullets && plural(blankBullets, "more bullet")].filter(Boolean);
+  return { id: "copy", label: "Title, description, and five bullets", status: blank.length ? "missing" : "done", reason: blank.length ? `Add ${blank.join(", ")}.` : "", warning: titleWarning(draft.title), fix: "Go to the text" };
+}
+function photoLine(draft, serverIssues) {
+  const selected = draft.images.filter((image) => image.selected);
+  const main = selected.filter((image) => image.main);
+  const unapproved = selected.filter((image) => !image.approved).length;
+  const reason = !selected.length ? "Select at least one photo."
+    : main.length !== 1 ? "Choose one main photo."
+      : unapproved ? `${plural(unapproved, "selected photo")} not approved yet.`
+        : selected.length > 9 ? "Select no more than nine photos." : serverIssues[0] || "";
+  return { id: "photos", label: "Main photo and approved photos", status: reason ? "missing" : "done", reason: reason || `${plural(selected.length, "photo")} selected.`, fix: "Go to the photos" };
+}
+
+/**
+ * The checklist's lines. `details` is { issues, unknown } for the facts Amazon requires, `validation`
+ * the last check of this revision, `offer` the state of the last read from Amazon, and
+ * `customizationType` undefined until it is known.
+ */
+export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], details, validation = null, offer = null, customizationType }) {
+  const before = [
+    copyLine(draft),
+    { id: "approved", label: "Copy approved", status: draft.copyApproved ? "done" : "missing", reason: draft.copyApproved ? "" : "Read the text, then approve it.", fix: "Go to the approval" },
+    photoLine(draft, photoIssues),
+    { id: "details", label: "Details Amazon requires", status: details.unknown ? "unchecked" : details.issues.length ? "missing" : "done", reason: details.unknown || details.issues.slice(0, 3).join(" ") + (details.issues.length > 3 ? ` And ${details.issues.length - 3} more.` : ""), fix: "Go to the details" },
+    { id: "validated", label: "Validate with Amazon passed", ...(submitted ? { status: "done", reason: "The listing was sent to Amazon." }
+      : dirty ? { status: "unchecked", reason: "Save the draft, then validate it." }
+        : validation?.status === "checked" ? { status: "done", reason: `Passed on ${formatTime(validation.createdAt)}.` }
+          : validation && validation.status !== "running" ? { status: "missing", reason: "The last check did not pass. The attempt history shows why." }
+            : { status: "unchecked", reason: "Validate the saved draft. This creates nothing." }), fix: "Go to Validate" },
+  ];
+
+  const live = offer?.offer?.found ? offer.offer : null;
+  const waiting = !submitted ? "Create the listing first."
+    : offer?.loading ? "Reading the listing from Amazon..."
+      : offer?.error ? "Amazon could not be read. Check again."
+        : offer?.offer ? "Amazon is still creating this listing." : "Check Amazon again.";
+  // `problem` is what is still wrong according to Amazon, or empty.
+  const fromAmazon = (line, problem, done) => ({ ...line, ...(live ? { status: problem ? "missing" : "done", reason: problem || done } : { status: "unchecked", reason: waiting, fix: "" }) });
+  const photos = live?.photos;
+  const selected = draft.images.filter((image) => image.selected).length;
+  const check = draft.customizationCheck;
+  const after = [
+    fromAmazon({ id: "offer", label: "Price and quantity on Amazon", fix: "Go to Put on sale" }, live?.missing.length ? `Amazon has no ${live.missing.join(" or ")} yet.` : "", "Amazon has both."),
+    fromAmazon({ id: "live-photos", label: "Photos showing on Amazon", fix: "Go to photos on Amazon" },
+      !photos?.mainShown ? "Amazon doesn't show the main photo yet. This can take an hour." : photos.count < selected ? `Amazon has ${photos.count} of the ${selected} photos selected here.` : "", `Amazon shows the main photo and has ${plural(photos?.count || 0, "photo")}.`),
+    customizationType === "none" ? { id: "customization", label: "Customization done in Seller Central", status: "done", reason: "Not needed. This product is set to No customization." }
+      : { id: "customization", label: "Customization done in Seller Central", tick: true, canTick: submitted, status: check ? "done" : submitted ? "missing" : "unchecked", reason: check ? customizationCheckText(check) : submitted ? "Set it up in Seller Central, then tick this box. The app can't check it." : waiting, href: submitted ? SELLER_CENTRAL : "", fix: "Open Seller Central" },
+    fromAmazon({ id: "problems", label: "No problems reported by Amazon", route: live?.sku, missingLabel: "To fix", problems: live?.problems || [], fix: "Open the Amazon listing" }, live?.problems.length ? "Amazon says:" : "", "Amazon reports none."),
+    fromAmazon({ id: "buyable", label: "Customers can buy it", route: live?.sku, missingLabel: "Not yet", fix: "Open the Amazon listing" }, live && !live.buyable ? "Amazon says it is not for sale yet. This can take an hour after the price is sent." : "", "Amazon says it is for sale."),
+  ];
+  return { before, after };
+}
+
+function lineMarkup(line) {
+  const open = line.status !== "done" || line.warning;
+  const link = !open || !line.fix ? ""
+    : line.route ? `<a href="/listings/${encodeURIComponent(`amazon:${line.route}`)}" data-route="${escapeHtml(`amazon:${line.route}`)}">${line.fix}</a>`
+      : line.href ? `<a href="${line.href}" target="_blank" rel="noopener">${line.fix}</a>`
+        : line.tick ? "" : `<button type="button" class="catalog-link-button" data-action="ready-go-${line.id}" data-ready-go="${line.id}">${line.fix}</button>`;
+  const label = escapeHtml(line.label);
+  return `<li class="ready-line" data-ready-line="${line.id}"><span class="catalog-pill is-${TONES[line.status]}">${line.status === "missing" && line.missingLabel || LABELS[line.status]}</span><div>
+    ${line.tick ? `<label class="ready-tick"><input type="checkbox" data-action="customization-check" ${line.status === "done" ? "checked" : ""} ${line.canTick ? "" : "disabled"} /> <strong>${label}</strong></label>` : `<strong>${label}</strong>`}
+    ${line.reason ? `<p>${escapeHtml(line.reason)}</p>` : ""}${line.problems?.length ? `<ul>${line.problems.map((problem) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul>` : ""}${line.warning ? `<p class="ready-warning">${escapeHtml(line.warning)}</p>` : ""}${link}</div></li>`;
+}
+
+export function readyChecklistMarkup(state) {
+  const { before, after } = readyLines(state);
+  const lines = [...before, ...after];
+  const done = lines.filter((line) => line.status === "done").length;
+  const { submitted, offer } = state;
+  const checkedAt = offer?.offer?.checkedAt;
+  return `<header><h3 id="ready-title">Ready to sell?</h3><span class="catalog-pill is-${done === lines.length ? "good" : "neutral"}">${done} of ${lines.length} done</span></header>
+    <div class="ready-groups"><section aria-labelledby="ready-before"><h4 id="ready-before">Before you create the listing</h4><ul>${before.map(lineMarkup).join("")}</ul></section>
+    <section aria-labelledby="ready-after"><h4 id="ready-after">After it is created</h4>${submitted ? `<p class="ready-checked">${offer?.loading ? "Reading the listing from Amazon..." : offer?.error ? `<span class="amazon-offer-error">${escapeHtml(offer.error)}</span>` : checkedAt ? `Last checked with Amazon on ${formatTime(checkedAt)}.` : ""} <button type="button" class="catalog-link-button" data-action="ready-check" ${offer?.loading ? "disabled" : ""}>Check Amazon again</button></p>` : ""}<ul>${after.map(lineMarkup).join("")}</ul></section></div>`;
+}

@@ -282,7 +282,7 @@ describe("putting a new listing on sale", () => {
   it("says so when Amazon has not made the listing yet", async () => {
     const context = setup();
     context.client.read.mockResolvedValue(null);
-    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2" })).toEqual({ sku: "A 1/2", found: false });
+    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2" })).toEqual({ sku: "A 1/2", found: false, checkedAt: "2026-12-24T18:00:00.000Z" });
   });
 });
 
@@ -306,8 +306,43 @@ describe("Amazon change requests", () => {
     submittedSku.mockResolvedValue("S");
     expect((await call({ ...body, revision: 1 }, { prepareOffer }, extra)).statusCode).toBe(409);
     expect(prepareOffer).not.toHaveBeenCalled();
-    expect((await call(body, { prepareOffer }, extra)).body).toEqual({ offer: { sku: "S" } });
+    expect((await call(body, { prepareOffer }, extra)).body).toEqual({ offer: { sku: "S" }, customizationCheck: null });
     expect(prepareOffer).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", userId: "u", sku: "S", priceCents: 2100, quantity: 500 });
+  });
+  it("shares one customization tick between Put on sale and the draft's checklist", async () => {
+    const check = { userId: "u", by: "paula@example.com", at: "2026-12-24T18:00:00.000Z" };
+    const saved = { customizationCheck: null };
+    const store = { getDraft: async () => ({ id: "d", revision: 2, ...saved }), setCustomizationCheck: vi.fn(async ({ checked }) => (checked ? check : null)) };
+    const extra = { store, productionService: { configured: () => true, submittedSku: async () => "S" } };
+    const service = { requireConfirmer: vi.fn(async () => {}), confirm: vi.fn(async () => ({ status: "accepted" })) };
+    const body = { action: "confirmAmazonChange", id: "c", revision: 1, confirmAmazonChange: true, draftId: "d" };
+    // Without any tick nothing vouches for the listing.
+    await call(body, service, extra);
+    expect(service.confirm.mock.lastCall[0]).toMatchObject({ customizationReady: false, checkedSku: null });
+    expect(store.setCustomizationCheck).not.toHaveBeenCalled();
+    // A tick in the review is saved on the draft, for the signed-in person.
+    expect((await call({ ...body, customizationReady: true }, service, extra)).body).toEqual({ status: "accepted", customizationCheck: check });
+    expect(store.setCustomizationCheck).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", id: "d", userId: "u", checked: true });
+    // A saved tick is enough, and keeps its own date.
+    saved.customizationCheck = check;
+    await call(body, service, extra);
+    expect(service.confirm.mock.lastCall[0]).toMatchObject({ checkedSku: "S" });
+    expect(store.setCustomizationCheck).toHaveBeenCalledTimes(1);
+    // Someone who can't confirm saves nothing.
+    saved.customizationCheck = null;
+    service.requireConfirmer.mockRejectedValueOnce(Object.assign(new Error("no"), { statusCode: 403, expose: true }));
+    expect((await call({ ...body, customizationReady: true }, service, extra)).statusCode).toBe(403);
+    expect(store.setCustomizationCheck).toHaveBeenCalledTimes(1);
+  });
+  it("saves the checklist tick only for a draft that is on Amazon", async () => {
+    const store = { getDraft: async () => ({ id: "d", revision: 2 }), setCustomizationCheck: vi.fn(async () => null) };
+    const submittedSku = vi.fn(async () => null);
+    const extra = { store, productionService: { configured: () => true, submittedSku } };
+    const body = { action: "saveCustomizationCheck", id: "d", checked: false, userId: "other" };
+    expect((await call(body, {}, extra)).statusCode).toBe(409);
+    submittedSku.mockResolvedValue("S");
+    expect((await call(body, {}, extra)).body).toEqual({ customizationCheck: null });
+    expect(store.setCustomizationCheck).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", id: "d", userId: "u", checked: false });
   });
   it.each(["submitAmazonProduction", "sendAmazonImages"])("needs the same permission for %s", async (action) => {
     const requireConfirmer = vi.fn(async () => { throw Object.assign(new Error("no"), { statusCode: 403, expose: true }); });

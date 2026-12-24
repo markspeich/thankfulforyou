@@ -1,3 +1,4 @@
+import { customizationCheckText } from "./amazon-ready-checklist.js";
 import { comparison, CUSTOMIZATION_CHECK, issueList } from "./amazon-listing-editor.js";
 
 // The last step of a draft: giving the Amazon listing its price and quantity. The
@@ -34,10 +35,12 @@ export function offerPanelMarkup({ state, dirty, priceCents, quantity }) {
     <div class="amazon-sandbox-actions">${ready ? `<button type="button" class="batch-primary-action" data-action="offer-prepare" ${dirty ? "disabled" : ""}>Put on sale</button>` : ""}<button type="button" data-action="offer-check" ${loading ? "disabled" : ""}>Check price and stock</button></div>`;
 }
 
-export function offerReviewMarkup({ sku, change }) {
+/** `check` is the draft's saved customization tick. With it, the review does not ask again. */
+export function offerReviewMarkup({ sku, change }, check = null) {
+  const needsTick = change.needsCustomizationCheck && !check;
   return `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog amazon-review-dialog" aria-labelledby="amazon-offer-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="amazon-offer-title">Put this listing on sale?</h2><button type="button" class="listings-error-dialog-close" data-offer-cancel aria-label="Close">&#215;</button></header>
     <p>SKU ${escapeHtml(sku)}. This changes the live listing. Only the fields below are sent.</p>
     <div class="amazon-review-body">${comparison(change)}${change.issues.length ? `<p><strong>Amazon also says</strong></p>${issueList(change.issues)}` : ""}</div>
-    ${change.needsCustomizationCheck ? CUSTOMIZATION_CHECK : ""}
-    <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-offer-cancel autofocus>Not now</button><button type="submit" class="catalog-button is-primary" data-offer-send ${change.needsCustomizationCheck ? "disabled" : ""}>Confirm and send</button></div></form></dialog>`;
+    ${needsTick ? CUSTOMIZATION_CHECK : change.needsCustomizationCheck ? `<p>Customization in Seller Central: ${escapeHtml(customizationCheckText(check))}</p>` : ""}
+    <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-offer-cancel autofocus>Not now</button><button type="submit" class="catalog-button is-primary" data-offer-send ${needsTick ? "disabled" : ""}>Confirm and send</button></div></form></dialog>`;
 }

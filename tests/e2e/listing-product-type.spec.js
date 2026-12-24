@@ -61,7 +61,7 @@ test("choosing another type shows its Amazon fields, clears reel values, and sav
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.locator("[data-product-panel]").screenshot({ path: testInfo.outputPath("name-tag-phone.png") });
   await page.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByText("Saved draft")).toBeVisible();
+  await expect(page.getByText("Saved draft", { exact: true })).toBeVisible();
   expect(saved.changes.amazonProductionDetails).toMatchObject({ productType: "NAME_TAG", closureType: "", packageLengthInches: 4, packageWeightOunces: 2.5, attributes: { material: { value: "Walnut" }, is_customizable: { value: "true" } } });
   await expect(amazonField(page, "material")).toHaveValue("Walnut");
   await type(page).selectOption("BADGE_HOLDER");

@@ -106,7 +106,7 @@ export function createAmazonListingChangeService({
     const listing = normalizeAmazonDetail({ ...item, sku });
     const { changes, canConfirm } = await describe({ workspaceId, userId, sku, item });
     return {
-      sku, found: true, buyable: listing.buyable, priceCents: listing.regularPriceCents, quantity: listing.quantity,
+      sku, found: true, checkedAt: clock().toISOString(), buyable: listing.buyable, photos: { count: listing.images.length, mainShown: Boolean(listing.imageUrl) }, priceCents: listing.regularPriceCents, quantity: listing.quantity,
       missing: missingOffer(item), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
       change: changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null,
     };
@@ -118,7 +118,7 @@ export function createAmazonListingChangeService({
     /** The same, read from Amazon now. A listing Amazon is still creating is not an error. */
     async getOffer({ workspaceId, userId, sku }) {
       const item = await amazon().read({ sku });
-      return item ? describeOffer({ workspaceId, userId, sku, item }) : { sku, found: false };
+      return item ? describeOffer({ workspaceId, userId, sku, item }) : { sku, found: false, checkedAt: clock().toISOString() };
     },
     /** Prepares the draft's price and quantity for a listing that has none, using the same review as any other change. */
     async prepareOffer({ workspaceId, userId = null, sku, priceCents, quantity }) {
@@ -153,7 +153,7 @@ export function createAmazonListingChangeService({
       const change = await prepareItem({ workspaceId, userId, client, live: await readLive(client, sku), fields });
       return { changeId: change.id };
     },
-    async confirm({ workspaceId, userId, id, revision, confirmed, customizationReady = false }) {
+    async confirm({ workspaceId, userId, id, revision, confirmed, customizationReady = false, checkedSku = null }) {
       if (confirmed !== true) throw listingError(400, "Confirm this change before it is sent to Amazon.");
       await requireConfirmer({ workspaceId, userId });
       const change = await getChange({ workspaceId, id });
@@ -171,7 +171,8 @@ export function createAmazonListingChangeService({
         throw listingError(409, "This listing changed on Amazon after the change was prepared, so nothing was sent. The old values are updated. Review it again.");
       }
       assertPrice(item, change.changes);
-      if (customizationReady !== true && await needsCustomizationCheck({ workspaceId, sku, item, changes: change.changes })) throw listingError(422, "This change puts the listing on sale. Check its customization in Seller Central first, then tick the box.");
+      // `checkedSku` is a listing whose draft already has the customization tick.
+      if (customizationReady !== true && checkedSku !== sku && await needsCustomizationCheck({ workspaceId, sku, item, changes: change.changes })) throw listingError(422, "This change puts the listing on sale. Check its customization in Seller Central first, then tick the box.");
       if (!await store.claimChange({ workspaceId, id, revision, userId })) throw listingError(409, "This change was already sent, or another change to this listing is being sent. Reload the listing.");
       let status = "failed";
       let issues = [];
