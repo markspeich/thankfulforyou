@@ -194,6 +194,7 @@ import {
   readAppRouteFromPathname,
 } from "./app-routes.js";
 import { createAlertsPage } from "./alerts-page.js";
+import { createTodoPage } from "./todo-page.js";
 import { createListingsPage } from "./listings-page.js";
 import { createAmazonAdsPage } from "./amazon-ads-page.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
@@ -283,6 +284,7 @@ const fixedDesignsWorkspace = document.querySelector("#fixedDesignsWorkspace");
 const sizeGuideWorkspace = document.querySelector("#sizeGuideWorkspace");
 const listingsWorkspace = document.querySelector("#listingsWorkspace");
 const alertsWorkspace = document.querySelector("#alertsWorkspace");
+const todoWorkspace = document.querySelector("#todoWorkspace");
 const amazonAdsWorkspace = document.querySelector("#amazonAdsWorkspace");
 const dashboardWorkspace = document.querySelector("#dashboardWorkspace");
 const printedBatchWorkspace = document.querySelector("#printedBatchWorkspace");
@@ -294,6 +296,7 @@ const fontWorkspaceButton = document.querySelector("#fontWorkspaceButton");
 const fixedDesignsWorkspaceButton = document.querySelector("#fixedDesignsWorkspaceButton");
 const sizeGuideWorkspaceButton = document.querySelector("#sizeGuideWorkspaceButton");
 const alertsWorkspaceButton = document.querySelector("#alertsWorkspaceButton");
+const todoWorkspaceButton = document.querySelector("#todoWorkspaceButton");
 const mobileAlertsButton = document.querySelector("#mobileAlertsButton");
 const listingsWorkspaceButton = document.querySelector("#listingsWorkspaceButton");
 const amazonAdsWorkspaceButton = document.querySelector("#amazonAdsWorkspaceButton");
@@ -762,6 +765,15 @@ const alertsWorkspaceController = alertsWorkspace ? createAlertsPage({
   onOpenListing(id) { setActiveWorkspace("listings", { routeItemId: id }); },
   dialogs: pageOperationDialogs,
 }) : null;
+const todoWorkspaceController = todoWorkspace ? createTodoPage({
+  root: todoWorkspace,
+  getAccessToken: () => productionBatchAccessToken,
+  onAccessToken(token) { productionBatchAccessToken = token; },
+  onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
+  onChange: renderTodoIndicator,
+  onSelect(id) { writeAppRoute({ workspace: "todo", itemId: id }); },
+  dialogs: pageOperationDialogs,
+}) : null;
 const listingsWorkspaceController = listingsWorkspace ? createListingsPage({
   root: listingsWorkspace,
   getAccessToken: () => productionBatchAccessToken,
@@ -999,6 +1011,11 @@ function applyRouteSelection(route, options = {}) {
     writeAppRoute({ replace: replaceRoute, workspace, itemId: null });
   }
 
+  if (workspace === "todo") {
+    void todoWorkspaceController?.open(itemId);
+    writeAppRoute({ replace: replaceRoute, workspace, itemId });
+  }
+
   if (workspace === "amazonAds") {
     void amazonAdsWorkspaceController?.open();
     writeAppRoute({ replace: replaceRoute, workspace, itemId: null });
@@ -1124,6 +1141,7 @@ function handleProductionBatchAuthenticationRequired(detail = "Production batch 
   resetAmazonSessionRequest(null);
   listingsWorkspaceController?.reset();
   alertsWorkspaceController?.reset();
+  todoWorkspaceController?.reset();
   amazonAdsWorkspaceController?.reset();
   dashboardWorkspaceController?.reset();
   printedBatchWorkspaceController?.reset();
@@ -1282,6 +1300,7 @@ async function handleProductionBatchSignOut() {
   resetAmazonSessionRequest(null);
   listingsWorkspaceController?.reset();
   alertsWorkspaceController?.reset();
+  todoWorkspaceController?.reset();
   amazonAdsWorkspaceController?.reset();
   dashboardWorkspaceController?.reset();
   printedBatchWorkspaceController?.reset();
@@ -7981,6 +8000,7 @@ async function refreshWorkspaceData({ source = "orders" } = {}) {
         ? listingsWorkspaceController.refresh()
         : Promise.resolve(null),
       alertsWorkspaceController?.refresh(),
+      todoWorkspaceController?.refresh(),
     ]);
 
     const rejectedResults = [presetsResult, fontsResult, acrylicResult, printedResult, ordersResult, dashboardResult]
@@ -13204,7 +13224,7 @@ async function deleteSelectedFixedDesign() {
 function setActiveWorkspace(workspace, options = {}) {
   const { updateRoute = true, replaceRoute = false } = options;
   const hasRouteItemId = Object.prototype.hasOwnProperty.call(options, "routeItemId");
-  activeWorkspace = ["orders", "databaseOrders", "dashboard", "alerts", "printedBatch", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", "amazonAds", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
+  activeWorkspace = ["orders", "databaseOrders", "dashboard", "alerts", "todo", "printedBatch", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", "amazonAds", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
   appShell.dataset.workspace = activeWorkspace;
   ordersWorkspace.hidden = activeWorkspace !== "orders";
   databaseOrdersWorkspace.hidden = activeWorkspace !== "databaseOrders";
@@ -13215,6 +13235,7 @@ function setActiveWorkspace(workspace, options = {}) {
   sizeGuideWorkspace.hidden = activeWorkspace !== "sizeGuides";
   if (listingsWorkspace) listingsWorkspace.hidden = activeWorkspace !== "listings";
   if (alertsWorkspace) alertsWorkspace.hidden = activeWorkspace !== "alerts";
+  if (todoWorkspace) todoWorkspace.hidden = activeWorkspace !== "todo";
   if (amazonAdsWorkspace) amazonAdsWorkspace.hidden = activeWorkspace !== "amazonAds";
   if (printedBatchWorkspace) printedBatchWorkspace.hidden = activeWorkspace !== "printedBatch";
   if (notFoundWorkspace) {
@@ -13229,6 +13250,7 @@ function setActiveWorkspace(workspace, options = {}) {
   sizeGuideWorkspaceButton.classList.toggle("is-active", activeWorkspace === "sizeGuides");
   listingsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "listings");
   alertsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "alerts");
+  todoWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "todo");
   amazonAdsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "amazonAds");
   printedBatchWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "printedBatch");
   printedBatchWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "printedBatch"));
@@ -13241,6 +13263,7 @@ function setActiveWorkspace(workspace, options = {}) {
   sizeGuideWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "sizeGuides"));
   listingsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "listings"));
   alertsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "alerts"));
+  todoWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "todo"));
   amazonAdsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "amazonAds"));
   updateMobileNavCurrentLabel();
   setMobileNavOpen(false);
@@ -13276,6 +13299,8 @@ function setActiveWorkspace(workspace, options = {}) {
   if (productionBatchAccessToken) {
     if (activeWorkspace === "alerts") void alertsWorkspaceController?.open();
     else void alertsWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
+    if (activeWorkspace === "todo") void todoWorkspaceController?.open(options.routeItemId || null);
+    else void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
   }
   if (activeWorkspace === "amazonAds" && productionBatchAccessToken) {
     void amazonAdsWorkspaceController?.open();
@@ -13437,7 +13462,18 @@ function setNavCollapsed(nextCollapsed, options = {}) {
 
 // Alerts change on the server, on a schedule, while this page stays open.
 function refreshStaleAlerts() {
-  if (!document.hidden && productionBatchAccessToken) void alertsWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
+  if (document.hidden || !productionBatchAccessToken) return;
+  void alertsWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
+  void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
+}
+
+function renderTodoIndicator(count) {
+  const badge = document.querySelector("[data-todo-badge]");
+  if (badge) {
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? "99+" : String(count);
+  }
+  todoWorkspaceButton?.setAttribute("aria-label", count ? `To-Do, ${count} for you` : "To-Do");
 }
 
 function renderAlertIndicators(count) {
@@ -16436,6 +16472,9 @@ for (const button of [alertsWorkspaceButton, mobileAlertsButton]) {
 }
 document.addEventListener("visibilitychange", refreshStaleAlerts);
 window.setInterval(refreshStaleAlerts, ALERTS_MAX_AGE_MS);
+todoWorkspaceButton?.addEventListener("click", () => {
+  setActiveWorkspace("todo", { routeItemId: null });
+});
 amazonAdsWorkspaceButton?.addEventListener("click", () => {
   setActiveWorkspace("amazonAds", { routeItemId: null });
 });

@@ -145,7 +145,7 @@ The current browser-rendered preview confirms that the modified Candlepin font c
 - Add a `Presets` dropdown directly below the `Order Text` field.
 - The `Preset` control card in the selected-order editor must expose its secondary actions from an ellipses menu in the card header rather than showing them as always-visible buttons.
 - The `Presets` dropdown must offer these production presets: `All Candlepin`, `Candlepin, Skywalk`, `Skywalk, Somekind`, and `Skywalk, Candlepin`.
-- The app should add a top-level left navigation bar. Since the 3D printed product (December 13, 2026) it reads: `Dashboard`, `Orders` and `Alerts` (see Amazon Alerts); an `Acrylic` section with `Acrylic Batch`, `Presets`, `Fonts`, `Size Guides` and `Fixed Designs`; a `3D Printed` section with `3D Printed Batch`; and a `Tools` section with `Listings` and `Amazon Ads` (added December 23, 2026). Section headings hide when the bar is collapsed on desktop (a divider line remains).
+- The app should add a top-level left navigation bar. Since the 3D printed product (December 13, 2026) it reads: `Dashboard`, `Orders`, `Alerts` (see Amazon Alerts) and `To-Do` (see To-Do List); an `Acrylic` section with `Acrylic Batch`, `Presets`, `Fonts`, `Size Guides` and `Fixed Designs`; a `3D Printed` section with `3D Printed Batch`; and a `Tools` section with `Listings` and `Amazon Ads` (added December 23, 2026). Section headings hide when the bar is collapsed on desktop (a divider line remains).
 - On mobile and narrow screens (`≤ 820px`), the navigation replaces the multi-row top grid with a compact sticky top bar showing a menu toggle button (`#mobileNavToggleButton`) and the active workspace title (`#mobileNavCurrentLabel`), opening a grouped slide-out navigation drawer (`#workspaceNav`) with backdrop dismissal, Escape-to-close with focus restoration, visible section headings and full labels (even if desktop nav collapse is saved), and automatic dismissal when selecting a workspace (added December 17, 2026).
 - Each top-level left navigation item and the logout action should use a compact, semantically recognizable icon that represents the destination or action, including a standard door/arrow-style logout icon.
 - The app should open the `Orders` workspace by default on initial page load.
@@ -1194,6 +1194,21 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - `Customization type` is on the draft page and on the live Amazon listing page, so listings made outside the app have it too. An order alert offers the types that would settle it. It replaced `Needs personalization` the day it was added: an earlier `Yes` counts as `Color and text` and `No` as `No customization`.
 - The setting belongs to the design: a draft and every Amazon SKU matched to the same Etsy listing share it. An Amazon SKU with no Etsy match has its own. Listings shows `No customization` or `Choices only`; the usual `Color and text` is not shown. Nothing is sent to Amazon.
 - Alerts are stored in `workspace_alerts` and the setting in `product_customization_settings`.
+
+### To-Do List (Added December 24, 2026)
+
+- `To-Do` (`/to-do`, one item at `/to-do/<number>`) sits below `Alerts` in the left navigation, with a count of the open items the signed-in person has. It is one shared list for the people who use the app and for the Claude projects that work on the business.
+- An item has a title, details, a type (`New design`, `App change`, `Other`), a priority (`High`, `Normal`, `Low`), a status, someone who has it, files, notes, and a history of every change. A new design goes to the Assistant project, an app change goes to the Developer project, and anything else stays with whoever added it.
+- Statuses: `New` (nobody has looked at it yet), `Needs your OK` (a plan is written and waits for approval; others see `Needs <name>'s OK`), `Approved`, `In progress`, `Ready to check`, `Done`.
+- A plan says what will be done, what is not a good idea, and the risks. Only a person marked `can_approve` in `todo_people` can approve or send a plan back. A Claude can never be marked that way, and the database refuses it too.
+- An app change, or anything that has a plan, cannot move to `In progress` or `Ready to check` without that approval. After approval, only the approver may change the title, details, or type; anyone else sends a new plan, which clears the approval.
+- `Send back` needs a note. A plan goes back to `New` and finished work goes back to `In progress`, both with whoever was working on it. A Claude can mark an item `Done` only if it added the item.
+- Files of any kind can be up to 50 MB. They go straight from the browser to a private Supabase bucket (`todo-files`), and pictures get a small preview. Files are only opened through links that expire.
+- The list has a list view and a board view, filters, and search. On narrow screens an open item replaces the list, with `Back to the list`.
+- A save made from an old copy is refused and the item is reloaded. A failed save or upload keeps what was typed; if only an upload fails, the item is still added once.
+- Claude projects use `/api/todo` with their own key (`Authorization: Bearer tfy_todo_...`). The key opens only the To-Do list. The database holds only its SHA-256, in `todo_people.key_hash`; clearing that field turns the key off. Never put a key in the repository.
+  - `GET /api/todo` lists items, `?id=<item id>` gives one with files and notes, and `?content=<file id>` gives a file's content.
+  - `POST /api/todo` takes `action`: `create`, `update` (`changes`), `sendPlan` (`plan` with `what`, `notAdvised`, `risks`), `addNote` (`note`), and `uploadFile` (`file` with `name`, `type`, `dataBase64`, up to 3 MB). Changes to an item send its `id` and `revision`.
 
 ### Combined Listings Page (Added December 23, 2026)
 

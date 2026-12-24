@@ -1,0 +1,411 @@
+import { fetchTodo, fetchTodoDownload, fetchTodoItem, runTodoAction, sendTodoFile, todoFileUrl } from "./todo-api.js";
+import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
+
+export const TODO_TYPES = { new_design: "New design", app_change: "App change", other: "Other" };
+export const TODO_PRIORITIES = { high: "High", normal: "Normal", low: "Low" };
+const STATUS_ORDER = ["new", "needs_ok", "approved", "in_progress", "ready_to_check", "done"];
+const LIST_ORDER = ["needs_ok", "ready_to_check", "new", "in_progress", "approved", "done"];
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const VIEW_KEY = "thankfulforyou.todo-view";
+const PRIORITY_RANK = { high: 0, normal: 1, low: 2 };
+const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const options = (choices, selected) => choices.map(([value, label]) => `<option value="${escapeHtml(value)}"${value === selected ? " selected" : ""}>${escapeHtml(label)}</option>`).join("");
+
+export function todoStatusLabels({ me, people }) {
+  const approvers = people.filter((person) => person.canApprove).map((person) => person.name);
+  const waiting = me.canApprove ? "Needs your OK" : approvers.length === 1 ? `Needs ${approvers[0]}'s OK` : "Needs an OK";
+  return { new: "New", needs_ok: waiting, approved: "Approved", in_progress: "In progress", ready_to_check: "Ready to check", done: "Done" };
+}
+export const needsMe = (item, me) => item.ownerId === me.id && item.status !== "done";
+export function sortTodoItems(items) {
+  return [...items].sort((a, b) => (a.status === "done" && b.status === "done" ? String(b.doneAt).localeCompare(String(a.doneAt)) : PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.number - b.number));
+}
+export function filterTodoItems(items, { filter, search, me }) {
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return items.filter((item) => {
+    if (filter === "mine" ? !needsMe(item, me) : filter !== "all" && item.type !== filter) return false;
+    const haystack = `#${item.number} ${item.title} ${item.details}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+function formatTime(value) {
+  const date = new Date(value);
+  const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString() ? `Today at ${time}` : `${date.toLocaleDateString("en-US", { month: "long", day: "numeric" })} at ${time}`;
+}
+const extension = (name) => (name.includes(".") ? name.split(".").pop().slice(0, 5).toUpperCase() : "File");
+const blankDraft = () => ({ title: "", details: "", type: "new_design", priority: "normal", files: [] });
+
+export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onChange = () => {}, onSelect = () => {}, dialogs = {} }) {
+  let data = null;
+  let error = "";
+  let detailError = "";
+  let loadedAt = 0;
+  let busy = false;
+  let epoch = 0;
+  let version = 0;
+  let loading = null;
+  let selected = null; // item number, as in the address
+  let details = new Map();
+  let filter = "all";
+  let search = "";
+  let view = readView();
+  let draft = null; // the open Add item form
+  let edit = null; // the open Edit form
+  let sendBack = null; // the open Send back form
+  let notes = new Map(); // unsent notes, by item
+
+  function readView() { try { return localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list"; } catch { return "list"; } }
+  const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
+  const person = (id) => data.people.find((entry) => entry.id === id);
+  const personName = (id) => (id === data.me.id ? "You" : person(id)?.name || "Someone");
+  const current = () => data?.items.find((item) => item.number === selected) || null;
+
+  function applyList(next) {
+    version += 1;
+    data = next;
+    error = "";
+    loadedAt = Date.now();
+    onChange(data.items.filter((item) => needsMe(item, data.me)).length);
+  }
+  function applyDetail(item) {
+    details.set(item.id, item);
+    if (!data) return;
+    const { events: _events, files, ...summary } = item;
+    const entry = { ...summary, fileCount: files.length, cover: files.find((file) => file.thumb)?.thumb || null };
+    applyList({ ...data, items: [...data.items.filter((other) => other.id !== item.id), entry] });
+  }
+
+  // Runs in the background on every page, so a failure shows here and never interrupts other work.
+  async function refresh({ maxAgeMs = 0 } = {}) {
+    if (loading) return loading;
+    if (maxAgeMs && Date.now() - loadedAt < maxAgeMs) return undefined;
+    const requestEpoch = epoch;
+    const requestVersion = version;
+    loading = (async () => {
+      try {
+        const next = await send((accessToken) => fetchTodo({ accessToken }));
+        if (requestEpoch !== epoch || requestVersion !== version) return;
+        const before = current();
+        applyList(next);
+        const after = current();
+        if (before && after && before.revision !== after.revision) details.delete(after.id);
+        render();
+        if (!root.hidden) void loadDetail({ again: true });
+      } catch (failure) {
+        if (requestEpoch !== epoch) return;
+        if (isAuthenticationError(failure) && !root.hidden) { onAuthenticationRequired(failure.message); return; }
+        error = failure.message;
+        render();
+      } finally {
+        if (requestEpoch === epoch) loading = null;
+      }
+    })();
+    return loading;
+  }
+  async function loadDetail({ again = false } = {}) {
+    const item = current();
+    if (!item || (!again && details.has(item.id))) return;
+    const requestEpoch = epoch;
+    const requestVersion = version;
+    try {
+      const result = await send((accessToken) => fetchTodoItem({ id: item.id, accessToken }));
+      if (requestEpoch !== epoch || requestVersion !== version) return;
+      detailError = "";
+      applyDetail(result.item);
+      render();
+    } catch (failure) {
+      if (requestEpoch !== epoch) return;
+      if (isAuthenticationError(failure)) { onAuthenticationRequired(failure.message); return; }
+      if (details.has(item.id) || current()?.id !== item.id) return;
+      detailError = failure.message;
+      render();
+    }
+  }
+  async function reloadAfterFailure(id) {
+    try {
+      const requestEpoch = epoch;
+      const result = await send((accessToken) => fetchTodoItem({ id, accessToken }));
+      if (requestEpoch === epoch) { applyDetail(result.item); render(); }
+    } catch { /* The dialog already explains the failure. */ }
+  }
+
+  async function run({ title, description, progressLabel = "Saving...", failure, itemId = null }, operation) {
+    if (busy) return false;
+    const requestEpoch = epoch;
+    busy = true;
+    dialogs.start?.({ title, description, progressLabel });
+    try {
+      await operation((payload) => send((accessToken) => runTodoAction({ ...payload, accessToken })), requestEpoch);
+      if (requestEpoch !== epoch) return false;
+      dialogs.close?.();
+      render();
+      return true;
+    } catch (requestError) {
+      if (requestEpoch !== epoch) return false;
+      if (isAuthenticationError(requestError)) { dialogs.close?.(); onAuthenticationRequired(requestError.message); return false; }
+      dialogs.error?.(requestError, failure);
+      render();
+      if (itemId) void reloadAfterFailure(itemId);
+      return false;
+    } finally {
+      if (requestEpoch === epoch) busy = false;
+    }
+  }
+  const act = (labels, payload, after = () => {}) => {
+    const item = current();
+    return run({ ...labels, itemId: item.id }, async (request, requestEpoch) => {
+      const result = await request({ ...payload, id: item.id, revision: item.revision });
+      if (requestEpoch !== epoch) return;
+      after();
+      applyDetail(result.item);
+    });
+  };
+
+  const tooLarge = (files) => files.find((file) => file.size > MAX_FILE_BYTES);
+  async function uploadAll(request, requestEpoch, id, files) {
+    for (const [index, file] of files.entries()) {
+      dialogs.start?.({ title: "Adding Files", description: file.name, progressLabel: `Uploading ${index + 1} of ${files.length}...` });
+      const started = await request({ action: "startUpload", id, file: { name: file.name, type: file.type, size: file.size } });
+      try {
+        await sendTodoFile({ upload: started.upload, file });
+      } catch (failure) {
+        await request({ action: "removeFile", id, fileId: started.fileId }).catch(() => {});
+        throw failure instanceof TypeError ? new Error(`${file.name} did not upload. Check your connection, then add it again.`) : failure;
+      }
+      const result = await request({ action: "finishUpload", id, fileId: started.fileId });
+      if (requestEpoch !== epoch) return;
+      applyDetail(result.item);
+    }
+  }
+  function addFiles(files) {
+    const large = tooLarge(files);
+    if (large) { dialogs.error?.(new Error(`${large.name} is too large. Files can be at most 50 MB.`)); return; }
+    const item = current();
+    if (files.length && item) void run({ title: "Adding Files", description: files[0].name, failure: "Unable to add the files.", itemId: item.id }, (request, requestEpoch) => uploadAll(request, requestEpoch, item.id, files));
+  }
+  async function createItem() {
+    const { files, ...values } = draft;
+    const large = tooLarge(files);
+    if (!values.title.trim()) { root.querySelector("#todoNewTitle")?.focus(); draft.error = "Say what it is first."; render(); return; }
+    if (large) { draft.error = `${large.name} is too large. Files can be at most 50 MB.`; render(); return; }
+    await run({ title: "Adding Item", description: values.title.trim(), failure: "Unable to add the item." }, async (request, requestEpoch) => {
+      const { item } = await request({ action: "create", title: values.title, details: values.details, type: values.type, priority: values.priority });
+      if (requestEpoch !== epoch) return;
+      // The item is saved from here on, so a file that fails must not add it a second time.
+      draft = null;
+      applyDetail(item);
+      filter = "all"; search = "";
+      select(item.number, { focus: false });
+      try { await uploadAll(request, requestEpoch, item.id, files); } catch (failure) {
+        if (isAuthenticationError(failure)) throw failure;
+        throw new Error(`The item was added, but a file was not. ${failure.message}`);
+      }
+    });
+  }
+  async function download(fileId) {
+    await run({ title: "Preparing Download", description: "Getting the file.", progressLabel: "Working...", failure: "Unable to download this file." }, async () => {
+      const { link } = await send((accessToken) => fetchTodoDownload({ fileId, accessToken }));
+      const anchor = document.createElement("a");
+      anchor.href = todoFileUrl(link);
+      anchor.download = "";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+    });
+  }
+
+  function select(number, { focus = true, route = true } = {}) {
+    selected = number;
+    edit = null; sendBack = null; detailError = "";
+    if (route) onSelect(number == null ? null : String(number));
+    render();
+    if (focus) (root.querySelector("#todoDetailTitle") || root.querySelector("h1"))?.focus({ preventScroll: number != null && window.innerWidth > 900 });
+    void loadDetail();
+  }
+
+  const button = (action, label, tone = "", extra = "") => `<button type="button" class="catalog-button ${tone}" data-todo-action="${action}" ${extra}>${label}</button>`;
+  const errorText = (message) => (message ? `<p class="catalog-error" role="alert">${escapeHtml(message)}</p>` : "");
+  const picture = (path, className) => `<img class="${className}" src="${escapeHtml(todoFileUrl(path))}" alt="" loading="lazy">`;
+
+  function addForm() {
+    const files = draft.files.length ? `<ul class="todo-new-files">${draft.files.map((file, index) => `<li>${escapeHtml(file.name)} <button type="button" class="catalog-link-button" data-todo-action="drop-file" data-index="${index}" aria-label="Leave out ${escapeHtml(file.name)}">Remove</button></li>`).join("")}</ul>` : "";
+    return `<form class="catalog-card todo-form" data-todo-form="new" novalidate><h2>Add item</h2>
+      <div class="todo-field"><label for="todoNewTitle">What is it?</label><input id="todoNewTitle" data-draft="title" maxlength="200" placeholder="Sunflower badge reel" value="${escapeHtml(draft.title)}"></div>
+      <div class="todo-field"><label for="todoNewDetails">Details</label><textarea id="todoNewDetails" data-draft="details" rows="4" maxlength="20000" placeholder="Colors, wording, sizes, links">${escapeHtml(draft.details)}</textarea></div>
+      <div class="todo-form-row"><div class="todo-field"><label for="todoNewType">Type</label><select id="todoNewType" data-draft="type">${options(Object.entries(TODO_TYPES), draft.type)}</select></div>
+        <div class="todo-field"><label for="todoNewPriority">Priority</label><select id="todoNewPriority" data-draft="priority">${options(Object.entries(TODO_PRIORITIES), draft.priority)}</select></div></div>
+      <div class="todo-field"><label for="todoNewFiles">Pictures or files</label><input id="todoNewFiles" type="file" multiple data-draft-files>${files}</div>
+      ${errorText(draft.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Add to the list</button>${button("cancel-new", "Cancel")}</div></form>`;
+  }
+  const metaLine = (item) => `${TODO_TYPES[item.type]}, from ${item.createdBy === data.me.id ? "you" : personName(item.createdBy)}${item.fileCount ? `, ${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}` : ""}`;
+  function row(item) {
+    const high = item.priority === "high" && item.status !== "done";
+    return `<li><button type="button" class="todo-row${item.number === selected ? " is-selected" : ""}" data-todo-open="${item.number}" id="todoRow${item.number}" ${item.number === selected ? 'aria-current="true"' : ""}>
+      ${item.cover ? picture(item.cover, "todo-cover") : ""}<span class="todo-row-text"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(metaLine(item))}</span></span>
+      ${high ? '<span class="catalog-pill is-bad">High</span>' : ""}<span class="todo-owner"><span class="catalog-visually-hidden">Who has it: </span>${escapeHtml(personName(item.ownerId))}</span></button></li>`;
+  }
+  function card(item) {
+    return `<li><button type="button" class="todo-row todo-board-card${item.number === selected ? " is-selected" : ""}" data-todo-open="${item.number}" id="todoRow${item.number}" ${item.number === selected ? 'aria-current="true"' : ""}>
+      ${item.cover ? picture(item.cover, "todo-board-cover") : ""}<strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(personName(item.ownerId))}${item.priority === "high" && item.status !== "done" ? ", high priority" : ""}</span></button></li>`;
+  }
+
+  function planMarkup(item) {
+    if (item.status !== "needs_ok" && !item.plan) return "";
+    const waiting = item.status === "needs_ok";
+    const part = (label, value) => (value ? `<div><h4>${label}</h4><p class="todo-text">${escapeHtml(value)}</p></div>` : "");
+    const body = item.plan ? part("What will be done", item.plan.what) + part("Not a good idea", item.plan.notAdvised) + part("Risks", item.plan.risks) : "<p>No plan was written for this.</p>";
+    if (!waiting) return `<details class="todo-plan"><summary>${item.approvedAt ? `The approved plan` : "The last plan"}</summary>${body}</details>`;
+    const actions = !data.me.canApprove ? "" : sendBack ? sendBackForm() : `<div class="catalog-actions">${button("approve", "Approve", "is-primary")}${button("open-send-back", "Send back")}</div>`;
+    return `<section class="todo-plan"><h3>${data.me.canApprove ? "The plan, for your OK" : "The plan"}</h3>${body}${actions}</section>`;
+  }
+  function sendBackForm() {
+    return `<form class="todo-field" data-todo-form="send-back" novalidate><label for="todoSendBack">What should change?</label><textarea id="todoSendBack" rows="3" maxlength="6000" data-send-back>${escapeHtml(sendBack.text)}</textarea>${errorText(sendBack.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Send back</button>${button("cancel-send-back", "Cancel")}</div></form>`;
+  }
+  function fileMarkup(file) {
+    const name = escapeHtml(file.name);
+    const face = file.thumb || file.view ? picture(file.thumb || file.view, "todo-file-face") : `<span class="todo-file-face">${escapeHtml(extension(file.name))}</span>`;
+    const open = file.view ? `<a href="${escapeHtml(todoFileUrl(file.view))}" target="_blank" rel="noopener" aria-label="Open ${name}">${face}</a>` : face;
+    return `<li>${open}<span class="todo-file-name">${name}</span><span class="todo-file-actions"><button type="button" class="catalog-link-button" data-todo-action="download" data-file="${file.id}" aria-label="Download ${name}">Download</button><button type="button" class="catalog-link-button" data-todo-action="remove-file" data-file="${file.id}" data-name="${name}" aria-label="Remove ${name}">Remove</button></span></li>`;
+  }
+  function eventMarkup(event) {
+    const who = person(event.personId);
+    return `<li class="todo-event${event.kind === "change" ? " is-change" : ""}"><span class="todo-avatar" aria-hidden="true"${who?.kind === "claude" ? ' data-claude=""' : ""}>${escapeHtml((who?.name || "?")[0].toUpperCase())}</span><div><strong>${escapeHtml(personName(event.personId))}</strong> <time datetime="${escapeHtml(event.createdAt)}">${escapeHtml(formatTime(event.createdAt))}</time><p class="todo-text">${escapeHtml(event.text)}</p></div></li>`;
+  }
+
+  function detailMarkup() {
+    const item = current();
+    const back = `<button type="button" class="catalog-button todo-back" data-todo-action="close">Back to the list</button>`;
+    if (!item) return `<article class="catalog-card todo-detail">${back}<p>Item ${selected} was not found. It may be an older finished item.</p></article>`;
+    const full = details.get(item.id);
+    const labels = todoStatusLabels(data);
+    const statuses = STATUS_ORDER.filter((status) => status !== "approved" || data.me.canApprove || item.status === "approved").map((status) => [status, labels[status]]);
+    const header = edit
+      ? `<form class="todo-form" data-todo-form="edit" novalidate><div class="todo-field"><label for="todoEditTitle">What is it?</label><input id="todoEditTitle" data-edit="title" maxlength="200" value="${escapeHtml(edit.title)}"></div><div class="todo-field"><label for="todoEditDetails">Details</label><textarea id="todoEditDetails" data-edit="details" rows="6" maxlength="20000">${escapeHtml(edit.details)}</textarea></div><div class="todo-field"><label for="todoEditType">Type</label><select id="todoEditType" data-edit="type">${options(Object.entries(TODO_TYPES), edit.type)}</select></div>${errorText(edit.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Save</button>${button("cancel-edit", "Cancel")}</div></form>`
+      : `<div class="todo-detail-heading"><div><p class="todo-meta">#${item.number}, ${escapeHtml(metaLine({ ...item, fileCount: 0 }))}</p><h2 id="todoDetailTitle" tabindex="-1">${escapeHtml(item.title)}</h2></div><button type="button" class="listings-error-dialog-close todo-close" data-todo-action="close" aria-label="Close this item">&#215;</button></div>`;
+    const field = (id, label, choices, value) => `<div class="todo-field"><label for="${id}">${label}</label><select id="${id}" data-todo-change="${id === "todoStatus" ? "status" : id === "todoPriority" ? "priority" : "ownerId"}">${options(choices, value)}</select></div>`;
+    const check = item.status === "ready_to_check" ? `<div class="todo-check">${sendBack ? sendBackForm() : `<div class="catalog-actions">${button("finish", "Looks good, mark done", "is-primary")}${button("open-send-back", "Send back")}</div>`}</div>` : "";
+    const body = full
+      ? `<section><h3>Files</h3><ul class="todo-files">${full.files.map(fileMarkup).join("")}<li><label class="todo-add-files">Add files<input type="file" multiple data-todo-files id="todoAddFiles"></label></li></ul></section>
+        <section><h3>Notes and history</h3><ul class="todo-events">${full.events.map(eventMarkup).join("")}</ul>
+        <form class="todo-note" data-todo-form="note" novalidate><label class="catalog-visually-hidden" for="todoNote">Write a note</label><textarea id="todoNote" data-note rows="2" maxlength="20000" placeholder="Write a note">${escapeHtml(notes.get(item.id) || "")}</textarea><button type="submit" class="catalog-button is-accent">Post</button></form></section>`
+      : detailError ? `<div role="alert">${errorText(detailError)}${button("reload-detail", "Try again")}</div>` : '<p class="todo-meta" role="status">Loading files and notes...</p>';
+    return `<article class="catalog-card todo-detail" aria-labelledby="todoDetailTitle">${back}${header}
+      <div class="todo-form-row">${field("todoStatus", "Status", statuses, item.status)}${field("todoPriority", "Priority", Object.entries(TODO_PRIORITIES), item.priority)}${field("todoOwner", "Who has it", data.people.map((entry) => [entry.id, entry.id === data.me.id ? `${entry.name} (you)` : entry.name]), item.ownerId)}</div>
+      ${edit ? "" : `<div class="todo-details">${item.details ? `<p class="todo-text">${escapeHtml(item.details)}</p>` : '<p class="todo-meta">No details yet.</p>'}<button type="button" class="catalog-link-button" data-todo-action="edit">Edit</button></div>`}
+      ${planMarkup(item)}${check}${body}</article>`;
+  }
+
+  function listMarkup() {
+    const labels = todoStatusLabels(data);
+    const shown = sortTodoItems(filterTodoItems(data.items, { filter, search, me: data.me }));
+    if (!data.items.length) return '<p class="catalog-empty">Nothing here yet. Choose Add item to start the list.</p>';
+    if (!shown.length) return '<p class="catalog-empty">No items match.</p>';
+    if (view === "board") return `<div class="todo-board" tabindex="0" role="group" aria-label="Board">${STATUS_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return `<section><h2>${escapeHtml(labels[status])} <span>${items.length}</span></h2><ul>${items.map(card).join("")}</ul></section>`; }).join("")}</div>`;
+    return LIST_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return items.length ? `<section class="todo-group"><h2>${escapeHtml(labels[status])} <span>${items.length}</span></h2><ul>${items.map(row).join("")}</ul></section>` : ""; }).join("");
+  }
+
+  function render() {
+    const focused = root.contains(document.activeElement) ? document.activeElement : null;
+    const focusId = focused?.id;
+    const range = focused && "selectionStart" in focused && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
+    const scrolls = [".todo-view", ".todo-board"].map((name) => { const node = root.querySelector(name); return [name, node?.scrollTop || 0, node?.scrollLeft || 0]; });
+    const filters = data ? [["all", "All", data.items.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries({ new_design: "New designs", app_change: "App changes", other: "Other" }).map(([id, label]) => [id, label, data.items.filter((item) => item.type === id).length])] : [];
+    root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><h1 tabindex="-1">To-Do</h1><p>New designs, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
+      ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}</p><p>${button("reload", "Try again")}</p></div>` : ""}
+      ${!data ? (error ? "" : '<p class="catalog-empty" role="status">Loading the To-Do list...</p>') : `${draft ? addForm() : ""}
+      <div class="todo-toolbar"><div class="catalog-filters">${filters.map(([id, label, count]) => `<button type="button" id="todoFilter-${id}" data-todo-filter="${id}" aria-pressed="${filter === id}">${label} ${count}</button>`).join("")}</div>
+        <label><span class="catalog-visually-hidden">Search the list</span><input id="todoSearch" type="search" placeholder="Search" data-todo-search value="${escapeHtml(search)}"></label>
+        <div class="catalog-filters todo-views" role="group" aria-label="View">${[["list", "List"], ["board", "Board"]].map(([id, label]) => `<button type="button" id="todoView-${id}" data-todo-view="${id}" aria-pressed="${view === id}">${label}</button>`).join("")}</div></div>
+      <div class="todo-layout"><div class="todo-list">${listMarkup()}</div>${selected != null ? detailMarkup() : ""}</div>`}</div>`;
+    for (const [name, top, left] of scrolls) { const node = root.querySelector(name); if (node) { node.scrollTop = top; node.scrollLeft = left; } }
+    const again = focusId && root.querySelector(`#${CSS.escape(focusId)}`);
+    if (again) { again.focus({ preventScroll: true }); if (range && again.setSelectionRange) try { again.setSelectionRange(...range); } catch { /* Not a text field. */ } }
+  }
+
+  const actions = {
+    reload() { void refresh(); },
+    "reload-detail"() { detailError = ""; render(); void loadDetail(); },
+    new() { draft = blankDraft(); render(); root.querySelector("#todoNewTitle")?.focus(); },
+    "cancel-new"() { draft = null; render(); root.querySelector("#todoAdd")?.focus(); },
+    "drop-file"({ index }) { draft.files.splice(Number(index), 1); render(); root.querySelector("#todoNewFiles")?.focus(); },
+    close() { const row = selected; select(null, { focus: false }); (root.querySelector(`#todoRow${row}`) || root.querySelector("h1"))?.focus(); },
+    edit() { const { title, details: text, type } = current(); edit = { title, details: text, type }; render(); root.querySelector("#todoEditTitle")?.focus(); },
+    "cancel-edit"() { edit = null; render(); root.querySelector("#todoDetailTitle")?.focus(); },
+    approve() { void act({ title: "Approving Plan", description: current().title, failure: "Unable to approve this." }, { action: "approve" }).then(focusTitle); },
+    "open-send-back"() { sendBack = { text: "" }; render(); root.querySelector("#todoSendBack")?.focus(); },
+    "cancel-send-back"() { sendBack = null; render(); root.querySelector("#todoDetailTitle")?.focus(); },
+    finish() { void act({ title: "Marking Done", description: current().title, failure: "Unable to mark this done." }, { action: "update", changes: { status: "done" } }).then(focusTitle); },
+    download({ file }) { void download(file); },
+    "remove-file"({ file, name }) {
+      if (!window.confirm(`Remove ${name}? This deletes the file.`)) return;
+      void act({ title: "Removing File", description: name, failure: "Unable to remove the file." }, { action: "removeFile", fileId: file }).then(focusTitle);
+    },
+  };
+  function focusTitle() { if (!document.querySelector("dialog[open]")) root.querySelector("#todoDetailTitle")?.focus({ preventScroll: true }); }
+
+  root.addEventListener("click", (event) => {
+    const target = event.target.closest("button");
+    if (!target || busy) return;
+    const { todoAction, todoOpen, todoFilter, todoView } = target.dataset;
+    if (todoAction) actions[todoAction](target.dataset);
+    else if (todoOpen) select(Number(todoOpen));
+    else if (todoFilter) { filter = todoFilter; render(); }
+    else if (todoView) { view = todoView; try { localStorage.setItem(VIEW_KEY, view); } catch { /* The choice just is not remembered. */ } render(); }
+  });
+  root.addEventListener("input", (event) => {
+    const { target } = event;
+    if (target.dataset.draft) draft[target.dataset.draft] = target.value;
+    else if (target.dataset.edit) edit[target.dataset.edit] = target.value;
+    else if (target.dataset.note !== undefined) notes.set(current().id, target.value);
+    else if (target.dataset.sendBack !== undefined) sendBack.text = target.value;
+    else if (target.dataset.todoSearch !== undefined) { search = target.value; render(); }
+  });
+  root.addEventListener("change", (event) => {
+    const { target } = event;
+    if (target.dataset.draftFiles !== undefined) { draft.files.push(...target.files); draft.error = ""; render(); }
+    else if (target.dataset.todoFiles !== undefined) addFiles([...target.files]);
+    else if (target.dataset.todoChange) {
+      const label = { status: "Status", priority: "Priority", ownerId: "Who Has It" }[target.dataset.todoChange];
+      void act({ title: `Saving ${label}`, description: current().title, failure: "Unable to save the change." }, { action: "update", changes: { [target.dataset.todoChange]: target.value } }, () => { sendBack = null; });
+    }
+  });
+  root.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.target.dataset.todoForm;
+    if (form === "new") void createItem();
+    if (form === "edit") {
+      if (!edit.title.trim()) { edit.error = "Say what it is first."; render(); return; }
+      const { title, details: text, type } = edit;
+      void act({ title: "Saving Item", description: title, failure: "Unable to save the item." }, { action: "update", changes: { title: title.trim(), details: text.trim(), type } }, () => { edit = null; }).then((saved) => { if (saved) focusTitle(); });
+    }
+    if (form === "send-back") {
+      if (!sendBack.text.trim()) { sendBack.error = "Write what should change, so the next try can fix it."; render(); root.querySelector("#todoSendBack")?.focus(); return; }
+      void act({ title: "Sending Back", description: current().title, failure: "Unable to send this back." }, { action: "sendBack", note: sendBack.text }, () => { sendBack = null; }).then((saved) => { if (saved) focusTitle(); });
+    }
+    if (form === "note") {
+      const { id } = current();
+      const note = notes.get(id) || "";
+      if (!note.trim()) { root.querySelector("#todoNote")?.focus(); return; }
+      void act({ title: "Posting Note", description: current().title, failure: "Unable to post the note." }, { action: "addNote", note }, () => { notes.delete(id); });
+    }
+  });
+
+  return {
+    refresh,
+    async open(itemId = null) {
+      const number = /^\d{1,9}$/.test(itemId || "") ? Number(itemId) : null;
+      if (number !== selected) { selected = number; edit = null; sendBack = null; detailError = ""; }
+      render();
+      await refresh();
+    },
+    reset() {
+      epoch += 1;
+      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; selected = null; draft = null; edit = null; sendBack = null; filter = "all"; search = "";
+      details = new Map(); notes = new Map();
+      root.innerHTML = "";
+      onChange(0);
+    },
+  };
+}

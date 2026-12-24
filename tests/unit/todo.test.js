@@ -1,0 +1,168 @@
+import { describe, expect, it, vi } from "vitest";
+import { createTodoAuth, createTodoService, hashTodoKey } from "../../api/_lib/todo-service.js";
+import { createTodoHandler } from "../../api/_lib/todo-handler.js";
+import { filterTodoItems, sortTodoItems, todoStatusLabels } from "../../src/todo-page.js";
+
+const mark = { id: "mark", name: "Mark", kind: "person", canApprove: true, handlesType: null };
+const partner = { id: "partner", name: "Partner", kind: "person", canApprove: false, handlesType: null };
+const assistant = { id: "assistant", name: "Assistant", kind: "claude", canApprove: false, handlesType: "new_design" };
+const developer = { id: "developer", name: "Developer", kind: "claude", canApprove: false, handlesType: "app_change" };
+const people = [mark, partner, assistant, developer];
+const workspaceId = "w";
+const ID = "11111111-1111-4111-8111-111111111111";
+const FIELDS = { owner_id: "ownerId", worker_id: "workerId", approved_by: "approvedBy", approved_at: "approvedAt" };
+
+/** Keeps one item in memory the way the database function saves it. */
+function setup(values = {}) {
+  let item = { id: ID, number: 1, type: "app_change", title: "Filter orders", details: "By design", status: "new", priority: "normal", ownerId: "developer", createdBy: "mark", workerId: null, plan: null, approvedBy: null, approvedAt: null, revision: 1, ...values };
+  const events = [], files = [];
+  const store = {
+    listPeople: async () => people, getItem: async ({ id }) => (id === ID ? { ...item } : null), listEvents: async () => events, listItems: async () => [item],
+    listFiles: async () => files.filter((file) => file.ready), links: async (paths) => new Map(paths.map((path) => [path, `/object/sign/${path}`])),
+    createItem: vi.fn(async ({ item: next }) => { item = { ...item, ...next }; return ID; }),
+    saveItem: vi.fn(async ({ values: next, events: added, personId }) => {
+      item = { ...item, ...Object.fromEntries(Object.entries(next).map(([key, value]) => [FIELDS[key] || key, value])), revision: item.revision + 1 };
+      events.push(...added.map((event) => ({ ...event, personId })));
+      return true;
+    }),
+    addEvent: async (event) => { events.push(event); },
+    addFile: async ({ personId, itemId, name, mimeType, size }) => { const file = { id: ID, personId, itemId, name, mimeType, size, path: `p/${name}`, ready: false }; files.push(file); return { id: file.id, path: file.path }; },
+    getFile: async () => files[0] || null, createUpload: async (path) => `/object/upload/sign/${path}`, storedSize: vi.fn(async () => 10), read: async () => Buffer.from("x"), write: vi.fn(async () => {}),
+    finishFile: async ({ thumbPath }) => { Object.assign(files[0], { ready: true, thumbPath }); }, deleteFile: vi.fn(async () => { files.length = 0; }),
+  };
+  const service = createTodoService({ store, now: () => "2026-12-24T12:00:00Z", makeThumb: async () => Buffer.from("t") });
+  const as = (me) => new Proxy(service, { get: (target, action) => (payload = {}) => target[action]({ workspaceId, me, id: ID, revision: item.revision, ...payload }) });
+  return { store, as, events, get item() { return item; } };
+}
+const setStatus = (status) => ({ changes: { status } });
+
+describe("To-Do approvals", () => {
+  it("takes an app change from a plan to done, handing it to the right person each time", async () => {
+    const todo = setup();
+    await todo.as(developer).sendPlan({ plan: { what: "Add a filter", notAdvised: "", risks: "None" } });
+    expect(todo.item).toMatchObject({ status: "needs_ok", ownerId: "mark", workerId: "developer", plan: { what: "Add a filter", by: "developer" } });
+    await todo.as(mark).approve();
+    expect(todo.item).toMatchObject({ status: "approved", ownerId: "developer", approvedBy: "mark" });
+    await todo.as(developer).update(setStatus("in_progress"));
+    await todo.as(developer).update(setStatus("ready_to_check"));
+    expect(todo.item).toMatchObject({ status: "ready_to_check", ownerId: "mark" });
+    await todo.as(mark).update(setStatus("done"));
+    expect(todo.item.status).toBe("done");
+    expect(todo.events.map((event) => event.personId)).toEqual(["developer", "mark", "developer", "developer", "mark"]);
+  });
+  it.each([["a Claude", developer], ["a person who cannot approve", partner]])("never lets %s approve, or start work that was not approved", async (_label, me) => {
+    const todo = setup({ status: "needs_ok", plan: { what: "x" }, ownerId: "mark" });
+    await expect(todo.as(me).approve()).rejects.toMatchObject({ statusCode: 403 });
+    for (const status of ["approved", "in_progress", "ready_to_check"]) await expect(todo.as(me).update(setStatus(status))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(todo.as(me).sendBack({ note: "no" })).rejects.toMatchObject({ statusCode: 403 });
+    await todo.as(me).update(setStatus("new"));
+    await expect(todo.as(me).update(setStatus("in_progress"))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(todo.as(me).update({ changes: { type: "other", status: "in_progress" } })).rejects.toMatchObject({ statusCode: 403 });
+    expect(todo.item.approvedBy).toBeNull();
+  });
+  it("holds other work to its plan once one was sent, but lets research start without one", async () => {
+    const research = setup({ type: "new_design", ownerId: "assistant" });
+    await research.as(assistant).update(setStatus("in_progress"));
+    expect(research.item).toMatchObject({ status: "in_progress", ownerId: "assistant" });
+    const planned = setup({ type: "new_design", plan: { what: "Buy ads" } });
+    await expect(planned.as(assistant).update(setStatus("in_progress"))).rejects.toMatchObject({ statusCode: 403 });
+  });
+  it("keeps what was approved from changing without a new OK", async () => {
+    const approved = { status: "in_progress", approvedBy: "mark", approvedAt: "2026-12-24T11:00:00Z", plan: { what: "x" } };
+    const todo = setup(approved);
+    await expect(todo.as(developer).update({ changes: { details: "Something else" } })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(todo.as(partner).update({ changes: { title: "Something else" } })).rejects.toMatchObject({ statusCode: 409 });
+    await todo.as(developer).sendPlan({ plan: { what: "A different way" } });
+    expect(todo.item).toMatchObject({ status: "needs_ok", approvedBy: null, approvedAt: null });
+  });
+  it("sends a plan back to New and finished work back to In progress, with the note", async () => {
+    const plan = setup({ status: "needs_ok", workerId: "developer", ownerId: "mark", plan: { what: "x" } });
+    await expect(plan.as(mark).sendBack({ note: " " })).rejects.toMatchObject({ statusCode: 400 });
+    await plan.as(mark).sendBack({ note: "Smaller, please" });
+    expect(plan.item).toMatchObject({ status: "new", ownerId: "developer" });
+    expect(plan.events.at(-1)).toMatchObject({ kind: "note", text: "Smaller, please", personId: "mark" });
+    const work = setup({ type: "new_design", status: "ready_to_check", workerId: "assistant", createdBy: "partner", ownerId: "partner" });
+    await work.as(partner).sendBack({ note: "In green too" });
+    expect(work.item).toMatchObject({ status: "in_progress", ownerId: "assistant" });
+  });
+  it("leaves marking done to people, unless the Claude added the item itself", async () => {
+    const todo = setup({ type: "new_design", status: "in_progress" });
+    await expect(todo.as(assistant).update(setStatus("done"))).rejects.toMatchObject({ statusCode: 403 });
+    const own = setup({ type: "other", status: "in_progress", createdBy: "assistant" });
+    await own.as(assistant).update(setStatus("done"));
+    expect(own.item.status).toBe("done");
+  });
+  it("refuses a change made from an old copy of the item", async () => {
+    const todo = setup({ revision: 4 });
+    await expect(todo.as(mark).update({ revision: 3, changes: { priority: "high" } })).rejects.toMatchObject({ statusCode: 409 });
+    expect(todo.store.saveItem).not.toHaveBeenCalled();
+  });
+  it("gives new items to whoever handles that type", async () => {
+    const todo = setup();
+    await todo.as(partner).create({ type: "new_design", title: " Sunflower ", details: "" });
+    expect(todo.store.createItem).toHaveBeenCalledWith(expect.objectContaining({ personId: "partner", item: { type: "new_design", title: "Sunflower", details: "", priority: "normal", ownerId: "assistant" } }));
+    await todo.as(partner).create({ type: "other", title: "Order acrylic" });
+    expect(todo.store.createItem.mock.lastCall[0].item.ownerId).toBe("partner");
+  });
+});
+
+describe("To-Do files", () => {
+  it("keeps a file only once it has arrived, with a preview for a picture", async () => {
+    const todo = setup();
+    const { fileId, upload } = await todo.as(partner).startUpload({ file: { name: "sketch.png", type: "image/png", size: 10 } });
+    expect(upload).toBe("/object/upload/sign/p/sketch.png");
+    const { item } = await todo.as(partner).finishUpload({ fileId });
+    expect(item.files).toEqual([expect.objectContaining({ name: "sketch.png", thumb: "/object/sign/p/sketch.png-thumb" })]);
+  });
+  it("forgets an upload that never arrived, and refuses files that are too large", async () => {
+    const todo = setup();
+    todo.store.storedSize.mockResolvedValue(0);
+    const { fileId } = await todo.as(partner).startUpload({ file: { name: "a.step", type: "", size: 10 } });
+    await expect(todo.as(partner).finishUpload({ fileId })).rejects.toMatchObject({ statusCode: 400 });
+    expect(todo.store.deleteFile).toHaveBeenCalled();
+    await expect(todo.as(partner).startUpload({ file: { name: "b", size: 51 * 1024 * 1024 } })).rejects.toMatchObject({ statusCode: 400 });
+  });
+});
+
+describe("To-Do access", () => {
+  const request = (token) => ({ headers: { authorization: `Bearer ${token}` } });
+  it("opens the list with a Claude's key, and refuses an unknown one without trying a sign-in", async () => {
+    const resolveAuth = vi.fn();
+    const store = { findByKeyHash: async (hash) => (hash === hashTodoKey("tfy_todo_good") ? { workspaceId, person: developer } : null) };
+    const auth = createTodoAuth({ store, resolveAuth });
+    expect(await auth(request("tfy_todo_good"))).toEqual({ workspaceId, me: developer });
+    await expect(auth(request("tfy_todo_bad"))).rejects.toMatchObject({ statusCode: 401 });
+    expect(resolveAuth).not.toHaveBeenCalled();
+  });
+  it("uses the signed-in person, whatever the request claims", async () => {
+    const service = { approve: vi.fn(async () => ({})) };
+    const handler = createTodoHandler({ resolveActor: async () => ({ workspaceId, me: partner }), service });
+    const res = { setHeader() {}, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
+    await handler({ method: "POST", body: { action: "approve", id: ID, me: mark, workspaceId: "other" } }, res);
+    expect(service.approve).toHaveBeenCalledWith({ id: ID, me: partner, workspaceId });
+    await handler({ method: "POST", body: { action: "describe" } }, res);
+    expect(res.code).toBe(400);
+  });
+  it("sends a file's content as a download that cannot run as a page", async () => {
+    const headers = {}, parts = [];
+    const service = { fileContent: async () => ({ file: { name: "a'b\r\n.html" }, bytes: Buffer.from("<script>") }) };
+    const handler = createTodoHandler({ resolveActor: async () => ({ workspaceId, me: assistant }), service });
+    await handler({ method: "GET", query: { content: ID } }, { setHeader(name, value) { headers[name] = value; }, write(part) { parts.push(part); }, end() {} });
+    expect(headers).toMatchObject({ "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename*=UTF-8''a%27b%0D%0A.html" });
+    expect(Buffer.concat(parts).toString()).toBe("<script>");
+  });
+});
+
+describe("To-Do list view", () => {
+  const items = [{ number: 1, title: "Reel", details: "", type: "other", status: "new", priority: "low", ownerId: "mark" }, { number: 2, title: "Filter", details: "orders", type: "app_change", status: "new", priority: "high", ownerId: "developer" }, { number: 3, title: "Old", details: "", type: "other", status: "done", priority: "high", ownerId: "mark" }];
+  const numbers = (list) => list.map((item) => item.number);
+  it("filters, searches, and sorts", () => {
+    expect(numbers(filterTodoItems(items, { filter: "mine", search: "", me: mark }))).toEqual([1]);
+    expect(numbers(filterTodoItems(items, { filter: "all", search: "filter ORDERS", me: mark }))).toEqual([2]);
+    expect(numbers(sortTodoItems(items.slice(0, 2)))).toEqual([2, 1]);
+  });
+  it("names who has to approve", () => {
+    expect(todoStatusLabels({ me: mark, people }).needs_ok).toBe("Needs your OK");
+    expect(todoStatusLabels({ me: partner, people }).needs_ok).toBe("Needs Mark's OK");
+  });
+});

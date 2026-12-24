@@ -79,6 +79,19 @@ describe("initialize app tool", () => {
         },
         options: { onConflict: "id" },
       },
+      {
+        table: "todo_people",
+        payload: { workspace_id: PRIMARY_WORKSPACE_ID, user_id: "user-1", name: "Test Operator", kind: "person", can_approve: true },
+        options: { onConflict: "workspace_id,user_id" },
+      },
+      {
+        table: "todo_people",
+        payload: [
+          { workspace_id: PRIMARY_WORKSPACE_ID, name: "Assistant", kind: "claude", handles_type: "new_design" },
+          { workspace_id: PRIMARY_WORKSPACE_ID, name: "Developer", kind: "claude", handles_type: "app_change" },
+        ],
+        options: { onConflict: "workspace_id,handles_type" },
+      },
     ]);
     expect(result).toMatchObject({
       operator: { id: "user-1", email: TEST_OPERATOR_EMAIL },
