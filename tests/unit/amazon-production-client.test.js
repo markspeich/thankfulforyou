@@ -30,7 +30,7 @@ describe("production listing client", () => {
   });
   it("sends a reviewed change for a SKU with spaces, and previews it without saving", async()=>{
     const {client,fetchImpl}=setup(response({status:"VALID",issues:[]}),response({status:"ACCEPTED",issues:[]}));
-    const change={sku:"LVN 1/2",productType:"BADGE_HOLDER",patches:[{op:"replace",path:"/attributes/material",value:[{value:"Acrylic"}]},{op:"merge",path:"/attributes/fulfillment_availability",value:[{quantity:4}]}]};
+    const change={sku:"LVN 1/2",productType:"BADGE_HOLDER",patches:[{op:"replace",path:"/attributes/material",value:[{value:"Acrylic"}]},...["recommended_uses_for_product","subject_character"].map((name)=>({op:"replace",path:`/attributes/${name}`,value:[{value:"Dental"}]})),{op:"merge",path:"/attributes/fulfillment_availability",value:[{quantity:4}]}]};
     await client.previewPatches(change); await client.submitPatches(change);
     const [preview,send]=fetchImpl.mock.calls.slice(1);
     expect(new URL(preview[0]).searchParams.get("mode")).toBe("VALIDATION_PREVIEW");

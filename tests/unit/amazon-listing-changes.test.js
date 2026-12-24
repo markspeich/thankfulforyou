@@ -49,6 +49,12 @@ describe("Amazon listing fields", () => {
       { op: "delete", path: "/attributes/material", value: [{ language_tag: "en_US", marketplace_id: US }] },
     ]);
   });
+  it("changes recommended uses and the subject character", () => {
+    const item = listing({ recommended_uses_for_product: words("Teacher ID Badge Holder"), subject_character: words("Nurse Rn") });
+    const changes = buildChanges(item, { recommended_uses_for_product: ["Dental ID Badge Holder"], subject_character: [] });
+    expect(changes.map(({ label, before, after }) => [label, before, after])).toEqual([["Recommended uses", ["Teacher ID Badge Holder"], ["Dental ID Badge Holder"]], ["Subject character", ["Nurse Rn"], []]]);
+    expect(buildPatches(item, changes)).toEqual([{ op: "replace", path: "/attributes/recommended_uses_for_product", value: words("Dental ID Badge Holder") }, { op: "delete", path: "/attributes/subject_character", value: [{ language_tag: "en_US", marketplace_id: US }] }]);
+  });
   it("adds the condition Amazon needs with a first price, and shows it", () => {
     const item = listing({ condition_type: undefined, purchasable_offer: undefined });
     expect(buildChanges(item, { price: "20" }).map(({ label, after }) => [label, after])).toEqual([["Regular price", 2000], ["Condition", "New"]]);

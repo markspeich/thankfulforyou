@@ -12,6 +12,7 @@ const MAX_DETAIL_VALUES = 20;
 const DETAILS = [
   ["material", "Material", true], ["color", "Color", true], ["style", "Style", true], ["pattern", "Pattern", true], ["theme", "Theme", true],
   ["special_feature", "Special feature", true], ["occasion_type", "Occasion", true], ["target_audience_keyword", "Target audience", true],
+  ["recommended_uses_for_product", "Recommended uses", true], ["subject_character", "Subject character", true],
   ["generic_keyword", "Search terms", true], ["manufacturer", "Manufacturer", true], ["model_name", "Model name", true], ["part_number", "Part number", false],
 ].map(([attribute, label, language]) => ({ id: attribute, attribute, label, language, kind: "list", maxLength: 500, maxItems: MAX_DETAIL_VALUES, group: "details" }));
 

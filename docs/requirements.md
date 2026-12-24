@@ -1219,7 +1219,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 ### Editing Live Amazon Listings (Added December 24, 2026)
 
 - The operator approved editing live listings from the app, including price and quantity, and wants the T4U Assistant sign-in to be able to create and edit listings.
-- `Edit listing` on a live listing's page changes the title, bullet points, description, common details (material, color, theme, search terms, and similar plain text), regular price, sale price with its start and end dates, and quantity. One listing at a time; no bulk edits. Photos are changed from the draft.
+- `Edit listing` on a live listing's page changes the title, bullet points, description, common details (material, color, theme, recommended uses, subject character, search terms, and similar plain text), regular price, sale price with its start and end dates, and quantity. One listing at a time; no bulk edits. Photos are changed from the draft.
 - Only fields that differ are sent. Price, sale, and quantity are merged into what Amazon has, so business prices and handling time stay. Text in other languages stays.
 - Not offered: price, sale, and quantity on the entry that groups variations, quantity for stock held at Amazon, the details that tell variations apart, and details with a structure the form cannot show.
 - `Review changes` asks Amazon to check the new values without saving them, then keeps the change as waiting, with old and new values side by side. Nothing is sent until `Confirm and send`. If the listing changed on Amazon in between, nothing is sent and the change needs a new review.
