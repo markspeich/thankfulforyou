@@ -2,6 +2,7 @@ import {createAmazonImageDelivery} from './listing-amazon-image-delivery.js';
 import {createHash} from 'node:crypto';
 import {isIP} from 'node:net';
 import {buildSandboxPayload} from './listing-amazon-sandbox.js';
+import {normalizeAmazonDetail} from './listing-catalog.js';
 import {createListingCatalogStore} from './listing-catalog-store.js';
 import {listingError,normalizeAmazonProductionDetails} from './listing-store.js';
 import {createProductionAttemptStore} from './listing-amazon-production-store.js';
@@ -30,6 +31,16 @@ export function buildProductionPayload(draft){
  const hash=createHash('sha256').update(JSON.stringify({attributes:contentAttributes,revision:draft.revision,images:images.map(i=>({id:i.id,main:i.main}))})).digest('hex');
  return {payload,hash,issues};
 }
+// Photos to send to a listing that is already on Amazon: the main photo first, then the other selected ones.
+export function selectAmazonPhotos(draft){
+ const selected=(draft.images||[]).filter(i=>i.selected);const main=selected.filter(i=>i.main);const issues=[];
+ if(main.length!==1)issues.push('Choose one main image.');
+ if(selected.some(i=>!i.approved))issues.push('Approve every selected image.');
+ if(selected.length>9)issues.push('Select at most nine images.');
+ const photos=[...main,...selected.filter(i=>!i.main)];
+ return {photos,issues,hash:createHash('sha256').update(JSON.stringify({kind:'images',revision:draft.revision,images:photos.map(i=>i.id)})).digest('hex')};
+}
+const isImageIssue=issue=>(issue.attributeNames||[]).some(name=>name.includes('image_locator'));
 const publicImageIssue=issue=>issue.startsWith('Publish selected images');
 function usableProductDefinitions(definitions,payload){
  if(!definitions||typeof definitions!=='object'||Array.isArray(definitions))return false;
@@ -57,7 +68,40 @@ export function createListingAmazonProductionService({attempts=createProductionA
   return requested??choices[0];
  }
  async function describe({workspaceId,draft}){const {choices}=await readSkuChoices({workspaceId,draft});return {sku:choices.length===1?choices[0]:'',skuChoices:choices,notice:PRODUCTION_NOTICE,localIssues:[...localIssues(draft),...(choices.length?[]:[SKU_UNKNOWN])],attempts:await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})};}
- return {configured,describe,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
+ // Replaces only the photos of a listing this draft created. The preview is checked by Amazon but changes nothing.
+ async function runImages({workspaceId,draft,action,confirmed=false}){
+  if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
+  if(!['validate_images','submit_images'].includes(action))throw listingError(400,'Unsupported photo action.');
+  if(action==='submit_images'&&confirmed!==true)throw listingError(400,'Confirm sending these photos to Amazon.');
+  if(!imageDelivery.configured())throw listingError(422,'Configure cloud image storage before sending photos. Amazon cannot download local images.');
+  const {photos,issues,hash}=selectAmazonPhotos(draft);
+  if(issues.length)throw listingError(422,issues.join(' '));
+  const sku=await attempts.submittedSku({workspaceId,draftId:draft.id,sellerId:sellerId()});
+  if(!sku)throw listingError(409,'This draft has not been sent to Amazon yet.');
+  const claim=await attempts.claim({workspaceId,draftId:draft.id,revision:draft.revision,action,hash,sellerId:sellerId(),sku});
+  let status='failed',remoteIssues=[],result={},imagePreview=null,sending=false;
+  try{
+   const amazon=api();
+   const live=normalizeAmazonDetail(await amazon.read({sku})||{});
+   if(!live.sku||!live.productType)throw listingError(409,`Amazon did not return SKU ${sku}, so its photos cannot be changed. Check the listing in Seller Central.`);
+   let staged;
+   try{staged=await imageDelivery.prepare({workspaceId,draft});}catch{throw listingError(422,'Image delivery failed. Check the cloud delivery bucket configuration and selected approved images, then try again.');}
+   const images=photos.map(photo=>staged.images.find(i=>i.id===photo.id)?.url);
+   if(images.some(url=>!isPublicImageUrl(url)))throw listingError(422,'The selected images have no public download link, so Amazon cannot read them.');
+   sending=action==='submit_images';
+   const response=await(sending?amazon.submitImages:amazon.previewImages)({sku,productType:live.productType,images});
+   remoteIssues=response.issues||[];
+   result={status:response.status||null,sku,submissionId:response.submissionId||null,requestId:response.requestId||null,imageIds:photos.map(i=>i.id),previousImages:live.images};
+   // Problems elsewhere on the listing do not stop a photo update.
+   if(response.status==='INVALID'||remoteIssues.some(i=>i.severity==='ERROR'&&isImageIssue(i)))status='invalid';
+   else if(['ACCEPTED','VALID'].includes(response.status))status=sending?'accepted':'checked';
+   else {status=sending?'unknown':'failed';remoteIssues=[...remoteIssues,{code:'UNEXPECTED_STATUS',severity:'ERROR',message:'Unexpected Amazon response. Check the photos on Amazon before sending them again.'}];}
+   if(status==='checked')imagePreview={sku,current:live.images,next:photos.map((photo,index)=>({id:photo.id,url:images[index]}))};
+  }catch(error){status=sending&&error.uncertain!==false?'unknown':'failed';remoteIssues=[{code:status==='unknown'?'UNCERTAIN_SUBMISSION':'PRODUCTION_REQUEST_FAILED',severity:'ERROR',message:error.expose?error.message:'The Amazon photo request failed. Try again in a few minutes.'}];}
+  await attempts.finish({workspaceId,id:claim.id,status,issues:remoteIssues,result});
+  return {imagePreview};
+ }
+ return {configured,describe,runImages,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
   if(!['validate','submit','reconcile'].includes(action))throw listingError(400,'Unsupported production action.');
   if(action==='submit'&&confirmed!==true)throw listingError(400,'Confirm creation of a real Amazon product-only listing.');

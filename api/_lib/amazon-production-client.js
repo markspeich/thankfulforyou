@@ -128,6 +128,13 @@ function assertRequest({ sku, payload, method }) {
   }
 }
 
+// The only update this client can make to an existing listing: its photos.
+function imagePatch({ productType, images }) {
+  if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(images) || !images.length || images.length > 9
+    || images.some((url) => typeof url !== "string" || !/^https:\/\//.test(url))) throw new AmazonProductionError({ statusCode: 422 });
+  return { productType, patches: images.map((url, index) => ({ op: "replace", path: `/attributes/${index ? `other_product_image_locator_${index}` : "main_product_image_locator"}`, value: [{ media_location: url, marketplace_id: US_MARKETPLACE_ID }] })) };
+}
+
 function normalizePut(payload, response, sku) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const issues = normalizedIssues(payload.issues);
@@ -223,8 +230,8 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
           method,
           redirect: "error",
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          headers: { "x-amz-access-token": currentToken, Accept: "application/json", ...(method === "PUT" ? { "Content-Type": "application/json" } : {}) },
-          ...(method === "PUT" ? { body: JSON.stringify(payload) } : {}),
+          headers: { "x-amz-access-token": currentToken, Accept: "application/json", ...(payload ? { "Content-Type": "application/json" } : {}) },
+          ...(payload ? { body: JSON.stringify(payload) } : {}),
         });
       } catch {
         throw new AmazonProductionError({ statusCode: 502, uncertain: submission });
@@ -348,6 +355,8 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     read,
     preview: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", preview: true }),
     submit: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", submission: true }),
+    previewImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", preview: true }),
+    submitImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", submission: true }),
     get: ({ sku }) => listingsRequest({ sku, method: "GET", get: true }),
   });
 }

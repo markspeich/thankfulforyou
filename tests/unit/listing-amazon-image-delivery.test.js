@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { createAmazonImageDelivery, hasAmazonImageDeliveryConfig } from "../../api/_lib/listing-amazon-image-delivery.js";
+import sharp from "sharp";
+import { createAmazonImageDelivery, hasAmazonImageDeliveryConfig, toAmazonRaster } from "../../api/_lib/listing-amazon-image-delivery.js";
 it("rejects local and unrelated cloud hosts", () => {
  for (const url of ["http://127.0.0.1:57320", "https://evil.example", "https://mark.tailnet.ts.net"]) expect(hasAmazonImageDeliveryConfig({AMAZON_IMAGE_STORAGE_URL:url,AMAZON_IMAGE_STORAGE_SERVICE_ROLE_KEY:"key"})).toBe(false);
 });
@@ -16,4 +17,13 @@ it("copies only approved owned bytes and returns signed cloud URLs", async () =>
  expect(upload).toHaveBeenCalledOnce();expect(createSignedUrl.mock.calls[0][1]).toBe(604800);
  expect(result.images[0].url).toBe("https://cloud.supabase.co/signed");expect(draft.images[0].url).toBe("http://local");
  await expect(delivery.prepare({workspaceId:"workspace",draft:{...draft,images:[{id:"a",selected:true,approved:false}]}})).rejects.toThrow(/approve/);
+});
+it("turns WebP into JPEG for Amazon, with transparent areas white, and leaves other files alone", async () => {
+ const webp=await sharp({create:{width:40,height:30,channels:4,background:{r:0,g:0,b:0,alpha:0}}}).webp().toBuffer();
+ const jpeg=await toAmazonRaster({bytes:webp,mimeType:"image/webp",extension:"webp"});
+ expect(jpeg).toMatchObject({mimeType:"image/jpeg",extension:"jpg",width:40,height:30});
+ expect((await sharp(jpeg.bytes).metadata()).format).toBe("jpeg");
+ expect([...(await sharp(jpeg.bytes).raw().toBuffer()).subarray(0,3)]).toEqual([255,255,255]);
+ const png={bytes:Buffer.from("x"),mimeType:"image/png",extension:"png"};
+ expect(await toAmazonRaster(png)).toBe(png);
 });

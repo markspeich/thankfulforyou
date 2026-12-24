@@ -10,6 +10,24 @@ const setup = (...responses) => {
   return {fetchImpl, client:createAmazonProductionClient({env,fetchImpl})};
 };
 describe("production listing client", () => {
+  it("changes only photos on an existing listing, and previews them without saving", async()=>{
+    const images=["https://x.supabase.co/a.jpg","https://x.supabase.co/b.jpg"];
+    const {client,fetchImpl}=setup(response({status:"VALID",issues:[]}),response({status:"ACCEPTED",submissionId:"s",issues:[]}));
+    await client.previewImages({sku:"TFY-1",productType:"BADGE_HOLDER",images});
+    expect(await client.submitImages({sku:"TFY-1",productType:"BADGE_HOLDER",images})).toMatchObject({status:"ACCEPTED",submissionId:"s"});
+    const [preview,send]=fetchImpl.mock.calls.slice(1);
+    expect(new URL(preview[0]).searchParams.get("mode")).toBe("VALIDATION_PREVIEW");
+    expect(new URL(send[0]).searchParams.has("mode")).toBe(false);
+    expect(send[1]).toMatchObject({method:"PATCH",headers:{"Content-Type":"application/json"}});
+    expect(JSON.parse(send[1].body)).toEqual({productType:"BADGE_HOLDER",patches:[
+      {op:"replace",path:"/attributes/main_product_image_locator",value:[{media_location:images[0],marketplace_id:"ATVPDKIKX0DER"}]},
+      {op:"replace",path:"/attributes/other_product_image_locator_1",value:[{media_location:images[1],marketplace_id:"ATVPDKIKX0DER"}]}]});
+  });
+  it.each([{images:[]},{images:["http://x.com/a.jpg"]},{images:Array(10).fill("https://x.com/a.jpg")},{productType:"bad type"}])("rejects an unusable photo update before network %#",async change=>{
+    const {client,fetchImpl}=setup();
+    await expect((async()=>client.submitImages({sku:"TFY-1",productType:"BADGE_HOLDER",images:["https://x.com/a.jpg"],...change}))()).rejects.toMatchObject({statusCode:422});
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
   it('omits preview-only identifiers when creating a listing',async()=>{
     const {client,fetchImpl}=setup(response({status:'ACCEPTED',issues:[]}));
     await client.submit({sku:'TFY-1',payload});

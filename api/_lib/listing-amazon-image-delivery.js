@@ -7,6 +7,13 @@ const fail = message => Object.assign(new Error(message), { statusCode: 409, exp
 export function hasAmazonImageDeliveryConfig(env = process.env) {
   return /^https:\/\/[a-z0-9]{20}\.supabase\.co$/.test(env.AMAZON_IMAGE_STORAGE_URL || "") && Boolean(env.AMAZON_IMAGE_STORAGE_SERVICE_ROLE_KEY?.trim());
 }
+// Amazon refuses WebP. sharp is loaded only when needed, because this module is part of functions that rarely use it.
+export async function toAmazonRaster(raster) {
+  if (raster.mimeType !== "image/webp") return raster;
+  const { default: sharp } = await import("sharp");
+  const bytes = await sharp(raster.bytes).flatten({ background: "#ffffff" }).jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer();
+  return validateRasterBytes({ bytes, mimeType: "image/jpeg" });
+}
 export function createAmazonImageDelivery({ env = process.env, source = null, destination = null } = {}) {
   const configured = () => Boolean(destination) || hasAmazonImageDeliveryConfig(env);
   return {
@@ -27,7 +34,7 @@ export function createAmazonImageDelivery({ env = process.env, source = null, de
         if (!asset || !asset.selected || !asset.approved) throw fail("Image approval changed. Reload and review the draft.");
         const { data, error: downloadError } = await local.storage.from(asset.storage_bucket).download(asset.storage_path);
         if (downloadError || !data || data.size > 10 * 1024 * 1024) throw fail("Unable to read an approved image for Amazon delivery.");
-        const raster = validateRasterBytes({ bytes: Buffer.from(await data.arrayBuffer()), mimeType: asset.mime_type });
+        const raster = await toAmazonRaster(validateRasterBytes({ bytes: Buffer.from(await data.arrayBuffer()), mimeType: asset.mime_type }));
         const hash = createHash("sha256").update(raster.bytes).digest("hex");
         const path = `${workspaceId}/${draft.id}/${hash}.${raster.extension}`;
         const bucket = cloud.storage.from(AMAZON_IMAGE_BUCKET);

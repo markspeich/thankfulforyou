@@ -6304,6 +6304,25 @@ img.database-order-row-thumbnail {
 .catalog-match-options input { flex: none; width: auto; min-height: 0; margin: 0; }
 .catalog-match-options p { margin: 0; padding: 16px; }
 .catalog-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Wide screens: the product rows scroll inside the card, so the page header, filters, and column names stay visible. */
+@media (min-width: 761px) and (min-height: 600px) {
+  .catalog-list { overflow-y: hidden; padding-bottom: 20px; }
+  .catalog-list > .catalog-card { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .catalog-list > .catalog-card > * { flex: none; }
+  .catalog-list .catalog-table-wrap { flex: 0 1 auto; min-height: 0; overflow: auto; }
+  .catalog-list .catalog-table-wrap:focus-visible { outline: 2px solid var(--button-focus); outline-offset: -2px; }
+  .catalog-list .catalog-table thead th { position: sticky; top: 0; z-index: 1; border-bottom: 0; background: #fff; box-shadow: inset 0 -1px 0 var(--line); }
+  .catalog-list .catalog-count { border-top: 1px solid var(--line); }
+}
+.amazon-photo-update { display: grid; justify-items: start; gap: 8px; }
+.amazon-photo-update p { margin: 0; }
+.amazon-photo-dialog { width: min(760px, calc(100vw - 32px)); }
+.amazon-photo-sets { display: grid; gap: 16px; max-height: min(56vh, 520px); overflow-y: auto; }
+.amazon-photo-sets h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.amazon-photo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.amazon-photo-list img { display: block; width: 100%; aspect-ratio: 1; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background: #fff; object-fit: contain; }
+.amazon-photo-list span { display: block; margin-top: 4px; color: var(--muted); font-size: 0.8rem; text-align: center; }
+.amazon-photo-list li:first-child span { color: var(--ink); font-weight: 700; }
 @media (max-width: 820px) { .catalog-view { padding: 18px 14px 28px; } .catalog-detail { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) {
   .catalog-table { display: block; min-width: 0; }

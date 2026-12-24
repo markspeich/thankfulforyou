@@ -98,3 +98,46 @@ describe('production listing workflow',()=>{
  it('keeps preview identity stable across expiring delivery URLs',()=>{expect(buildProductionPayload(draft).hash).toBe(buildProductionPayload({...draft,images:[{...draft.images[0],url:'https://images.example.com/a.jpg?token=another'}]}).hash);});
  it('treats unexpected errors after submitting as uncertain',async()=>{const {service,attempts}=setup({get:async()=>null,submit:async()=>{throw new Error('network')}});await service.run({workspaceId:'w',draft,action:'submit',confirmed:true});expect(attempts.finish.mock.calls[0][0].status).toBe('unknown');});
 });
+
+describe('replacing the photos of a listing on Amazon',()=>{
+ const photos={...draft,copyApproved:false,images:[{id:'b',url:'https://x.example.com/b.jpg',selected:true,main:false,approved:true},{id:'a',url:'https://x.example.com/a.jpg',selected:true,main:true,approved:true},{id:'c',url:'https://x.example.com/c.jpg',selected:false}]};
+ const live={sku:'TFY-abc',summaries:[{marketplaceId:'ATVPDKIKX0DER',productType:'BADGE_HOLDER',status:[]}],attributes:{main_product_image_locator:[{media_location:'https://m.media-amazon.com/old.jpg',marketplace_id:'ATVPDKIKX0DER'}]},issues:[]};
+ const setupPhotos=(client={})=>{const api={read:vi.fn(async()=>live),previewImages:vi.fn(async()=>({status:'VALID',issues:[]})),submitImages:vi.fn(async()=>({status:'ACCEPTED',submissionId:'s',issues:[]})),...client};const made=setup(api);made.attempts.submittedSku.mockResolvedValue('TFY-abc');return {...made,api};};
+ it('previews with the main photo first and returns both sets without sending',async()=>{
+  const {service,api,attempts}=setupPhotos();
+  const {imagePreview}=await service.runImages({workspaceId:'w',draft:photos,action:'validate_images'});
+  expect(imagePreview).toEqual({sku:'TFY-abc',current:['https://m.media-amazon.com/old.jpg'],next:[{id:'a',url:'https://x.example.com/a.jpg'},{id:'b',url:'https://x.example.com/b.jpg'}]});
+  expect(api.previewImages).toHaveBeenCalledWith({sku:'TFY-abc',productType:'BADGE_HOLDER',images:['https://x.example.com/a.jpg','https://x.example.com/b.jpg']});
+  expect(api.submitImages).not.toHaveBeenCalled();expect(attempts.finish.mock.calls[0][0].status).toBe('checked');
+ });
+ it('sends only after confirmation and records the photos it replaced',async()=>{
+  const {service,api,attempts}=setupPhotos();
+  await expect(service.runImages({workspaceId:'w',draft:photos,action:'submit_images'})).rejects.toThrow(/Confirm/);
+  expect(attempts.claim).not.toHaveBeenCalled();
+  await service.runImages({workspaceId:'w',draft:photos,action:'submit_images',confirmed:true});
+  expect(api.submitImages).toHaveBeenCalledOnce();
+  expect(attempts.finish.mock.calls[0][0]).toMatchObject({status:'accepted',result:{imageIds:['a','b'],previousImages:['https://m.media-amazon.com/old.jpg'],submissionId:'s'}});
+ });
+ it('stops for photo problems, but not for problems elsewhere on the listing',async()=>{
+  const issue=name=>({status:'VALID',issues:[{code:'1',severity:'ERROR',message:'Problem',attributeNames:[name]}]});
+  const bad=setupPhotos({previewImages:vi.fn(async()=>issue('main_product_image_locator'))});
+  expect((await bad.service.runImages({workspaceId:'w',draft:photos,action:'validate_images'})).imagePreview).toBeNull();
+  expect(bad.attempts.finish.mock.calls[0][0].status).toBe('invalid');
+  const other=setupPhotos({previewImages:vi.fn(async()=>issue('purchasable_offer'))});
+  expect((await other.service.runImages({workspaceId:'w',draft:photos,action:'validate_images'})).imagePreview).not.toBeNull();
+ });
+ it('refuses drafts not on Amazon, unapproved photos, and a missing main photo',async()=>{
+  const {service,attempts,api}=setupPhotos({read:vi.fn(async()=>null)});
+  await expect(service.runImages({workspaceId:'w',draft:{...photos,images:photos.images.map(i=>({...i,main:false}))},action:'validate_images'})).rejects.toThrow(/main image/);
+  await expect(service.runImages({workspaceId:'w',draft:{...photos,images:photos.images.map(i=>({...i,approved:false}))},action:'validate_images'})).rejects.toThrow(/Approve/);
+  await service.runImages({workspaceId:'w',draft:photos,action:'validate_images'});
+  expect(attempts.finish.mock.calls[0][0]).toMatchObject({status:'failed',issues:[{message:expect.stringContaining('did not return SKU')}]});expect(api.previewImages).not.toHaveBeenCalled();
+  attempts.submittedSku.mockResolvedValue(null);
+  await expect(service.runImages({workspaceId:'w',draft:photos,action:'validate_images'})).rejects.toThrow(/not been sent/);
+ });
+ it('marks an interrupted send as unknown',async()=>{
+  const {service,attempts}=setupPhotos({submitImages:vi.fn(async()=>{throw Object.assign(new Error('lost'),{uncertain:true,expose:true});})});
+  await service.runImages({workspaceId:'w',draft:photos,action:'submit_images',confirmed:true});
+  expect(attempts.finish.mock.calls[0][0].status).toBe('unknown');
+ });
+});

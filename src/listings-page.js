@@ -91,7 +91,7 @@ const photo = (url) => (url ? `<img class="catalog-photo" src="${escapeHtml(url)
 
 export function createListingsPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onSelect = () => {}, dialogs = {}, createEditor = createListingsWorkspace }) {
   root.innerHTML = `
-    <section class="catalog-view" data-view="catalog" aria-label="Listings"></section>
+    <section class="catalog-view catalog-list" data-view="catalog" aria-label="Listings"></section>
     <section class="catalog-view" data-view="amazon" aria-label="Live Amazon listing" hidden></section>
     <div class="catalog-draft-view" data-view="draft" hidden><div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div><div data-editor></div></div>`;
   const views = Object.fromEntries([...root.querySelectorAll("[data-view]")].map((node) => [node.dataset.view, node]));
@@ -105,6 +105,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   let filter = "all";
   let search = "";
   let sort = "name";
+  let tableScroll = 0;
   let busy = false;
   let epoch = 0;
   let loadingCatalog = null;
@@ -244,16 +245,20 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     views.catalog.querySelector('[data-action="csv"]').disabled = !rows.length;
   }
 
+  function showRowsFromTop() { renderRows(); views.catalog.querySelector("[data-table-scroll]").scrollTop = 0; }
+
   function renderCatalog() {
     const table = catalog ? `<div class="catalog-card"><div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search product or SKU</span><input type="search" data-search placeholder="Search product or SKU" value="${escapeHtml(search)}" /></label>
       <div class="catalog-filters" role="group" aria-label="Filter products">${CATALOG_FILTERS.map(({ id, label, test }) => `<button type="button" data-filter="${id}" aria-pressed="${id === filter}">${label} ${catalog.rows.filter(test).length.toLocaleString("en-US")}</button>`).join("")}</div>
       <label class="catalog-sort">Sort by <select data-sort>${CATALOG_SORTS.map(({ id, label }) => `<option value="${id}"${id === sort ? " selected" : ""}>${label}</option>`).join("")}</select></label></div>
-      <div class="catalog-table-wrap"><table class="catalog-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Etsy</th><th scope="col" role="columnheader" class="is-num">Etsy sold, 90 days</th><th scope="col" role="columnheader">Amazon</th><th scope="col" role="columnheader" class="is-num">Amazon price</th><th scope="col" role="columnheader" class="is-num">Qty</th><th scope="col" role="columnheader">Problems</th></tr></thead><tbody role="rowgroup"></tbody></table></div>
+      <div class="catalog-table-wrap" data-table-scroll tabindex="0" role="region" aria-label="Products"><table class="catalog-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Etsy</th><th scope="col" role="columnheader" class="is-num">Etsy sold, 90 days</th><th scope="col" role="columnheader">Amazon</th><th scope="col" role="columnheader" class="is-num">Amazon price</th><th scope="col" role="columnheader" class="is-num">Qty</th><th scope="col" role="columnheader">Problems</th></tr></thead><tbody role="rowgroup"></tbody></table></div>
       <p class="catalog-empty" data-empty hidden></p><p class="catalog-count" data-count role="status"></p></div>` : catalogError ? "" : '<p class="catalog-empty" role="status">Loading listings...</p>';
     const searchFocused = document.activeElement?.matches?.("[data-search]") && views.catalog.contains(document.activeElement);
     views.catalog.innerHTML = `<header class="catalog-header"><div><h1>Listings</h1><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>
       <div class="catalog-actions"><button type="button" class="catalog-button" data-route="${DRAFTS_ROUTE}">Import Etsy link</button><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><button type="button" class="catalog-button is-primary" data-action="refresh">Refresh</button></div></header>${notices()}${table}`;
     if (catalog) renderRows();
+    const scroller = views.catalog.querySelector("[data-table-scroll]");
+    if (scroller) scroller.scrollTop = tableScroll;
     if (searchFocused) views.catalog.querySelector("[data-search]")?.focus();
   }
 
@@ -363,8 +368,9 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  root.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; renderRows(); } });
-  root.addEventListener("change", (event) => { if (event.target.matches("[data-sort]")) { sort = event.target.value; renderRows(); } });
+  root.addEventListener("scroll", (event) => { if (event.target.matches?.("[data-table-scroll]")) tableScroll = event.target.scrollTop; }, true);
+  root.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; showRowsFromTop(); } });
+  root.addEventListener("change", (event) => { if (event.target.matches("[data-sort]")) { sort = event.target.value; showRowsFromTop(); } });
   root.addEventListener("click", (event) => {
     const route = event.target.closest("[data-route]");
     if (route) {
@@ -375,7 +381,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     }
     const control = event.target.closest("[data-filter], [data-match], [data-create], [data-action]");
     if (!control || views.draft.contains(control)) return;
-    if (control.dataset.filter) { filter = control.dataset.filter; renderRows(); }
+    if (control.dataset.filter) { filter = control.dataset.filter; showRowsFromTop(); }
     else if (control.dataset.match) openMatchDialog(control.dataset.match);
     else if (control.dataset.create) void createDraft(control.dataset.create);
     else if (control.dataset.action === "refresh") void refreshCatalog();
@@ -391,7 +397,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     async refresh() { await Promise.all([catalog && !busy ? loadCatalog() : null, editor.refresh()]); },
     reset() {
       epoch += 1;
-      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; filter = "all"; search = ""; sort = "name"; busy = false; loadingCatalog = null;
+      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null;
       root.querySelector(".catalog-match-dialog")?.remove();
       views.amazon.innerHTML = "";
       renderCatalog();

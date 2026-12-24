@@ -272,6 +272,15 @@ for (const [name, viewport] of [["desktop", { width: 1300, height: 800 }], ["pho
     await page.locator(".catalog-title").first().hover();
     await page.mouse.wheel(0, 20_000);
     await expect(page.getByText("Showing 40 of 40 products")).toBeInViewport();
+    await expect(page.locator(".catalog-title").last()).toBeInViewport();
+    if (name === "desktop") {
+      for (const target of [page.getByRole("heading", { name: "Listings" }), page.getByLabel("Sort by"), page.getByRole("columnheader", { name: "Amazon price" })]) await expect(target).toBeInViewport({ ratio: 1 });
+      const scrolled = () => page.locator("[data-table-scroll]").evaluate((node) => node.scrollTop);
+      expect(await scrolled()).toBeGreaterThan(500);
+      await page.screenshot({ path: test.info().outputPath("scrolled.png") });
+      await page.getByLabel("Search product or SKU").fill("Reel");
+      expect(await scrolled()).toBe(0);
+    }
     await page.goto("/listings/draft-4");
     const editor = page.locator("[data-editor] .listings-editor");
     await expect(editor).toBeVisible();

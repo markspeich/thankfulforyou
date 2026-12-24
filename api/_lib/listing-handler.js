@@ -94,6 +94,15 @@ export function createListingsHandler({
         await production.run({ workspaceId, draft, action: productionAction, confirmed: payload.confirmProduction === true, sku: typeof payload.sku === "string" ? payload.sku : null });
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({workspaceId,id:draft.id})) });
       }
+      const imageAction = { previewAmazonImages: "validate_images", sendAmazonImages: "submit_images" }[payload.action];
+      if (imageAction) {
+        if (!production) throw listingError(409, "Amazon production credentials are not configured.");
+        const draft = await store.getDraft({ workspaceId, id: payload.id });
+        if (!draft) throw listingError(404, "Listing draft not found.");
+        if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
+        const { imagePreview } = await production.runImages({ workspaceId, draft, action: imageAction, confirmed: payload.confirmImages === true });
+        return res.status(200).json({ draft: await withSandbox(await store.getDraft({ workspaceId, id: draft.id })), imagePreview });
+      }
       const sandboxAction = { validateAmazonSandbox: "validate", submitAmazonSandbox: "submit", reconcileAmazonSandbox: "reconcile" }[payload.action];
       if (sandboxAction) {
         if (!sandbox) throw listingError(409, "Amazon sandbox credentials are not configured.");

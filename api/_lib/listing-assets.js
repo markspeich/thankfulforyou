@@ -28,7 +28,7 @@ export async function downloadTrustedEtsyRaster({ sourceUrl, fetchImpl = fetch, 
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
   try {
     for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
-      const response = await fetchImpl(url, { redirect: "manual", signal, headers: { Accept: "image/jpeg,image/png,image/webp" } });
+      const response = await fetchImpl(url, { redirect: "manual", signal, headers: { Accept: "image/jpeg,image/png" } });
       if ([301, 302, 303, 307, 308].includes(response?.status)) {
         const location = response.headers?.get?.("location");
         const next = location ? trustedEtsyImageUrl(new URL(location, url).toString()) : null;

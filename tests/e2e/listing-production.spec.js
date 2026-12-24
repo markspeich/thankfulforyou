@@ -102,3 +102,44 @@ test('a listing with several Etsy SKUs needs one chosen, and validation counts o
  await page.getByLabel(/Amazon SKU/).selectOption('BAT');
  await expect(create).toBeDisabled();
 });
+
+test('photos on Amazon are replaced only after a preview and confirmation', async ({ page }, testInfo) => {
+ const picture = color => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="${color}"/></svg>`)}`;
+ const actions = []; let previewStatus = 'invalid';
+ const sent = [attempt('accepted', 'submit')];
+ await mount(page, draft(sent), route => {
+  const body = route.request().postDataJSON(); actions.push(body);
+  if (body.action === 'sendAmazonImages') return route.fulfill({ json: { draft: draft([...sent, attempt('accepted', 'submit_images')]), imagePreview: null } });
+  const issues = previewStatus === 'invalid' ? [{ severity: 'ERROR', message: 'The photo is too small.', attributeNames: ['main_product_image_locator'] }] : [];
+  return route.fulfill({ json: { draft: draft([...sent, { ...attempt(previewStatus, 'validate_images'), issues }]), imagePreview: previewStatus === 'checked' ? { sku: 'test-sku', current: [picture('tomato'), picture('gold'), picture('gray')], next: [{ id: 'i1', url: picture('teal') }, { id: 'i2', url: picture('plum') }] } : null } });
+ });
+ const open = page.getByRole('button', { name: 'Preview new photos' });
+ await open.click();
+ await expect(page.getByRole('dialog')).toContainText('The photo is too small.');
+ await page.getByRole('button', { name: 'OK', exact: true }).click();
+ previewStatus = 'checked';
+ await open.click();
+ const dialog = page.getByRole('dialog', { name: 'Replace the photos on Amazon?' });
+ await expect(dialog.getByAltText('New photo 1')).toBeVisible();
+ await expect(dialog).toContainText('The last photo on Amazon stays in place');
+ await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+ await page.waitForTimeout(300);
+ await page.screenshot({ path: testInfo.outputPath('photos.png') });
+ await page.setViewportSize({ width: 390, height: 780 });
+ await expect(dialog.getByRole('button', { name: 'Send photos to Amazon' })).toBeInViewport();
+ await page.screenshot({ path: testInfo.outputPath('photos-phone.png') });
+ await page.keyboard.press('Escape');
+ await expect(open).toBeFocused();
+ expect(actions.some(body => body.action === 'sendAmazonImages')).toBe(false);
+ await open.click();
+ await dialog.getByRole('button', { name: 'Send photos to Amazon' }).click();
+ await expect(page.getByRole('dialog')).toContainText('Amazon accepted the photos');
+ expect(actions.at(-1)).toMatchObject({ action: 'sendAmazonImages', confirmImages: true, revision: 1 });
+ await page.getByRole('button', { name: 'OK', exact: true }).click();
+ await expect(page.locator('.amazon-sandbox-history')).toContainText('photos sent');
+});
+test('photos cannot be sent before the listing is on Amazon', async ({ page }) => {
+ await mount(page, draft([attempt('checked')]), route => route.abort());
+ await expect(page.getByRole('button', { name: 'Create inactive Amazon listing', exact: true })).toBeVisible();
+ await expect(page.getByRole('button', { name: 'Preview new photos' })).toHaveCount(0);
+});
