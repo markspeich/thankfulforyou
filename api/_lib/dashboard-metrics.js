@@ -618,6 +618,8 @@ export function aggregateDashboardMetrics({
       const existing = productsMap.get(productKey) || {
         key: productKey,
         title: item.title || "Untitled product",
+        // An Etsy listing with no SKU goes by its listing ID, as it does in ShipStation.
+        sku: item.sku || (order.marketplace === "etsy" ? item.listing_id : null) || null,
         marketplace: order.marketplace,
         productionMethod: item.production_method || null,
         orders: 0,
@@ -638,8 +640,7 @@ export function aggregateDashboardMetrics({
   }
 
   const topProducts = [...productsMap.values()]
-    .sort((a, b) => b.revenueCents - a.revenueCents || b.units - a.units)
-    .slice(0, 25);
+    .sort((a, b) => b.revenueCents - a.revenueCents || b.units - a.units);
 
   return {
     range: windows.range,

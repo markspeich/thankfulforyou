@@ -88,8 +88,8 @@ function sampleMetrics({ range = "30d", startDate = null, endDate = null, channe
       { label: "Dec 16", etsy: { revenueCents: 36500, orders: 17, units: 25 }, amazon: { revenueCents: 26000, orders: 13, units: 18 } },
     ],
     topProducts: [
-      { key: "etsy:sku:SKY-1", title: "Custom Skywalk Badge Reel", marketplace: "etsy", productionMethod: "acrylic", orders: 20, units: 28, revenueCents: 52000 },
-      { key: "amazon:sku:3D-1", title: "3D Nurse Stethoscope Reel", marketplace: "amazon", productionMethod: "printed", orders: 14, units: 30, revenueCents: 32000 },
+      { key: "etsy:sku:SKY-1", title: "Custom Skywalk Badge Reel", sku: "SKY-1", marketplace: "etsy", productionMethod: "acrylic", orders: 20, units: 28, revenueCents: 52000 },
+      { key: "amazon:sku:3D-1", title: "3D Nurse Stethoscope Reel", sku: "3D-1", marketplace: "amazon", productionMethod: "printed", orders: 14, units: 30, revenueCents: 32000 },
     ],
     queue: {
       openOrders: 12,
@@ -177,6 +177,10 @@ test("navigates to Dashboard, filters range/channel, sorts products, and handles
   await expect.poll(() => requests.some((r) => r.range === "7d")).toBe(true);
   await dashboard.locator('[data-dashboard-channel="etsy"]').click();
   await expect.poll(() => requests.some((r) => r.range === "7d" && r.channel === "etsy")).toBe(true);
+
+  // Every product shows its SKU.
+  await expect(dashboard.locator("#dashboardProductCount")).toHaveText("2 products sold in the selected period");
+  await expect(dashboard.locator(".dashboard-product-sku")).toHaveText(["SKU SKY-1", "SKU 3D-1"]);
 
   // Sort products by units.
   await dashboard.locator("#dashboardProductSort").selectOption("units");

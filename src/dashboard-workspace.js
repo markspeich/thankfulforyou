@@ -784,7 +784,7 @@ export function createDashboardWorkspace({
 
         ${noSalesSyncedYet && !state.error ? `
           <div class="dashboard-info-banner" role="status">
-            No historical sales have been synced yet. The hourly sales sync (or the 2026 backfill) will populate Item Revenue, Orders, Units, and Top Products automatically.
+            No historical sales have been synced yet. The hourly sales sync (or the 2026 backfill) will populate Item Revenue, Orders, Units, and Sales by SKU automatically.
           </div>
         ` : ""}
 
@@ -926,8 +926,8 @@ export function createDashboardWorkspace({
           <article class="dashboard-card dashboard-products-card">
             <div class="dashboard-card-head">
               <div>
-                <h2>Top Products &amp; Listings</h2>
-                <p class="dashboard-card-sub">Grouped by listing / SKU across the selected period</p>
+                <h2>Sales by SKU</h2>
+                <p id="dashboardProductCount" class="dashboard-card-sub">${escapeHtml(formatInteger(sortedProducts.length))} ${sortedProducts.length === 1 ? "product" : "products"} sold in the selected period</p>
               </div>
               <label class="dashboard-sort-field">
                 <span>Sort</span>
@@ -938,12 +938,12 @@ export function createDashboardWorkspace({
                 </select>
               </label>
             </div>
-            <div class="dashboard-table-wrap">
+            <div class="dashboard-table-wrap dashboard-products-scroll" role="region" aria-label="Sales by SKU" tabindex="0">
               ${sortedProducts.length ? `
                 <table class="dashboard-table">
                   <thead>
                     <tr>
-                      <th>Product / Listing</th>
+                      <th>Product / SKU</th>
                       <th>Channel</th>
                       <th>Line</th>
                       <th class="is-num">Orders</th>
@@ -954,7 +954,10 @@ export function createDashboardWorkspace({
                   <tbody>
                     ${sortedProducts.map((product) => `
                       <tr>
-                        <td class="dashboard-product-title">${escapeHtml(product.title)}</td>
+                        <td class="dashboard-product-title">
+                          ${escapeHtml(product.title)}
+                          <span class="dashboard-product-sku">${product.sku ? `SKU ${escapeHtml(product.sku)}` : "No SKU"}</span>
+                        </td>
                         <td>
                           <span class="dashboard-legend-item">
                             <span class="dashboard-swatch ${product.marketplace === "amazon" ? "is-amazon" : "is-etsy"}"></span>

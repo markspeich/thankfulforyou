@@ -6064,6 +6064,32 @@ img.database-order-row-thumbnail {
   max-width: 340px;
 }
 
+.dashboard-product-sku {
+  display: block;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.73rem;
+  font-weight: 400;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* Every product sold is listed, so the table scrolls inside its card. */
+.dashboard-products-scroll {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.dashboard-products-scroll .dashboard-table th {
+  position: sticky;
+  top: 0;
+  background: #fff;
+}
+
+.dashboard-products-scroll .is-num:last-child {
+  padding-right: 12px;
+}
+
 .dashboard-line-pill {
   display: inline-block;
   padding: 2px 8px;

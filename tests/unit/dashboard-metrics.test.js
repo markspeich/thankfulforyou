@@ -327,6 +327,40 @@ describe("Dashboard metrics aggregation & API", () => {
   });
 });
 
+describe("Dashboard sales by SKU", () => {
+  const windows = computeDashboardWindows({ range: "7d", now: new Date("2026-12-16T18:00:00.000Z") });
+  const sale = (id, marketplace, item) => ({
+    order: {
+      id, marketplace, order_date: "2026-12-15T16:00:00.000Z", status: "shipped", subtotal_cents: 1000, unit_count: 1,
+    },
+    item: { sales_order_id: id, marketplace, title: id, quantity: 1, line_total_cents: 1000, ...item },
+  });
+  const productsFor = (sales) => aggregateDashboardMetrics({
+    windows,
+    currentOrders: sales.map((s) => s.order),
+    currentItems: sales.map((s) => s.item),
+  }).topProducts;
+
+  it("lists every product sold, past the old limit of 25", () => {
+    const sales = Array.from({ length: 180 }, (_, i) => sale(`o${i}`, "amazon", { sku: `SKU-${i}`, listing_key: `sku:SKU-${i}` }));
+    const products = productsFor(sales);
+    expect(products).toHaveLength(180);
+    expect(products.reduce((sum, p) => sum + p.revenueCents, 0)).toBe(180000);
+  });
+
+  it("shows the SKU, or the listing ID for an Etsy listing without one", () => {
+    const products = productsFor([
+      sale("a", "amazon", { sku: "TFY-1", listing_id: "0123", listing_key: "sku:TFY-1" }),
+      sale("b", "etsy", { sku: "SKY-1", listing_id: "111", listing_key: "sku:SKY-1" }),
+      sale("c", "etsy", { sku: null, listing_id: "4503237485", listing_key: "listing:4503237485" }),
+      sale("d", "amazon", { sku: null, listing_id: "0456", listing_key: "listing:0456" }),
+    ]);
+    expect(Object.fromEntries(products.map((p) => [p.title, p.sku]))).toEqual({
+      a: "TFY-1", b: "SKY-1", c: "4503237485", d: null,
+    });
+  });
+});
+
 describe("Dashboard yesterday range", () => {
   it("covers the full prior local day and compares against the day before", () => {
     const now = new Date("2026-12-16T18:00:00.000Z");
