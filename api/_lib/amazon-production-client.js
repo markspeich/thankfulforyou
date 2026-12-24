@@ -13,6 +13,7 @@ const READ_DATA = "summaries,attributes,issues,offers,fulfillmentAvailability";
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_ISSUES = 50;
 const MAX_SAFE_TEXT_LENGTH = 512;
+const MAX_ISSUE_MESSAGE_LENGTH = 4000;
 const SAFE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const CONFIG_KEYS = ["AMAZON_PRODUCTION_CLIENT_ID", "AMAZON_PRODUCTION_CLIENT_SECRET", "AMAZON_PRODUCTION_REFRESH_TOKEN", "AMAZON_PRODUCTION_SELLER_ID"];
 
@@ -84,7 +85,7 @@ function normalizedIssues(value) {
   for (const issue of value) {
     if (!issue || typeof issue !== "object" || Array.isArray(issue)) return null;
     const code = safeText(issue.code);
-    const message = safeText(issue.message);
+    const message = safeText(issue.message, MAX_ISSUE_MESSAGE_LENGTH);
     const severity = safeText(issue.severity);
     const attributeNames = issue.attributeNames === undefined ? [] : issue.attributeNames;
     if (!code || !message || !severity || !Array.isArray(attributeNames)
@@ -114,8 +115,12 @@ function listingUrl(sellerId, sku, { preview = false, get = false } = {}) {
   return `${PRODUCTION_NA_URL}${LISTINGS_PATH}/${encodeURIComponent(sellerId)}/${encodedSku}?${query}`;
 }
 
+// "." and ".." would be resolved as path segments rather than sent as a SKU.
+const isReadableSku = (sku) => typeof sku === "string" && Boolean(sku.trim()) && sku.length <= 100 && !/^\.{1,2}$/.test(sku);
+
 function assertRequest({ sku, payload, method }) {
-  if (typeof sku !== "string" || !sku.trim() || sku.length > 40 || !/^[A-Za-z0-9._-]+$/.test(sku)) {
+  // SKUs made outside this app can hold spaces and symbols, so updates accept them. New ones can't.
+  if (method === "PATCH" ? !isReadableSku(sku) : typeof sku !== "string" || !sku.trim() || sku.length > 40 || !/^[A-Za-z0-9._-]+$/.test(sku)) {
     throw new AmazonProductionError({ statusCode: 422 });
   }
   if (method === "PUT" && (!payload || typeof payload !== "object" || Array.isArray(payload)
@@ -128,7 +133,7 @@ function assertRequest({ sku, payload, method }) {
   }
 }
 
-// The only update this client can make to an existing listing: its photos. Unused positions are emptied,
+// Replaces the photos of an existing listing. listingPatch makes every other update. Unused positions are emptied,
 // because a rejected photo left in one keeps its error on the listing and Amazon does not report it.
 function imagePatch({ productType, images }) {
   if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(images) || !images.length || images.length > 9
@@ -140,6 +145,22 @@ function imagePatch({ productType, images }) {
       : { op: "delete", path, value: [{ marketplace_id: US_MARKETPLACE_ID }] };
   });
   return { productType, patches };
+}
+
+// Attributes a reviewed change may touch, and the only operations it may use on each.
+const TEXT_PATCH_OPS = ["replace", "delete"];
+const PATCH_OPS = new Map(Object.entries({
+  ...Object.fromEntries(["item_name", "bullet_point", "product_description", "material", "color", "style", "pattern", "theme", "special_feature", "occasion_type", "target_audience_keyword", "generic_keyword", "manufacturer", "model_name", "part_number"].map((name) => [name, TEXT_PATCH_OPS])),
+  condition_type: ["replace"],
+  // A merge leaves the parts that are not sent as they are: sale price, business price, handling time.
+  purchasable_offer: ["merge"],
+  fulfillment_availability: ["merge"],
+}));
+function listingPatch({ productType, patches }) {
+  if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(patches) || !patches.length
+    || new Set(patches.map((patch) => patch?.path)).size !== patches.length
+    || patches.some((patch) => !PATCH_OPS.get(/^\/attributes\/([a-z_]+)$/.exec(patch?.path || "")?.[1])?.includes(patch.op) || !Array.isArray(patch.value) || !patch.value.length)) throw new AmazonProductionError({ statusCode: 422 });
+  return { productType, patches: patches.map(({ op, path, value }) => ({ op, path, value })) };
 }
 
 function normalizePut(payload, response, sku) {
@@ -328,8 +349,7 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
   }
 
   function read({ sku }) {
-    // "." and ".." would be resolved as path segments rather than sent as a SKU.
-    if (typeof sku !== "string" || !sku.trim() || sku.length > 100 || /^\.{1,2}$/.test(sku)) throw new AmazonProductionError({ statusCode: 400, message: "That Amazon SKU is not valid." });
+    if (!isReadableSku(sku)) throw new AmazonProductionError({ statusCode: 400, message: "That Amazon SKU is not valid." });
     return readListings(`/${encodeURIComponent(sku)}`, {}, { allowMissing: true });
   }
 
@@ -364,6 +384,8 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     submit: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", submission: true }),
     previewImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", preview: true }),
     submitImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", submission: true }),
+    previewPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", preview: true }),
+    submitPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", submission: true }),
     get: ({ sku }) => listingsRequest({ sku, method: "GET", get: true }),
   });
 }

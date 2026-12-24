@@ -41,6 +41,9 @@ export async function fetchListingCatalog({ accessToken = null } = {}) {
 export async function fetchAmazonListing({ sku, accessToken = null }) {
   return responseJson(await fetch(`/api/listings?amazonSku=${encodeURIComponent(sku)}`, { headers: headers(accessToken) }), "Unable to load the Amazon listing.");
 }
+export async function fetchAmazonConfirmers({ accessToken = null } = {}) {
+  return responseJson(await fetch("/api/listings?view=amazonConfirmers", { headers: headers(accessToken) }), "Unable to load who can confirm Amazon changes.");
+}
 export async function fetchAlerts({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=alerts", { headers: headers(accessToken) }), "Unable to load alerts.");
 }

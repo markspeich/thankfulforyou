@@ -24,8 +24,9 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
   const alerts = { listCustomizationSettings: vi.fn(async () => new Map()), checkListings: vi.fn(async () => ({ raised: 0, cleared: 0 })) };
   const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []), listEndedListings: vi.fn(async () => ({ listings: [], total: 0 })) };
   const markReconnect = vi.fn();
+  const changes = { recordLive: vi.fn(async () => {}), countWaiting: vi.fn(async () => new Map([["A", 2]])), describe: vi.fn(async () => ({ canConfirm: true })) };
   const service = createListingCatalogService({
-    store, alerts, markReconnect, amazonConfigured: () => true,
+    store, alerts, changes, markReconnect, amazonConfigured: () => true,
     getConnectionStatus: async () => ({ status: "connected", scopes: ["listings_r"] }),
     getConnection: async () => ({ status: "connected", scopes: ["listings_r"], etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z" }),
     createShipStation: () => ({ listProducts: async () => [{ productId: "1", sku: "P", name: "P" }] }),
@@ -33,7 +34,7 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     createAmazon: () => ({ searchAll: async () => ({ items: [amazonItem("A")], total: 1 }), read: async () => amazonItem("A") }),
     ...overrides,
   });
-  return { service, store, alerts, etsyClient, markReconnect };
+  return { service, store, alerts, changes, etsyClient, markReconnect };
 }
 
 describe("listing catalog refresh", () => {
@@ -60,6 +61,19 @@ describe("listing catalog refresh", () => {
     const { rows } = await service.refresh({ workspaceId: "w" });
     expect(rows.find((row) => row.key === "amazon:A").needsCustomization).toBe(false);
     expect((await service.getAmazonListing({ workspaceId: "w", sku: "A" })).needsCustomization).toBe(false);
+  });
+  it("checks sent changes on each refresh and counts the ones waiting for a Confirm", async () => {
+    const { service, changes } = setup();
+    const { rows } = await service.refresh({ workspaceId: "w" });
+    expect(changes.recordLive.mock.calls[0][0].items[0].sku).toBe("A");
+    expect(rows.find((row) => row.key === "amazon:A").changesToConfirm).toBe(2);
+  });
+  it("keeps the page working when the change log can't be read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { service, changes } = setup();
+    for (const method of Object.values(changes)) method.mockRejectedValue(new Error("database"));
+    expect((await service.refresh({ workspaceId: "w" })).sources.every((source) => !source.error)).toBe(true);
+    expect(await service.getAmazonListing({ workspaceId: "w", sku: "A" })).toMatchObject({ sku: "A", editing: null });
   });
   it("reads all three services and fills missing Etsy SKUs from past orders", async () => {
     const { service, store } = setup();
@@ -183,7 +197,7 @@ describe("catalog API", () => {
     const service = { describe: vi.fn(async () => ({ rows: [] })), getAmazonListing: vi.fn(async () => ({ sku: "A/1" })), refresh: vi.fn(async () => ({ rows: [] })), saveMatch: vi.fn(async () => ({ rows: [] })) };
     expect((await call({ method: "GET", query: { view: "catalog" } }, service)).statusCode).toBe(200);
     await call({ method: "GET", query: { amazonSku: "A/1" } }, service);
-    expect(service.getAmazonListing).toHaveBeenCalledWith({ workspaceId: "w", sku: "A/1" });
+    expect(service.getAmazonListing).toHaveBeenCalledWith({ workspaceId: "w", userId: "u", sku: "A/1" });
     await call({ method: "POST", body: { action: "refreshCatalog", workspaceId: "other" } }, service);
     expect(service.refresh).toHaveBeenCalledWith({ workspaceId: "w" });
     await call({ method: "POST", body: { action: "saveMatch", workspaceId: "other", amazonSku: "A", choice: "notOnEtsy" } }, service);

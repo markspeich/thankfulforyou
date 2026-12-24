@@ -1,0 +1,232 @@
+import { describe, expect, it, vi } from "vitest";
+import { createAmazonListingChangeService } from "../../api/_lib/amazon-listing-changes.js";
+import { buildChanges, buildPatches, readEditableFields } from "../../api/_lib/amazon-listing-fields.js";
+import { createListingsHandler } from "../../api/_lib/listing-handler.js";
+
+const US = "ATVPDKIKX0DER";
+const words = (...values) => values.map((value) => ({ value, language_tag: "en_US", marketplace_id: US }));
+const listing = (attributes = {}, values = {}) => ({
+  sku: "A 1/2", summaries: [{ marketplaceId: US, itemName: "Reel", productType: "BADGE_HOLDER", status: ["BUYABLE"] }], issues: [],
+  fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: 25 }],
+  attributes: {
+    item_name: words("Teacher Reel"), bullet_point: words("One", "Two"), product_description: words("Plain"), material: words("Plastic"),
+    condition_type: [{ value: "new_new", marketplace_id: US }],
+    purchasable_offer: [{ marketplace_id: US, currency: "USD", audience: "ALL", our_price: [{ schedule: [{ value_with_tax: 19.99 }] }], discounted_price: [{ schedule: [{ value_with_tax: 17.99, start_at: "2026-12-01", end_at: "2026-12-31" }] }] }],
+    ...attributes,
+  },
+  ...values,
+});
+const setAttribute = (item, name, value) => { item.attributes[name] = value; };
+
+describe("Amazon listing fields", () => {
+  it("keeps only real differences and sends only those attributes", () => {
+    const item = listing();
+    const changes = buildChanges(item, { title: " Teacher  Reel ", material: ["Acrylic"], bullets: ["One", "New", ""] });
+    expect(changes.map(({ field, before, after }) => ({ field, before, after }))).toEqual([{ field: "material", before: ["Plastic"], after: ["Acrylic"] }, { field: "bullets", before: ["One", "Two"], after: ["One", "New"] }]);
+    expect(buildPatches(item, changes)).toEqual([{ op: "replace", path: "/attributes/material", value: words("Acrylic") }, { op: "replace", path: "/attributes/bullet_point", value: words("One", "New") }]);
+  });
+  it("merges price and quantity, so the sale price and handling time are not touched", () => {
+    const item = listing();
+    expect(buildPatches(item, buildChanges(item, { price: "21.5", quantity: "40" }))).toEqual([
+      { op: "merge", path: "/attributes/purchasable_offer", value: [{ marketplace_id: US, currency: "USD", audience: "ALL", our_price: [{ schedule: [{ value_with_tax: 21.5 }] }] }] },
+      { op: "merge", path: "/attributes/fulfillment_availability", value: [{ fulfillment_channel_code: "DEFAULT", quantity: 40 }] },
+    ]);
+  });
+  it("sends the regular price and the sale as one update, and leaves an unchanged date as Amazon had it", () => {
+    const item = listing();
+    item.attributes.purchasable_offer[0].discounted_price[0].schedule[0].start_at = "2026-12-01T08:00:00Z";
+    const offer = (values) => [{ op: "merge", path: "/attributes/purchasable_offer", value: [{ marketplace_id: US, currency: "USD", audience: "ALL", ...values }] }];
+    expect(buildPatches(item, buildChanges(item, { price: "25", salePrice: "15", saleStart: "2026-12-01", saleEnd: "2027-01-05" }))).toEqual(offer({ our_price: [{ schedule: [{ value_with_tax: 25 }] }], discounted_price: [{ schedule: [{ start_at: "2026-12-01T08:00:00Z", end_at: "2027-01-05", value_with_tax: 15 }] }] }));
+    const removal = buildChanges(item, { salePrice: "" });
+    expect(removal.map(({ field, after }) => [field, after])).toEqual([["salePrice", null], ["saleStart", null], ["saleEnd", null]]);
+    expect(buildPatches(item, removal)).toEqual(offer({ discounted_price: null }));
+  });
+  it("keeps other languages, and clears a detail when it is emptied", () => {
+    const spanish = { value: "Carrete", language_tag: "es_US", marketplace_id: US };
+    const item = listing({ item_name: [...words("Teacher Reel"), spanish] });
+    expect(buildPatches(item, buildChanges(item, { title: "New", material: [] }))).toEqual([
+      { op: "replace", path: "/attributes/item_name", value: [spanish, ...words("New")] },
+      { op: "delete", path: "/attributes/material", value: [{ language_tag: "en_US", marketplace_id: US }] },
+    ]);
+  });
+  it("adds the condition Amazon needs with a first price, and shows it", () => {
+    const item = listing({ condition_type: undefined, purchasable_offer: undefined });
+    expect(buildChanges(item, { price: "20" }).map(({ label, after }) => [label, after])).toEqual([["Regular price", 2000], ["Condition", "New"]]);
+  });
+  it("does not offer what would break variations, FBA stock, or structured details", () => {
+    const ids = (item) => readEditableFields(item).map((field) => field.id);
+    const child = listing({ parentage_level: [{ value: "child", marketplace_id: US }], variation_theme: [{ name: "MATERIAL" }], color: words("Gold") });
+    for (const id of ["color", "style", "material"]) expect(ids(child)).not.toContain(id);
+    const parent = ids(listing({ parentage_level: [{ value: "parent", marketplace_id: US }] }));
+    for (const id of ["price", "salePrice", "saleStart", "quantity"]) expect(parent).not.toContain(id);
+    expect(ids(listing({}, { fulfillmentAvailability: [{ fulfillmentChannelCode: "AMAZON_NA", quantity: 3 }] }))).not.toContain("quantity");
+    expect(ids(listing({ theme: [{ value: "School", unit: "x" }] }))).not.toContain("theme");
+  });
+  it.each([{ saleStart: "2027-02-30" }, { saleEnd: "1/5/2027" }, { salePrice: "0" }, { price: "" }, { price: "abc" }, { price: "0" }, { price: "19.999" }, { price: 20 }, { quantity: "-1" }, { quantity: "1.5" }, { quantity: "" }, { title: "" }, { title: "x".repeat(201) }, { bullets: [] }, { description: " " }, { sku: "B" }, { __proto__: null, constructor: "x" }, []])("rejects %j", (submitted) => {
+    expect(() => { if (!buildChanges(listing(), submitted).length) throw Object.assign(new Error("none"), { statusCode: 422 }); }).toThrow();
+  });
+});
+
+function setup({ item = listing(), confirmer = true, needsCustomization = null } = {}) {
+  const rows = [];
+  const find = (id) => rows.find((row) => row.id === id);
+  const store = {
+    listChanges: async ({ sku }) => structuredClone(rows.filter((row) => row.sku === sku).reverse()),
+    listByStatus: async ({ statuses }) => structuredClone(rows.filter((row) => statuses.includes(row.status))),
+    getChange: async ({ id }) => structuredClone(find(id)),
+    addChange: async ({ userId, ...values }) => { const row = { id: `00000000-0000-4000-8000-00000000000${rows.length}`, revision: 1, status: "ready", createdBy: userId, ...structuredClone(values) }; rows.push(row); return row; },
+    reviseChange: async ({ id, revision, changes }) => { Object.assign(find(id), { changes, revision: revision + 1 }); return true; },
+    discardChange: async ({ id, issues = [] }) => { if (find(id).status !== "ready") return false; Object.assign(find(id), { status: "discarded", issues }); return true; },
+    claimChange: async ({ id, revision, userId }) => { const row = find(id); if (row.status !== "ready" || row.revision !== revision) return false; Object.assign(row, { status: "sending", confirmedBy: userId }); return true; },
+    finishChange: async ({ id, ...values }) => { Object.assign(find(id), values); },
+    recordCheck: async ({ id, status, issues }) => { Object.assign(find(id), { status, issues }); },
+    expireSending: async () => {},
+    isConfirmer: async ({ userId }) => userId === "mark" && confirmer,
+    listMembers: async () => [{ userId: "mark", email: "m@example.com", canConfirm: true }, { userId: "assistant", email: "a@example.com", canConfirm: false }],
+    setConfirmer: vi.fn(async () => {}),
+  };
+  const client = {
+    read: vi.fn(async () => structuredClone(item)),
+    previewPatches: vi.fn(async () => ({ status: "VALID", issues: [] })),
+    submitPatches: vi.fn(async () => ({ status: "ACCEPTED", submissionId: "s-1", issues: [] })),
+  };
+  const service = createAmazonListingChangeService({ store, createAmazon: () => client, configured: () => true, getNeedsCustomization: async () => needsCustomization, clock: () => new Date("2026-12-24T18:00:00Z") });
+  const context = { workspaceId: "w", sku: "A 1/2" };
+  return {
+    item, rows, store, client, service,
+    prepare: (fields, userId = "assistant") => service.prepare({ ...context, userId, fields }),
+    confirm: (id, values = {}) => service.confirm({ workspaceId: "w", userId: "mark", id, revision: 1, confirmed: true, ...values }),
+    describe: () => service.describe({ ...context, userId: "mark", item }),
+  };
+}
+
+describe("Amazon listing changes", () => {
+  it("prepares without sending, then sends exactly what was confirmed and records it", async () => {
+    const { rows, client, item, prepare, confirm, describe: read } = setup();
+    const { changeId } = await prepare({ material: ["Acrylic"] });
+    expect(client.submitPatches).not.toHaveBeenCalled();
+    expect(await confirm(changeId)).toEqual({ changeId, status: "accepted" });
+    expect(client.submitPatches).toHaveBeenCalledExactlyOnceWith({ sku: "A 1/2", productType: "BADGE_HOLDER", patches: client.previewPatches.mock.calls[0][0].patches });
+    expect(rows[0]).toMatchObject({ createdBy: "assistant", confirmedBy: "mark", submissionId: "s-1" });
+    expect((await read()).changes[0]).toMatchObject({ status: "accepted", preparedBy: "a@example.com", confirmedBy: "m@example.com" });
+    setAttribute(item, "material", words("Acrylic"));
+    expect((await read()).changes[0].status).toBe("applied");
+  });
+  it("lets only a confirmer send, and only with an explicit Confirm of the reviewed version", async () => {
+    const { client, prepare, confirm } = setup();
+    const { changeId } = await prepare({ title: "New" });
+    await expect(confirm(changeId, { userId: "assistant" })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(confirm(changeId, { confirmed: undefined })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(confirm(changeId, { revision: 2 })).rejects.toMatchObject({ statusCode: 409 });
+    expect(client.submitPatches).not.toHaveBeenCalled();
+    await confirm(changeId);
+    await expect(confirm(changeId)).rejects.toMatchObject({ statusCode: 409 });
+    expect(client.submitPatches).toHaveBeenCalledTimes(1);
+  });
+  it("asks for a new review when the listing changed on Amazon after the change was prepared", async () => {
+    const { item, rows, client, prepare, confirm } = setup();
+    const { changeId } = await prepare({ quantity: "40" });
+    item.fulfillmentAvailability[0].quantity = 24;
+    await expect(confirm(changeId)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining("Review it again") });
+    expect(rows[0]).toMatchObject({ status: "ready", revision: 2, changes: [{ before: 24, after: 40 }] });
+    expect(client.submitPatches).not.toHaveBeenCalled();
+    expect(await confirm(changeId, { revision: 2 })).toMatchObject({ status: "accepted" });
+  });
+  it("drops a change Amazon already has", async () => {
+    const { item, rows, prepare, confirm } = setup();
+    const { changeId } = await prepare({ title: "New" });
+    setAttribute(item, "item_name", words("New"));
+    await expect(confirm(changeId)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining("already") });
+    expect(rows[0].status).toBe("discarded");
+  });
+  it("checks prices and sales against each other, both when prepared and when confirmed", async () => {
+    const { item, client, prepare, confirm } = setup();
+    await expect(prepare({ price: "17.99" })).rejects.toThrow("must be lower than the regular price");
+    await expect(prepare({ salePrice: "19.99" })).rejects.toThrow("must be lower than the regular price");
+    await expect(prepare({ saleEnd: "2026-11-30" })).rejects.toThrow("can't end before it starts");
+    await expect(prepare({ saleEnd: "2026-12-23" })).rejects.toThrow("has passed");
+    await expect(prepare({ saleEnd: "" })).rejects.toThrow("the day it ends");
+    await expect(prepare({ salePrice: "", saleEnd: "2027-01-05" })).rejects.toThrow("clear the sale dates too");
+    const { changeId } = await prepare({ price: "2.99", salePrice: "1.99" });
+    expect(await confirm(changeId)).toMatchObject({ status: "accepted" });
+    const { changeId: next } = await prepare({ saleEnd: "2026-12-24" });
+    item.attributes.purchasable_offer[0].our_price[0].schedule[0].value_with_tax = 10;
+    await expect(confirm(next)).rejects.toThrow("must be lower than the regular price");
+    expect(client.submitPatches).toHaveBeenCalledTimes(1);
+    const none = setup({ item: listing({ purchasable_offer: [{ marketplace_id: US, currency: "USD", audience: "ALL", our_price: [{ schedule: [{ value_with_tax: 19.99 }] }] }] }) });
+    await expect(none.prepare({ saleEnd: "2027-01-05" })).rejects.toThrow("Enter a sale price");
+  });
+  it("marks a new sale and a removed sale as applied once Amazon shows them", async () => {
+    const { item, prepare, confirm, describe: read } = setup();
+    const offer = item.attributes.purchasable_offer[0];
+    await confirm((await prepare({ salePrice: "15", saleStart: "2026-12-26", saleEnd: "2027-01-02" })).changeId);
+    expect((await read()).changes[0].status).toBe("accepted");
+    offer.discounted_price = [{ schedule: [{ value_with_tax: 15, start_at: "2026-12-26T00:00:00Z", end_at: "2027-01-02T00:00:00Z" }] }];
+    expect((await read()).changes[0].status).toBe("applied");
+    await confirm((await prepare({ salePrice: "" })).changeId);
+    delete offer.discounted_price;
+    expect((await read()).changes[0].status).toBe("applied");
+  });
+  it("needs a customization check before a price or quantity puts a listing on sale", async () => {
+    const inactive = () => listing({}, { summaries: [{ marketplaceId: US, productType: "BADGE_HOLDER", status: [] }], fulfillmentAvailability: [] });
+    const { prepare, confirm, describe: read } = setup({ item: inactive() });
+    const { changeId } = await prepare({ quantity: "10" });
+    expect((await read()).changes[0].needsCustomizationCheck).toBe(true);
+    await expect(confirm(changeId)).rejects.toMatchObject({ statusCode: 422 });
+    expect(await confirm(changeId, { customizationReady: true })).toMatchObject({ status: "accepted" });
+    const plain = setup({ item: inactive(), needsCustomization: false });
+    expect(await plain.confirm((await plain.prepare({ quantity: "10" })).changeId)).toMatchObject({ status: "accepted" });
+  });
+  it("saves nothing when Amazon refuses the new values, but ignores errors elsewhere on the listing", async () => {
+    const { rows, client, prepare } = setup();
+    const issue = (name) => ({ code: "1", severity: "ERROR", message: `Bad ${name}.`, attributeNames: [name] });
+    client.previewPatches.mockResolvedValueOnce({ status: "INVALID", issues: [issue("material")] });
+    await expect(prepare({ material: ["Acrylic"] })).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("Bad material.") });
+    expect(rows).toHaveLength(0);
+    client.previewPatches.mockResolvedValueOnce({ status: "VALID", issues: [issue("main_product_image_locator")] });
+    await prepare({ material: ["Acrylic"] });
+    expect(rows).toMatchObject([{ status: "ready", issues: [] }]);
+  });
+  it.each([[Object.assign(new Error("late"), { expose: true, uncertain: true }), "unknown"], [new Error("socket"), "unknown"], [Object.assign(new Error("no"), { expose: true, uncertain: false }), "failed"]])("records a send that fails (%s) as %s", async (error, status) => {
+    const { rows, client, prepare, confirm } = setup();
+    client.submitPatches.mockRejectedValueOnce(error);
+    expect(await confirm((await prepare({ title: "New" })).changeId)).toMatchObject({ status });
+    expect(rows[0]).toMatchObject({ status, issues: [{ severity: "ERROR" }] });
+    expect(rows[0].issues[0].message).not.toContain("socket");
+  });
+  it("settles an older change that a later one replaced", async () => {
+    const { item, prepare, confirm, describe: read } = setup();
+    await confirm((await prepare({ title: "First" })).changeId);
+    await confirm((await prepare({ title: "Second" })).changeId);
+    setAttribute(item, "item_name", words("Second"));
+    expect((await read()).changes.map((change) => change.status)).toEqual(["applied", "applied"]);
+  });
+  it("lets only a confirmer change permissions, and never remove themselves", async () => {
+    const { service, store } = setup();
+    await expect(service.setConfirmer({ workspaceId: "w", userId: "assistant", memberId: "assistant", allowed: true })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.setConfirmer({ workspaceId: "w", userId: "mark", memberId: "mark", allowed: false })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(service.setConfirmer({ workspaceId: "w", userId: "mark", memberId: "stranger", allowed: true })).rejects.toMatchObject({ statusCode: 400 });
+    await service.setConfirmer({ workspaceId: "w", userId: "mark", memberId: "assistant", allowed: true });
+    expect(store.setConfirmer).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", userId: "mark", memberId: "assistant", allowed: true });
+  });
+});
+
+describe("Amazon change requests", () => {
+  const call = async (body, changeService, extra = {}) => {
+    const res = { setHeader() {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; } };
+    await createListingsHandler({ resolveAuth: async () => ({ workspaceId: "w", userId: "u" }), store: { getDraft: async () => ({ id: "d", revision: 1 }) }, sandboxService: { configured: () => false }, changeService, ...extra })({ method: "POST", body }, res);
+    return res;
+  };
+  it("takes the workspace and person from the sign-in, not the request", async () => {
+    const confirm = vi.fn(async () => ({ status: "accepted" }));
+    await call({ action: "confirmAmazonChange", id: "c", revision: 1, confirmAmazonChange: true, workspaceId: "other", userId: "other" }, { confirm });
+    expect(confirm).toHaveBeenCalledWith({ workspaceId: "w", userId: "u", id: "c", revision: 1, confirmed: true, customizationReady: undefined });
+  });
+  it.each(["submitAmazonProduction", "sendAmazonImages"])("needs the same permission for %s", async (action) => {
+    const requireConfirmer = vi.fn(async () => { throw Object.assign(new Error("no"), { statusCode: 403, expose: true }); });
+    const productionService = { configured: () => true, run: vi.fn(), runImages: vi.fn() };
+    expect((await call({ action, id: "d", revision: 1, confirmProduction: true, confirmImages: true }, { requireConfirmer }, { productionService })).statusCode).toBe(403);
+    expect(productionService.run).not.toHaveBeenCalled();
+    expect(productionService.runImages).not.toHaveBeenCalled();
+  });
+});

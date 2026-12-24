@@ -6400,6 +6400,48 @@ img.database-order-row-thumbnail {
 .catalog-match-options label:hover { background: #f5fafa; }
 .catalog-match-options input { flex: none; width: auto; min-height: 0; margin: 0; }
 .catalog-match-options p { margin: 0; padding: 16px; }
+.catalog-error { margin: 0; color: #b42318; font-weight: 700; }
+.amazon-edit-message { margin: 0; padding: 12px 16px; border: 1px solid #a9d6cf; border-radius: 12px; background: #eef8f6; font-size: 0.9rem; }
+.amazon-edit-form, .amazon-edit-form .catalog-section, .amazon-edit-field { display: grid; gap: 14px; }
+.amazon-edit-field { gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.amazon-edit-field :is(label, legend) { padding: 0; font-weight: 700; }
+.amazon-edit-field legend { margin-bottom: 6px; }
+.amazon-edit-field :is(input, textarea) { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #b9c4cd; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; line-height: 1.45; resize: vertical; }
+.amazon-edit-field .catalog-button { justify-self: start; }
+.amazon-edit-form details > .amazon-edit-field { margin-top: 14px; }
+.catalog-section details summary, .amazon-change summary { color: #006764; cursor: pointer; }
+.amazon-edit-actions { position: sticky; bottom: -36px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.amazon-edit-actions p { margin: 0; }
+.amazon-edit-actions .catalog-error { flex-basis: 100%; }
+.catalog-view textarea:focus-visible, .amazon-edit-dialog :is(button, input):focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; }
+.amazon-waiting { border-color: #e3c987; }
+.catalog-section.amazon-waiting > .amazon-changes { margin-top: 14px; }
+.catalog-section .amazon-changes { display: grid; gap: 16px; padding: 0; list-style: none; }
+.amazon-change { display: grid; gap: 8px; }
+.catalog-section .amazon-change + .amazon-change { margin: 0; padding-top: 16px; border-top: 1px solid #edf1f5; }
+.catalog-section .amazon-changes + .catalog-actions, .catalog-section .catalog-muted + .catalog-actions { margin-top: 14px; }
+.amazon-comparison { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.88rem; }
+.amazon-comparison :is(th, td) { padding: 10px; border-top: 1px solid #edf1f5; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.amazon-comparison thead th { border-top: 0; color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+.amazon-comparison th:first-child { width: 22%; }
+.amazon-comparison ul { margin: 0; padding-left: 18px; }
+.amazon-comparison li + li { margin-top: 6px; }
+.amazon-comparison td[data-label="After"] :is(.is-changed, .amazon-change-text, strong) { background: #d9f0ec; }
+.amazon-comparison td[data-label="Now"] .is-changed { background: #fbe3de; }
+.amazon-change-text { white-space: pre-line; }
+.amazon-review-dialog { width: min(860px, calc(100vw - 32px)); }
+.amazon-review-body { max-height: min(54vh, 560px); overflow-y: auto; }
+.amazon-review-check, .amazon-confirmers label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; }
+.amazon-edit-dialog .listings-error-dialog-actions { flex-wrap: wrap; }
+.amazon-review-check input, .amazon-confirmers input { flex: none; width: auto; min-height: 0; margin: 4px 0 0; }
+.amazon-confirmers { display: grid; gap: 12px; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .amazon-comparison thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .amazon-comparison :is(tbody, tr, th, td) { display: block; width: auto; }
+  .amazon-comparison th:first-child { width: auto; }
+  .amazon-comparison td { border-top: 0; padding-top: 0; }
+  .amazon-comparison td::before { content: attr(data-label); display: block; color: var(--muted); font-size: 0.8rem; }
+}
 .catalog-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Wide screens: the product rows scroll inside the card, so the page header, filters, and column names stay visible. */
 @media (min-width: 761px) and (min-height: 600px) {
