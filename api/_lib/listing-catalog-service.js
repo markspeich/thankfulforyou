@@ -1,3 +1,4 @@
+import { createAmazonAlertService, createCustomizationLookup } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { createEtsyClient } from "./etsy-client.js";
@@ -46,6 +47,7 @@ function etsyReconnectReason(connection) {
 
 export function createListingCatalogService({
   store = createListingCatalogStore(),
+  alerts = createAmazonAlertService({ catalogStore: store }),
   env = process.env,
   createShipStation = () => createShipStationV1Client(readShipStationV1Config(env)),
   createEtsy = createEtsyClient,
@@ -141,13 +143,15 @@ export function createListingCatalogService({
   const readers = { shipstation: readShipStation, etsy: readEtsy, amazon: readAmazon };
 
   async function describe({ workspaceId }) {
-    const [snapshots, matches, drafts, connection] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId })]);
+    const [snapshots, matches, drafts, connection, settings] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId }), alerts.listCustomizationSettings({ workspaceId })]);
+    const customization = createCustomizationLookup({ settings, snapshots, drafts, matches });
     const items = (source) => snapshots[source]?.items || [];
     const activeEtsy = items("etsy").filter((listing) => !listing.isEnded);
     const amazonTotal = snapshots.amazon?.totalAvailable || 0;
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
-      rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() }),
+      rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() })
+        .map((row) => (row.amazon ? { ...row, needsCustomization: customization.forSku(row.amazon.sku) } : row)),
       etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, url, skus, priceCents, imageUrl }) => ({ listingId, title, url, skus, priceCents, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
       etsyReconnect: etsyReconnectReason(connection),
@@ -164,6 +168,7 @@ export function createListingCatalogService({
     async refresh({ workspaceId }) {
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
       let endedListings = null;
+      let listingAlerts = null;
       const refreshSource = async (source, context = {}) => {
         let result;
         try {
@@ -175,11 +180,22 @@ export function createListingCatalogService({
         }
         const { endedCheck, ...snapshot } = result;
         if (endedCheck) endedListings = endedCheck;
+        if (source === "amazon") {
+          try {
+            const previous = (await store.getSnapshots({ workspaceId })).amazon?.items || [];
+            listingAlerts = await alerts.checkListings({ workspaceId, previous, current: snapshot.items, complete: snapshot.items.length >= (snapshot.totalAvailable || 0) });
+          } catch (error) {
+            // Keep the previous read, so the next refresh still sees what changed.
+            console.error("Amazon listing alerts failed", ...databaseErrorLogArgs(error));
+            await store.saveFailure({ workspaceId, source, message: "The app could not save its alerts about listing changes. Refresh again." });
+            return;
+          }
+        }
         await store.saveSnapshot({ workspaceId, source, ...snapshot });
       };
       const shipStationRead = refreshSource("shipstation");
       await Promise.all([shipStationRead, refreshSource("etsy", { shipStationRead }), refreshSource("amazon")]);
-      return { ...await describe({ workspaceId }), endedListings };
+      return { ...await describe({ workspaceId }), endedListings, listingAlerts };
     },
     async getAmazonListing({ workspaceId, sku }) {
       if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");
@@ -187,7 +203,7 @@ export function createListingCatalogService({
       if (!item) throw listingError(404, "Amazon has no listing with that SKU.");
       const detail = normalizeAmazonDetail({ ...item, sku });
       const row = rows.find((entry) => entry.amazon?.sku === sku) || null;
-      return { ...detail, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null };
+      return { ...detail, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null, needsCustomization: row?.needsCustomization ?? null };
     },
     async saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }) {
       if (typeof amazonSku !== "string" || !amazonSku.trim() || amazonSku.length > 100) throw listingError(400, "Choose an Amazon listing to match.");

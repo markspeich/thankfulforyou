@@ -23,9 +23,9 @@ export function createScheduledListingsRefreshHandler({
     let status = "failed";
     let summary = {};
     try {
-      const { rows, sources, endedListings } = await service.refresh({ workspaceId });
+      const { rows, sources, endedListings, listingAlerts } = await service.refresh({ workspaceId });
       status = overallStatus(sources.map((source) => (source.error ? "failed" : "completed")));
-      summary = { rows: rows.length, errors: Object.fromEntries(sources.filter((source) => source.error).map((source) => [source.source, source.error])), endedListings };
+      summary = { rows: rows.length, errors: Object.fromEntries(sources.filter((source) => source.error).map((source) => [source.source, source.error])), endedListings, listingAlerts };
     } catch (error) {
       logError("Scheduled listings refresh failed", databaseErrorLogFields(error));
     }

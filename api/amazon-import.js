@@ -13,6 +13,7 @@ import { listWorkspaceFonts } from "./_lib/font-store.js";
 import { listWorkspaceFontAliases } from "./_lib/font-alias-store.js";
 import { createAmazonItemEnricher } from "./_lib/amazon-import-enrichment.js";
 import { createAmazonImportDiagnostics } from "./_lib/amazon-import-diagnostics.js";
+import { createAmazonAlertService } from "./_lib/amazon-alerts.js";
 import { databaseErrorLogFields } from "./_lib/database-error-log.js";
 
 const FALLBACK_ERROR = "Unable to import Amazon orders.";
@@ -354,6 +355,14 @@ export function createAmazonImportHandler({
       diagnosticStage = null;
       runAttempted = true;
       await prepared.run();
+      const checkOrderAlerts = dependencies.checkOrderAlerts
+        || (serviceFactory === createAmazonImportService ? createAmazonAlertService().checkOrders : null);
+      try {
+        await checkOrderAlerts?.({ workspaceId: auth.workspaceId });
+      } catch (error) {
+        // The orders are imported; the next scheduled import checks them again.
+        console.error("Missing personalization check failed", databaseErrorLogFields(error));
+      }
       stage = "release";
       diagnosticStage = "release";
       await release();

@@ -25,6 +25,7 @@ import { listWorkspaceFontAliases } from "./font-alias-store.js";
 import { refreshOrderProductionTags } from "./production-tags.js";
 import { applyGlueNeededShipStationTags } from "./glue-needed-tags.js";
 import { recordBackgroundJobRun } from "./background-job-run-store.js";
+import { createAmazonAlertService } from "./amazon-alerts.js";
 import { databaseErrorLogFields } from "./database-error-log.js";
 
 export const SCHEDULED_ORDER_IMPORT_JOB_NAME = "scheduled_order_import";
@@ -399,9 +400,21 @@ async function runGlueNeededTagsStep({
   }
 }
 
-export function deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags, glueNeededTags }) {
+// Works from the saved orders, so it is right even when this run's import failed.
+async function runOrderAlertsStep({ workspaceId, dependencies = {}, logError = console.error }) {
+  try {
+    const checkOrders = dependencies.checkOrderAlerts || createAmazonAlertService().checkOrders;
+    const result = await checkOrders({ workspaceId });
+    return { status: "completed", raised: normalizeCount(result?.raised), cleared: normalizeCount(result?.cleared) };
+  } catch (error) {
+    logError("Scheduled missing personalization check failed", { workspaceId, ...databaseErrorLogFields(error) });
+    return { status: "failed", code: "order_alerts_failed" };
+  }
+}
+
+export function deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags, glueNeededTags, orderAlerts }) {
   const coreSteps = [etsy, amazon, productionTags, ...(glueNeededTags ? [glueNeededTags] : [])];
-  const allSteps = shipStationRefresh ? [shipStationRefresh, ...coreSteps] : coreSteps;
+  const allSteps = [shipStationRefresh, ...coreSteps, orderAlerts].filter(Boolean);
   const failedCoreCount = coreSteps.filter((step) => step?.status === "failed").length;
   if (failedCoreCount === coreSteps.length) {
     return "failed";
@@ -562,10 +575,12 @@ export async function runScheduledMarketplaceImportForWorkspace({
     logError,
   });
 
+  const orderAlerts = await runOrderAlertsStep({ workspaceId, dependencies, logError });
+
   const finishedAt = clock();
   const durationMs = Math.max(0, finishedAt.getTime() - startedAt.getTime());
-  const status = deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags, glueNeededTags });
-  const summary = { shipStationRefresh, etsy, amazon, productionTags, glueNeededTags };
+  const status = deriveScheduledImportStatus({ shipStationRefresh, etsy, amazon, productionTags, glueNeededTags, orderAlerts });
+  const summary = { shipStationRefresh, etsy, amazon, productionTags, glueNeededTags, orderAlerts };
 
   const recordRun = dependencies.recordBackgroundJobRun || recordBackgroundJobRun;
   let jobRunId = null;

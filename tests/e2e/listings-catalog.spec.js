@@ -111,7 +111,9 @@ test("opens the live Amazon listing view only, at its own address", async ({ pag
   await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();
   const view = page.getByRole("region", { name: "Live Amazon listing" });
   for (const text of ["Main image is missing.", "December 31, 2026", "Clips on", "Live description", "Seller Central"]) await expect(view).toContainText(text);
-  await expect(view.locator("input, textarea, select")).toHaveCount(0);
+  // The only control is the app's own setting; nothing here changes the Amazon listing.
+  await expect(view.locator("input, textarea, select")).toHaveCount(1);
+  await expect(view.getByLabel("Needs personalization")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("amazon.png"), fullPage: true });
   await page.reload();
   await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();

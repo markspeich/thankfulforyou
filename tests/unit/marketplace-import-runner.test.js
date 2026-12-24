@@ -32,6 +32,7 @@ function baseDependencies(overrides = {}) {
       getEtsyConnection: vi.fn().mockResolvedValue({ status: "connected" }),
     },
     amazonStore: {},
+    checkOrderAlerts: vi.fn().mockResolvedValue({ raised: 1, cleared: 0 }),
     triggerShipStationStoreRefresh: vi.fn().mockResolvedValue({
       storeIds: ["10"],
       refreshedAllStores: true,
@@ -204,6 +205,7 @@ describe("Scheduled marketplace import runner", () => {
         warnings: 0,
         failed: 0,
       },
+      orderAlerts: { status: "completed", raised: 1, cleared: 0 },
       productionTags: { status: "completed", checkedOrders: 4, taggedOrders: 3, untaggedOrders: 1 },
       glueNeededTags: {
         status: "completed",
@@ -220,6 +222,20 @@ describe("Scheduled marketplace import runner", () => {
       status: "completed",
       durationMs: 5500,
     }));
+  });
+
+  it("reports a failed personalization check without failing the import", async () => {
+    const result = await runScheduledMarketplaceImportForWorkspace({
+      workspaceId: "ws-1",
+      dependencies: baseDependencies({ checkOrderAlerts: vi.fn().mockRejectedValue(new Error("database")) }),
+      etsyServiceFactory: () => ({ prepare: async () => ({ run: async () => ({}), release: async () => {} }) }),
+      amazonServiceFactory: () => ({ prepare: async () => ({ run: async () => ({}), release: async () => {} }) }),
+      waitUntil: vi.fn(),
+      logError: vi.fn(),
+    });
+    expect(result.status).toBe("completed_with_issues");
+    expect(result.amazon.status).toBe("completed");
+    expect(result.orderAlerts).toEqual({ status: "failed", code: "order_alerts_failed" });
   });
 
   it("isolates Etsy reconnect_required and still runs Amazon import and ShipStation tag refresh", async () => {

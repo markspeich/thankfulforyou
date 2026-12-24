@@ -95,6 +95,8 @@ export function normalizeAmazonListing(item) {
     title: text(summary.itemName, 500) || text(forMarketplace(item.attributes?.item_name)[0]?.value, 500),
     productType: text(summary.productType, 100) || null,
     buyable: statuses.includes("BUYABLE"),
+    // Amazon's word for "shoppers can find it in search".
+    discoverable: statuses.includes("DISCOVERABLE"),
     color: text(forMarketplace(item.attributes?.color)[0]?.value, 100) || null,
     // The entry that groups color or size variations. Shoppers buy the variations, never this one.
     isVariationParent: forMarketplace(item.attributes?.parentage_level)[0]?.value === "parent",
@@ -153,11 +155,14 @@ export function saleState({ salePriceCents, saleStartsAt, saleEndsAt }, now = ne
 }
 export const isSaleActive = (listing, now) => saleState(listing, now) === "active";
 
-export function amazonProblems(listing) {
-  const problems = listing.issues.filter((issue) => PROBLEM_SEVERITIES.has(issue.severity) && !isPromotion(issue)).map((issue) => issue.message || issue.code);
-  if (listing.quantity === 0 && !listing.isVariationParent) problems.push("Amazon quantity is 0.");
-  return problems;
+/** Problems with a key that stays the same when Amazon rewords the message. */
+export function amazonProblemEntries(listing) {
+  const entries = listing.issues.filter((issue) => PROBLEM_SEVERITIES.has(issue.severity) && !isPromotion(issue))
+    .map((issue) => ({ key: [issue.code || issue.message, ...[...issue.attributes].sort()].join("|"), message: issue.message || issue.code }));
+  if (listing.quantity === 0 && !listing.isVariationParent) entries.push({ key: "quantity", message: "Amazon quantity is 0." });
+  return entries;
 }
+export const amazonProblems = (listing) => amazonProblemEntries(listing).map((entry) => entry.message);
 
 function createGroups() {
   const parents = new Map();
@@ -169,6 +174,22 @@ function createGroups() {
     return root;
   };
   return { find, join: (a, b) => { parents.set(find(a), find(b)); } };
+}
+
+/** Finds the Etsy listing behind a SKU. The order of the checks is described at buildCatalogRows. */
+export function createEtsyLinker({ etsyListings = [], drafts = [], matches = [] }) {
+  const etsyIds = new Set(etsyListings.map((listing) => listing.listingId));
+  const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
+  const draftBySku = new Map(drafts.filter((draft) => draft.amazonSku).map((draft) => [draft.amazonSku, draft]));
+  const listingIdsBySku = new Map();
+  for (const listing of etsyListings) for (const sku of listing.skus) listingIdsBySku.set(sku, [...(listingIdsBySku.get(sku) || []), listing.listingId]);
+  return (sku) => {
+    if (matchBySku.has(sku)) return { listingId: matchBySku.get(sku).etsyListingId, matched: true };
+    if (draftBySku.has(sku)) return { listingId: draftBySku.get(sku).etsyListingId };
+    if (etsyIds.has(sku)) return { listingId: sku };
+    const candidates = listingIdsBySku.get(sku) || [];
+    return candidates.length === 1 ? { listingId: candidates[0] } : { listingId: null, sharedBy: candidates.length };
+  };
 }
 
 /**
@@ -185,17 +206,9 @@ export function buildCatalogRows({ products = [], etsyListings = [], amazonListi
   const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
   const draftBySku = new Map(drafts.filter((draft) => draft.amazonSku).map((draft) => [draft.amazonSku, draft]));
   const draftByListing = new Map(drafts.map((draft) => [draft.etsyListingId, draft]));
-  const listingIdsBySku = new Map();
-  for (const listing of etsyListings) for (const sku of listing.skus) listingIdsBySku.set(sku, [...(listingIdsBySku.get(sku) || []), listing.listingId]);
 
   const groups = createGroups();
-  const etsyLinkForSku = (sku) => {
-    if (matchBySku.has(sku)) return { listingId: matchBySku.get(sku).etsyListingId, matched: true };
-    if (draftBySku.has(sku)) return { listingId: draftBySku.get(sku).etsyListingId };
-    if (etsyById.has(sku)) return { listingId: sku };
-    const candidates = listingIdsBySku.get(sku) || [];
-    return candidates.length === 1 ? { listingId: candidates[0] } : { listingId: null, sharedBy: candidates.length };
-  };
+  const etsyLinkForSku = createEtsyLinker({ etsyListings, drafts, matches });
   const skus = new Set([...products.map((product) => product.sku).filter(Boolean), ...amazonListings.map((listing) => listing.sku)]);
   for (const sku of skus) {
     const { listingId } = etsyLinkForSku(sku);

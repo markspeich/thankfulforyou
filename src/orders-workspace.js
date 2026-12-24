@@ -484,9 +484,10 @@ export function getMarketplaceImportPresentation({ amazon = {}, etsy = {} } = {}
     rows,
   };
 }
-export function getOrderItemCustomizationWarning(item) {
+/** `flaggedItemIds` is the server's current answer; without it, use what the import saw. */
+export function getOrderItemCustomizationWarning(item, flaggedItemIds = null) {
   const source = item?.source?.source && typeof item.source.source === "object" ? item.source.source : item?.source;
-  return source?.customizationNeeded
-    ? { label: "Customization needed", detail: "Review this item before production." }
+  return (flaggedItemIds ? flaggedItemIds.has(item?.id) : source?.customizationNeeded)
+    ? { label: "No personalization", detail: "This order arrived without personalization. Check it in Seller Central before production." }
     : null;
 }

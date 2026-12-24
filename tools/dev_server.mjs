@@ -38,7 +38,7 @@ const contentTypes = {
   ".wasm": "application/wasm",
 };
 const presetSnapshots = new Map();
-const appRouteRoots = new Set(["orders", "dashboard", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings", "amazon-ads"]);
+const appRouteRoots = new Set(["orders", "dashboard", "production-batch", "3d-printed-batch", "presets", "fonts", "fixed-designs", "size-guides", "listings", "alerts", "amazon-ads"]);
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });

@@ -34,7 +34,7 @@
       "destination": "/api/layout_analyze"
     },
     {
-      "source": "/(orders|dashboard|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings|amazon-ads)(/.*)?",
+      "source": "/(orders|dashboard|alerts|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings|amazon-ads)(/.*)?",
       "destination": "/index.html"
     }
   ],

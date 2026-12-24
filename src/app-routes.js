@@ -4,6 +4,7 @@ export const NOT_FOUND_WORKSPACE = "notFound";
 export const WORKSPACE_ROUTE_SEGMENTS = Object.freeze({
   databaseOrders: "orders",
   dashboard: "dashboard",
+  alerts: "alerts",
   orders: "production-batch",
   printedBatch: "3d-printed-batch",
   presets: "presets",

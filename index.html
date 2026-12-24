@@ -72,6 +72,10 @@
           </svg>
         </button>
         <span id="mobileNavCurrentLabel" class="mobile-nav-current">Dashboard</span>
+        <button id="mobileAlertsButton" class="mobile-nav-toggle mobile-alerts-button" type="button" aria-label="Alerts" hidden>
+          <span class="workspace-nav-icon workspace-nav-icon-alerts" aria-hidden="true"></span>
+          <span class="alerts-badge" data-alerts-badge aria-hidden="true" hidden></span>
+        </button>
       </header>
       <div id="mobileNavBackdrop" class="mobile-nav-backdrop" hidden></div>
       <aside id="workspaceNav" class="workspace-nav" aria-label="Workspace navigation">
@@ -108,6 +112,11 @@
         >
           <span class="workspace-nav-icon workspace-nav-icon-database-orders" aria-hidden="true"></span>
           <span class="workspace-nav-label">Orders</span>
+        </button>
+        <button id="alertsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Alerts">
+          <span class="workspace-nav-icon workspace-nav-icon-alerts" aria-hidden="true"></span>
+          <span class="workspace-nav-label">Alerts</span>
+          <span class="alerts-badge" data-alerts-badge aria-hidden="true" hidden></span>
         </button>
         <div class="workspace-nav-group" role="group" aria-labelledby="navAcrylicHeading">
           <p id="navAcrylicHeading" class="workspace-nav-heading">Acrylic</p>
@@ -1191,6 +1200,7 @@
             </section>
           </section>
         </section>
+        <section id="alertsWorkspace" class="workspace-view" aria-label="Alerts workspace" hidden></section>
         <section id="listingsWorkspace" class="workspace-view" aria-label="Listings workspace" hidden></section>
         <section id="amazonAdsWorkspace" class="workspace-view" aria-label="Amazon Ads workspace" hidden></section>
         <section id="dashboardWorkspace" class="workspace-view" aria-label="Dashboard workspace" hidden></section>

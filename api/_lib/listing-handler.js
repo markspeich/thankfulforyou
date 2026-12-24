@@ -9,6 +9,7 @@ import { createListingAmazonSandboxService } from "./listing-amazon-sandbox.js";
 import { createListingAmazonProductionService } from "./listing-amazon-production.js";
 import { hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { createListingCatalogService } from "./listing-catalog-service.js";
+import { createAmazonAlertService } from "./amazon-alerts.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
 
 function readBody(req) {
@@ -36,6 +37,7 @@ export function createListingsHandler({
   sandboxService = null,
   productionService = null,
   catalogService = null,
+  alertService = null,
 } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -46,6 +48,9 @@ export function createListingsHandler({
       }
       const { workspaceId, userId } = await resolveAuth(req);
       const catalog = () => catalogService || createListingCatalogService();
+      const alerts = () => alertService || createAmazonAlertService();
+      if (req.method === "GET" && req.query?.view === "alerts") return res.status(200).json(await alerts().listAlerts({ workspaceId }));
+      if (req.method === "GET" && req.query?.view === "customization") return res.status(200).json(await alerts().getCustomization({ workspaceId, draftId: req.query.draftId }));
       if (req.method === "GET" && req.query?.view === "catalog") return res.status(200).json(await catalog().describe({ workspaceId }));
       if (req.method === "GET" && typeof req.query?.amazonSku === "string") return res.status(200).json({ listing: await catalog().getAmazonListing({ workspaceId, sku: req.query.amazonSku }) });
       const sandboxEnabled = sandboxService ? sandboxService.configured() : hasAmazonSandboxConfig(process.env);
@@ -80,6 +85,11 @@ export function createListingsHandler({
       if (payload.action === "saveMatch") {
         const { amazonSku, choice, etsyListingId } = payload;
         return res.status(200).json(await catalog().saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }));
+      }
+      if (payload.action === "dismissAlerts") return res.status(200).json(await alerts().dismiss({ workspaceId, userId, keys: payload.keys }));
+      if (payload.action === "saveCustomization") {
+        const { draftId, amazonSku, needsCustomization } = payload;
+        return res.status(200).json(await alerts().saveCustomization({ workspaceId, userId, draftId, amazonSku, needsCustomization }));
       }
       if (payload.action === "saveCopyPrompt") {
         return res.status(200).json({ prompt: await store.saveCopyPrompt({ workspaceId, prompt: cleanCopyPrompt(payload.prompt) }) });

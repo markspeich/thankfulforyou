@@ -21,10 +21,11 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     listOrderedEtsySkus: vi.fn(async () => new Map([["1", new Set(["FROM-ORDER"])]])),
     listEtsyUnitsSold: vi.fn(async () => new Map([["1", 4]])),
   };
+  const alerts = { listCustomizationSettings: vi.fn(async () => new Map()), checkListings: vi.fn(async () => ({ raised: 0, cleared: 0 })) };
   const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []), listEndedListings: vi.fn(async () => ({ listings: [], total: 0 })) };
   const markReconnect = vi.fn();
   const service = createListingCatalogService({
-    store, markReconnect, amazonConfigured: () => true,
+    store, alerts, markReconnect, amazonConfigured: () => true,
     getConnectionStatus: async () => ({ status: "connected", scopes: ["listings_r"] }),
     getConnection: async () => ({ status: "connected", scopes: ["listings_r"], etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z" }),
     createShipStation: () => ({ listProducts: async () => [{ productId: "1", sku: "P", name: "P" }] }),
@@ -32,10 +33,34 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     createAmazon: () => ({ searchAll: async () => ({ items: [amazonItem("A")], total: 1 }), read: async () => amazonItem("A") }),
     ...overrides,
   });
-  return { service, store, etsyClient, markReconnect };
+  return { service, store, alerts, etsyClient, markReconnect };
 }
 
 describe("listing catalog refresh", () => {
+  it("compares Amazon listings with the previous read before replacing it", async () => {
+    const { service, store, alerts } = setup({ snapshots: { amazon: { items: [{ sku: "OLD" }], fetchedAt: "2026-12-22T00:00:00Z" } } });
+    alerts.checkListings.mockImplementationOnce(async ({ previous, current, complete }) => {
+      expect([previous.map((item) => item.sku), current.map((item) => item.sku), complete]).toEqual([["OLD"], ["A"], true]);
+      expect(store.saveSnapshot.mock.calls.some(([call]) => call.source === "amazon")).toBe(false);
+      return { raised: 1, cleared: 0 };
+    });
+    expect((await service.refresh({ workspaceId: "w" })).listingAlerts).toEqual({ raised: 1, cleared: 0 });
+  });
+  it("keeps the previous Amazon read when alerts cannot be saved, so no change is lost", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { service, store, alerts } = setup();
+    alerts.checkListings.mockRejectedValueOnce(new Error("database"));
+    const result = await service.refresh({ workspaceId: "w" });
+    expect(store.saveSnapshot.mock.calls.map(([call]) => call.source)).not.toContain("amazon");
+    expect(result.sources.find((source) => source.source === "amazon").error).toContain("alerts");
+  });
+  it("tells whether each Amazon product needs personalization", async () => {
+    const { service, alerts } = setup();
+    alerts.listCustomizationSettings.mockResolvedValue(new Map([["sku:A", false]]));
+    const { rows } = await service.refresh({ workspaceId: "w" });
+    expect(rows.find((row) => row.key === "amazon:A").needsCustomization).toBe(false);
+    expect((await service.getAmazonListing({ workspaceId: "w", sku: "A" })).needsCustomization).toBe(false);
+  });
   it("reads all three services and fills missing Etsy SKUs from past orders", async () => {
     const { service, store } = setup();
     const result = await service.refresh({ workspaceId: "w" });
