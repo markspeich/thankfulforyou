@@ -28,6 +28,23 @@ describe("production listing client", () => {
     await expect((async()=>client.submitImages({sku:"TFY-1",productType:"BADGE_HOLDER",images:["https://x.com/a.jpg"],...change}))()).rejects.toMatchObject({statusCode:422});
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+  it("sends a reviewed change for a SKU with spaces, and previews it without saving", async()=>{
+    const {client,fetchImpl}=setup(response({status:"VALID",issues:[]}),response({status:"ACCEPTED",issues:[]}));
+    const change={sku:"LVN 1/2",productType:"BADGE_HOLDER",patches:[{op:"replace",path:"/attributes/material",value:[{value:"Acrylic"}]},{op:"merge",path:"/attributes/fulfillment_availability",value:[{quantity:4}]}]};
+    await client.previewPatches(change); await client.submitPatches(change);
+    const [preview,send]=fetchImpl.mock.calls.slice(1);
+    expect(new URL(preview[0]).searchParams.get("mode")).toBe("VALIDATION_PREVIEW");
+    expect(send[0]).toContain("/LVN%201%2F2?");
+    expect(JSON.parse(send[1].body)).toEqual({productType:"BADGE_HOLDER",patches:change.patches});
+  });
+  it.each([
+    {op:"replace",path:"/attributes/purchasable_offer",value:[{}]},{op:"delete",path:"/attributes/fulfillment_availability",value:[{}]},
+    {op:"replace",path:"/attributes/main_product_image_locator",value:[{}]},{op:"replace",path:"/attributes/constructor",value:[{}]},{op:"replace",path:"/attributes",value:[{}]},{op:"replace",path:"/attributes/material",value:[]},
+  ])("refuses an update outside the reviewed kinds before network %#",async patch=>{
+    const {client,fetchImpl}=setup();
+    await expect((async()=>client.submitPatches({sku:"A",productType:"BADGE_HOLDER",patches:[patch]}))()).rejects.toMatchObject({statusCode:422});
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
   it('omits preview-only identifiers when creating a listing',async()=>{
     const {client,fetchImpl}=setup(response({status:'ACCEPTED',issues:[]}));
     await client.submit({sku:'TFY-1',payload});

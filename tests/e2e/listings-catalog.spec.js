@@ -104,14 +104,14 @@ test("a live listing says when its sale has ended", async ({ page }, testInfo) =
   await page.screenshot({ path: testInfo.outputPath("ended.png") });
 });
 
-test("opens the live Amazon listing view only, at its own address", async ({ page }, testInfo) => {
+test("opens the live Amazon listing at its own address", async ({ page }, testInfo) => {
   await openApp(page, "/listings");
   await row(page, "LVN Badge Reel").getByRole("link", { name: /Amazon: Not buyable/ }).click();
   await expect(page).toHaveURL(/\/listings\/amazon%3ALVN%201%2F2$/);
   await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();
   const view = page.getByRole("region", { name: "Live Amazon listing" });
   for (const text of ["Main image is missing.", "December 31, 2026", "Clips on", "Live description", "Seller Central"]) await expect(view).toContainText(text);
-  // The only control is the app's own setting; nothing here changes the Amazon listing.
+  // Until Edit is pressed, the only control is the app's own setting.
   await expect(view.locator("input, textarea, select")).toHaveCount(1);
   await expect(view.getByLabel("Needs personalization")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("amazon.png"), fullPage: true });

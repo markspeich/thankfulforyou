@@ -1,4 +1,5 @@
 import { createAmazonAlertService, createCustomizationLookup } from "./amazon-alerts.js";
+import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { createEtsyClient } from "./etsy-client.js";
@@ -48,6 +49,7 @@ function etsyReconnectReason(connection) {
 export function createListingCatalogService({
   store = createListingCatalogStore(),
   alerts = createAmazonAlertService({ catalogStore: store }),
+  changes = createAmazonListingChangeService(),
   env = process.env,
   createShipStation = () => createShipStationV1Client(readShipStationV1Config(env)),
   createEtsy = createEtsyClient,
@@ -134,16 +136,17 @@ export function createListingCatalogService({
     }
   }
 
-  async function readAmazon() {
+  async function readAmazon({ workspaceId }) {
     if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");
     const { items, total } = await createAmazon().searchAll();
+    await withoutChangeFailure(() => changes.recordLive({ workspaceId, items }));
     return { items: items.map(normalizeAmazonListing), totalAvailable: total };
   }
 
   const readers = { shipstation: readShipStation, etsy: readEtsy, amazon: readAmazon };
 
   async function describe({ workspaceId }) {
-    const [snapshots, matches, drafts, connection, settings] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId }), alerts.listCustomizationSettings({ workspaceId })]);
+    const [snapshots, matches, drafts, connection, settings, waiting] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId }), alerts.listCustomizationSettings({ workspaceId }), withoutChangeFailure(() => changes.countWaiting({ workspaceId }), new Map())]);
     const customization = createCustomizationLookup({ settings, snapshots, drafts, matches });
     const items = (source) => snapshots[source]?.items || [];
     const activeEtsy = items("etsy").filter((listing) => !listing.isEnded);
@@ -151,7 +154,7 @@ export function createListingCatalogService({
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
       rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() })
-        .map((row) => (row.amazon ? { ...row, needsCustomization: customization.forSku(row.amazon.sku) } : row)),
+        .map((row) => (row.amazon ? { ...row, needsCustomization: customization.forSku(row.amazon.sku), changesToConfirm: waiting.get(row.amazon.sku) || 0 } : row)),
       etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, url, skus, priceCents, imageUrl }) => ({ listingId, title, url, skus, priceCents, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
       etsyReconnect: etsyReconnectReason(connection),
@@ -197,13 +200,14 @@ export function createListingCatalogService({
       await Promise.all([shipStationRead, refreshSource("etsy", { shipStationRead }), refreshSource("amazon")]);
       return { ...await describe({ workspaceId }), endedListings, listingAlerts };
     },
-    async getAmazonListing({ workspaceId, sku }) {
+    async getAmazonListing({ workspaceId, userId = null, sku }) {
       if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");
       const [item, { rows }] = await Promise.all([createAmazon().read({ sku }), describe({ workspaceId })]);
       if (!item) throw listingError(404, "Amazon has no listing with that SKU.");
       const detail = normalizeAmazonDetail({ ...item, sku });
       const row = rows.find((entry) => entry.amazon?.sku === sku) || null;
-      return { ...detail, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null, needsCustomization: row?.needsCustomization ?? null };
+      const editing = await withoutChangeFailure(() => changes.describe({ workspaceId, userId, sku, item }), null);
+      return { ...detail, editing, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null, needsCustomization: row?.needsCustomization ?? null };
     },
     async saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }) {
       if (typeof amazonSku !== "string" || !amazonSku.trim() || amazonSku.length > 100) throw listingError(400, "Choose an Amazon listing to match.");

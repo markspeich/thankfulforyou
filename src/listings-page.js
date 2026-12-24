@@ -1,5 +1,6 @@
 import { beginEtsyAuthorization } from "./etsy-api.js";
 import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
+import { createAmazonListingEditor } from "./amazon-listing-editor.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
@@ -14,6 +15,7 @@ export const CATALOG_FILTERS = Object.freeze([
   { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive && !row.isAddOn },
   { id: "drafts", label: "Drafts", test: (row) => !row.amazon && Boolean(row.draft) },
   { id: "attention", label: "Needs attention", test: (row) => row.needsAttention },
+  { id: "confirm", label: "Changes to confirm", test: (row) => Boolean(row.changesToConfirm) },
   { id: "matching", label: "Needs matching", test: (row) => row.matchState === "needed" },
   { id: "inactive", label: "Not for sale", test: (row) => row.isInactive },
 ]);
@@ -118,7 +120,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
 
   // Shows the shared working dialog, then either closes it or replaces it with the error.
-  async function runAction({ title, description, progressLabel, failure, focus = null }, operation) {
+  async function runAction({ title, description, progressLabel, failure, focus = null, onFailure = null }, operation) {
     if (busy) return null;
     const requestEpoch = epoch;
     busy = true;
@@ -131,6 +133,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     } catch (error) {
       if (requestEpoch !== epoch) return null;
       if (isAuthenticationError(error)) { dialogs.close?.(); onAuthenticationRequired(error.message); return null; }
+      onFailure?.(error);
       dialogs.error?.(error, failure);
       if (focus) dialogs.onClose?.(() => root.querySelector(focus)?.focus());
       return null;
@@ -220,7 +223,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return status + change;
   }
   function amazonCell(row) {
-    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.needsCustomization === false ? '<span class="catalog-sku">Not personalized</span>' : ""}`;
+    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.changesToConfirm ? `<span class="catalog-sku">${row.changesToConfirm === 1 ? "1 change" : `${row.changesToConfirm} changes`} to confirm</span>` : ""}${row.needsCustomization === false ? '<span class="catalog-sku">Not personalized</span>' : ""}`;
     if (row.draft) return `<a href="/listings/${encodeURIComponent(row.draft.id)}" data-route="${escapeHtml(row.draft.id)}">${pill(draftLabel(row.draft), "draft")}</a>`;
     if (row.isAddOn) return '<span class="catalog-muted">Add-on, not for Amazon</span>';
     if (row.etsy) return `<button type="button" class="catalog-button is-accent" data-create="${escapeHtml(row.etsy.listingId)}">Create Amazon Listing</button>`;
@@ -314,6 +317,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const requestEpoch = epoch;
     const current = () => requestEpoch === epoch && itemId === AMAZON_ROUTE_PREFIX + sku;
     if (listing?.sku !== sku) listing = null;
+    amazonEditor.clearMessage();
     listingError = "";
     renderAmazonListing();
     try {
@@ -327,6 +331,21 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     }
     renderAmazonListing();
   }
+
+  // Reads the open listing again after an edit. Quiet when an error dialog is already showing.
+  async function reloadAmazonListing({ quiet = false } = {}) {
+    const openedId = itemId;
+    if (!isAmazonRoute(openedId)) return false;
+    const read = (accessToken) => fetchAmazonListing({ sku: openedId.slice(AMAZON_ROUTE_PREFIX.length), accessToken });
+    const requestEpoch = epoch;
+    const payload = quiet ? await send(read).catch(() => null) : await runAction({ title: "Reading Listing", description: "Reading the live listing from Amazon.", progressLabel: "Reading from Amazon...", failure: "Unable to read the listing.", focus: '[data-edit-action="start"]' }, read);
+    if (!payload || requestEpoch !== epoch || itemId !== openedId) return false;
+    listing = payload.listing;
+    listingError = "";
+    renderAmazonListing();
+    return true;
+  }
+  const amazonEditor = createAmazonListingEditor({ root, view: views.amazon, getListing: () => listing, runAction, reload: reloadAmazonListing, render: () => renderAmazonListing(), dialogs });
 
   function renderAmazonListing() {
     const back = '<div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div>';
@@ -342,22 +361,25 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       ["Quantity", quantityText(listing) === "" ? "Not set" : quantityText(listing)], ["SKU", listing.sku], ...(listing.color ? [["Color", listing.color]] : []), ["ASIN", listing.asin || "Not assigned"], ["Product type", listing.productType || "Not given"],
     ];
     const section = (title, content) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${content}</section>`;
+    const edit = amazonEditor.parts();
     const none = (message) => `<p class="catalog-muted">${message}</p>`;
-    views.amazon.innerHTML = `${back}<header class="catalog-header"><div><p class="eyebrow">Live on Amazon, view only</p><h1>${escapeHtml(listing.title || "Untitled listing")}</h1><p>${pill(amazonLabel({ amazon: listing }), listing.buyable ? "good" : listing.isVariationParent ? "neutral" : "bad")} Read from Amazon ${escapeHtml(formatTime(listing.checkedAt))}.</p></div>
-      <div class="catalog-actions">${listing.etsy ? `<a class="catalog-button" href="${escapeHtml(listing.etsy.url)}" target="_blank" rel="noopener noreferrer">View on Etsy</a>` : ""}${listing.asin ? `<a class="catalog-button" href="https://www.amazon.com/dp/${encodeURIComponent(listing.asin)}" target="_blank" rel="noopener noreferrer">View on Amazon</a>` : ""}</div></header>
+    views.amazon.innerHTML = `${back}<header class="catalog-header"><div><p class="eyebrow">Live on Amazon</p><h1>${escapeHtml(listing.title || "Untitled listing")}</h1><p>${pill(amazonLabel({ amazon: listing }), listing.buyable ? "good" : listing.isVariationParent ? "neutral" : "bad")} Read from Amazon ${escapeHtml(formatTime(listing.checkedAt))}.</p></div>
+      <div class="catalog-actions">${edit.actions}${listing.etsy ? `<a class="catalog-button" href="${escapeHtml(listing.etsy.url)}" target="_blank" rel="noopener noreferrer">View on Etsy</a>` : ""}${listing.asin ? `<a class="catalog-button" href="https://www.amazon.com/dp/${encodeURIComponent(listing.asin)}" target="_blank" rel="noopener noreferrer">View on Amazon</a>` : ""}</div></header>
       ${listing.draftId ? `<p class="catalog-note">This app also has a saved draft of this product. Its text can differ from what is live here. <a href="/listings/${encodeURIComponent(listing.draftId)}" data-route="${escapeHtml(listing.draftId)}">Open the draft</a></p>` : ""}
       ${listingError ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(listingError)}</p></div>` : ""}
-      <div class="catalog-detail"><div>
+      ${edit.banner}
+      ${edit.form || `<div class="catalog-detail"><div>
         ${section("Problems", listing.issues.length ? `<ul class="catalog-issues">${listing.issues.map((issue) => `<li><strong>${escapeHtml(issue.severity === "ERROR" ? "Error" : issue.severity === "WARNING" ? "Warning" : "Note")}</strong> ${escapeHtml(issue.message || issue.code)}${issue.attributes.length ? ` <span class="catalog-muted">(${escapeHtml(issue.attributes.map((name) => name.replace(/_/g, " ")).join(", "))})</span>` : ""}</li>`).join("")}</ul>` : none("Amazon reports no problems."))}
         ${listing.suggestions?.length ? section("Amazon suggestions", `<ul>${listing.suggestions.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`) : ""}
         ${section("Bullet points", listing.bullets.length ? `<ul>${listing.bullets.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join("")}</ul>` : none("None on this listing."))}
         ${section("Description", listing.description ? `<p class="catalog-description">${escapeHtml(listing.description)}</p>` : none("None on this listing."))}
         ${section("Images", listing.images.length ? `<div class="catalog-gallery">${listing.images.map((url, index) => `<img src="${escapeHtml(url)}" alt="${index ? `Photo ${index + 1}` : "Main photo"}" loading="lazy" />`).join("")}</div>` : none("None on this listing."))}
+        ${edit.history}
       </div><div>
         ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`)}
         ${section("Customization", `${customizationControl(listing.needsCustomization ?? null)}<p class="catalog-muted">${CUSTOMIZATION_NOTE}</p>` + none("Amazon does not share customization settings with this app. Check or change them in Seller Central."))}
         ${section("Other attributes", listing.attributes.length ? `<dl class="catalog-facts">${listing.attributes.map(({ name, value }) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>` : none("None on this listing."))}
-      </div></div>`;
+      </div></div>`}`;
   }
 
   function openMatchDialog(sku) {
@@ -449,6 +471,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       epoch += 1;
       itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null;
       root.querySelector(".catalog-match-dialog")?.remove();
+      amazonEditor.reset();
       views.amazon.innerHTML = "";
       renderCatalog();
       editor.reset();

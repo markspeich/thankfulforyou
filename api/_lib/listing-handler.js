@@ -10,6 +10,7 @@ import { createListingAmazonProductionService } from "./listing-amazon-productio
 import { hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { createListingCatalogService } from "./listing-catalog-service.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
+import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
 
 function readBody(req) {
@@ -38,6 +39,7 @@ export function createListingsHandler({
   productionService = null,
   catalogService = null,
   alertService = null,
+  changeService = null,
 } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -49,15 +51,18 @@ export function createListingsHandler({
       const { workspaceId, userId } = await resolveAuth(req);
       const catalog = () => catalogService || createListingCatalogService();
       const alerts = () => alertService || createAmazonAlertService();
+      const changes = () => changeService || createAmazonListingChangeService();
+      if (req.method === "GET" && req.query?.view === "amazonConfirmers") return res.status(200).json(await changes().listConfirmers({ workspaceId, userId }));
       if (req.method === "GET" && req.query?.view === "alerts") return res.status(200).json(await alerts().listAlerts({ workspaceId }));
       if (req.method === "GET" && req.query?.view === "customization") return res.status(200).json(await alerts().getCustomization({ workspaceId, draftId: req.query.draftId }));
       if (req.method === "GET" && req.query?.view === "catalog") return res.status(200).json(await catalog().describe({ workspaceId }));
-      if (req.method === "GET" && typeof req.query?.amazonSku === "string") return res.status(200).json({ listing: await catalog().getAmazonListing({ workspaceId, sku: req.query.amazonSku }) });
+      if (req.method === "GET" && typeof req.query?.amazonSku === "string") return res.status(200).json({ listing: await catalog().getAmazonListing({ workspaceId, userId, sku: req.query.amazonSku }) });
       const sandboxEnabled = sandboxService ? sandboxService.configured() : hasAmazonSandboxConfig(process.env);
       const sandbox = sandboxEnabled ? (sandboxService || createListingAmazonSandboxService()) : null;
       const productionEnabled = productionService ? productionService.configured() : hasAmazonProductionConfig(process.env);
       const production = productionEnabled ? (productionService || createListingAmazonProductionService()) : null;
       const capabilities = { ...getCapabilities(process.env), amazon: false, amazonSandbox: sandboxEnabled, amazonProduction: productionEnabled };
+      if (production && req.method === "GET") capabilities.amazonConfirm = await withoutChangeFailure(() => changes().canConfirm({ workspaceId, userId }), false);
       const withSandbox = async (draft) => {
         if (!draft) return draft;
         return { ...draft, ...(sandbox ? { amazonSandbox: await sandbox.describe({workspaceId,draft}) } : {}), ...(production ? { amazonProduction: await production.describe({workspaceId,draft}) } : {}) };
@@ -86,6 +91,10 @@ export function createListingsHandler({
         const { amazonSku, choice, etsyListingId } = payload;
         return res.status(200).json(await catalog().saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }));
       }
+      if (payload.action === "prepareAmazonChange") return res.status(200).json(await changes().prepare({ workspaceId, userId, sku: payload.amazonSku, fields: payload.fields }));
+      if (payload.action === "confirmAmazonChange") return res.status(200).json(await changes().confirm({ workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmAmazonChange, customizationReady: payload.customizationReady }));
+      if (payload.action === "discardAmazonChange") return res.status(200).json(await changes().discard({ workspaceId, id: payload.id }));
+      if (payload.action === "setAmazonConfirmer") return res.status(200).json(await changes().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));
       if (payload.action === "dismissAlerts") return res.status(200).json(await alerts().dismiss({ workspaceId, userId, keys: payload.keys }));
       if (payload.action === "saveCustomization") {
         const { draftId, amazonSku, needsCustomization } = payload;
@@ -95,6 +104,8 @@ export function createListingsHandler({
         return res.status(200).json({ prompt: await store.saveCopyPrompt({ workspaceId, prompt: cleanCopyPrompt(payload.prompt) }) });
       }
       if (payload.action === "submitAmazon") throw listingError(409, "Amazon submission is not available yet.");
+      // Everything that writes to Amazon needs the same permission. Checks and previews do not.
+      if (["submitAmazonProduction", "sendAmazonImages"].includes(payload.action)) await changes().requireConfirmer({ workspaceId, userId });
       const productionAction = { validateAmazonProduction: "validate", submitAmazonProduction: "submit", reconcileAmazonProduction: "reconcile" }[payload.action];
       if (productionAction) {
         if (!production) throw listingError(409, "Amazon production credentials are not configured.");
