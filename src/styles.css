@@ -6384,9 +6384,10 @@ img.database-order-row-thumbnail {
 .catalog-description { white-space: pre-line; }
 .catalog-issues strong { color: #a53a28; }
 .catalog-section .photo-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px 10px; padding: 0; list-style: none; }
-.photo-gallery li { min-width: 0; color: var(--muted); font-size: 0.8rem; text-align: center; }
+.photo-gallery li { min-width: 0; }
+.photo-size { display: block; color: var(--muted); font-size: 0.8rem; text-align: center; }
 .catalog-section .photo-gallery li + li { margin-top: 0; }
-.photo-thumbnail { display: block; width: 100%; min-height: 0; margin-bottom: 4px; padding: 0; border-radius: 8px; background: none; cursor: zoom-in; }
+.photo-thumbnail { display: block; width: 100%; min-height: 0; margin-bottom: 4px; padding: 0; border-radius: 8px; background: none !important; cursor: zoom-in; }
 .photo-thumbnail img { display: block; width: 100%; aspect-ratio: 1; box-sizing: border-box; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .photo-thumbnail:hover img { border-color: var(--button-enabled); }
 .photo-thumbnail:focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; }

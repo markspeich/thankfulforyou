@@ -348,7 +348,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return true;
   }
   const amazonEditor = createAmazonListingEditor({ root, view: views.amazon, getListing: () => listing, runAction, reload: reloadAmazonListing, render: () => renderAmazonListing(), dialogs });
-  const photoViewer = createPhotoViewer({ root, getPhotos: () => listing?.images || [] });
+  const photoViewer = createPhotoViewer({ root });
 
   function renderAmazonListing() {
     const back = '<div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div>';
