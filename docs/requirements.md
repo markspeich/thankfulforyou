@@ -1189,7 +1189,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
   - `Choices only, such as color` raises one when the buyer's choice is missing. Any choice counts.
   - `Color and text` raises one when the color or the text is missing.
   - `Not set` works like `Color and text`, because a needless alert costs less than a wrong product.
-- The color is the order's stored color, or a color choice in Amazon's customization file under another name. When each color is its own Amazon SKU (Disco Ball), the SKU's color counts as the choice.
+- The color is the order's stored color, or a color choice in Amazon's customization file under another name. When each color is its own Amazon SKU (Disco Ball), `Color and text` uses the SKU's color. `Choices only` still needs something the buyer picked, such as a reel type; a design whose buyers pick nothing beyond the SKU is `No customization`.
 - The alert and the order say what is missing. Both clear when it is filled in, and the alert also clears when the order closes. `Dismiss` hides only the alert; the order keeps its flag.
 - `Customization type` is on the draft page and on the live Amazon listing page, so listings made outside the app have it too. An order alert offers the types that would settle it. It replaced `Needs personalization` the day it was added: an earlier `Yes` counts as `Color and text` and `No` as `No customization`.
 - The setting belongs to the design: a draft and every Amazon SKU matched to the same Etsy listing share it. An Amazon SKU with no Etsy match has its own. Listings shows `No customization` or `Choices only`; the usual `Color and text` is not shown. Nothing is sent to Amazon.

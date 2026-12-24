@@ -64,8 +64,9 @@ export function compareAmazonListings({ previous = [], current = [], complete = 
 /** What an order lacks for its product's type. A product nobody has marked counts as color and text. */
 export function missingFromOrder({ hasText, hasColor, hasChoice }, { type, skuColor }) {
   if (type === "none") return [];
-  // When each color is its own Amazon SKU, buying that SKU is the choice.
-  if (type === "choices") return hasChoice || skuColor ? [] : ["choice"];
+  // This type means the buyer picks something, so a color fixed by the SKU does not stand in for it.
+  if (type === "choices") return hasChoice ? [] : ["choice"];
+  // When each color is its own Amazon SKU, the order carries no color of its own.
   return [...(hasText ? [] : ["text"]), ...(hasColor || skuColor ? [] : ["color"])];
 }
 const MISSING_MESSAGES = { text: "The personalization text is missing.", color: "The color is missing.", choice: "The color or other choice is missing." };

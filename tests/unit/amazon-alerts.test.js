@@ -78,8 +78,8 @@ describe("what an order lacks", () => {
     ["color_text", { ...nothing, hasColor: true, hasChoice: true }, ["text"]],
     [null, nothing, ["text", "color"]],
   ])("%s, %o", (type, order, missing) => { expect(missingFromOrder(order, { type, skuColor: null })).toEqual(missing); });
-  it("takes the color from the SKU when each color is its own SKU", () => {
-    expect(missingFromOrder(nothing, { type: "choices", skuColor: "Mirror Gold" })).toEqual([]);
+  it("takes the color from the SKU, but not the buyer's other choices", () => {
+    expect(missingFromOrder(nothing, { type: "choices", skuColor: "Mirror Gold" })).toEqual(["choice"]);
     expect(missingFromOrder(nothing, { type: "color_text", skuColor: "Mirror Gold" })).toEqual(["text"]);
   });
 });
@@ -102,15 +102,15 @@ describe("orders with missing customization", () => {
     expect((await alerts.saveCustomization({ workspaceId: "w", draftId: "draft-1", customizationType: null })).alerts).toHaveLength(2);
     expect(settings.size).toBe(0);
   });
-  it("raises one alert per gap, and never needs a choice the SKU already makes", async () => {
+  it("raises one alert per gap, and never needs a color the SKU already gives", async () => {
     const { service: alerts, alerts: open } = service({
       items: [order("1", "NURSE", { hasColor: false, hasChoice: false }), order("2", "GOLD", { hasColor: false, hasChoice: false })],
-      settings: new Map([["sku:GOLD", "choices"]]), amazonListings: [listing("GOLD", { color: "Mirror Gold" })],
+      settings: new Map([["sku:NURSE", "color_text"]]), amazonListings: [listing("GOLD", { color: "Mirror Gold" })],
     });
     await alerts.checkOrders({ workspaceId: "w" });
-    expect(open.map((alert) => [alert.key, alert.details.missing])).toEqual([["order:1", "text"], ["order:1:color", "color"]]);
+    expect(open.map((alert) => [alert.key, alert.details.missing])).toEqual([["order:1", "text"], ["order:1:color", "color"], ["order:2", "text"]]);
     await alerts.saveCustomization({ workspaceId: "w", amazonSku: "NURSE", customizationType: "choices" });
-    expect(open.map((alert) => alert.key)).toEqual(["order:1:choice"]);
+    expect(open.map((alert) => alert.key)).toEqual(["order:2", "order:1:choice"]);
   });
   it("clears the alert once the order has text or is finished, and leaves listing alerts alone", async () => {
     const { service: alerts, alerts: open } = service({ alerts: [{ key: "order:1", kind: "order_personalization", subject: "1" }, { key: "listing:A:buyable", kind: "listing_not_buyable", subject: "A" }] });
