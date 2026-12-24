@@ -2,6 +2,7 @@ import { beginEtsyAuthorization } from "./etsy-api.js";
 import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
+import { createPhotoViewer, photoGalleryMarkup } from "./photo-viewer.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const AMAZON_ROUTE_PREFIX = "amazon:";
@@ -145,6 +146,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   function navigate(id) { itemId = id; onSelect(id); show(); }
 
   function show() {
+    photoViewer.close();
     const view = !itemId ? "catalog" : isAmazonRoute(itemId) ? "amazon" : "draft";
     for (const [name, node] of Object.entries(views)) node.hidden = name !== view;
     if (view === "catalog") { renderCatalog(); void loadCatalog(); }
@@ -346,6 +348,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return true;
   }
   const amazonEditor = createAmazonListingEditor({ root, view: views.amazon, getListing: () => listing, runAction, reload: reloadAmazonListing, render: () => renderAmazonListing(), dialogs });
+  const photoViewer = createPhotoViewer({ root, getPhotos: () => listing?.images || [] });
 
   function renderAmazonListing() {
     const back = '<div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div>';
@@ -373,7 +376,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         ${listing.suggestions?.length ? section("Amazon suggestions", `<ul>${listing.suggestions.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`) : ""}
         ${section("Bullet points", listing.bullets.length ? `<ul>${listing.bullets.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join("")}</ul>` : none("None on this listing."))}
         ${section("Description", listing.description ? `<p class="catalog-description">${escapeHtml(listing.description)}</p>` : none("None on this listing."))}
-        ${section("Images", listing.images.length ? `<div class="catalog-gallery">${listing.images.map((url, index) => `<img src="${escapeHtml(url)}" alt="${index ? `Photo ${index + 1}` : "Main photo"}" loading="lazy" />`).join("")}</div>` : none("None on this listing."))}
+        ${section("Images", listing.images.length ? photoGalleryMarkup(listing.images) : none("None on this listing."))}
         ${edit.history}
       </div><div>
         ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`)}
@@ -471,6 +474,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       epoch += 1;
       itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null;
       root.querySelector(".catalog-match-dialog")?.remove();
+      photoViewer.close();
       amazonEditor.reset();
       views.amazon.innerHTML = "";
       renderCatalog();
