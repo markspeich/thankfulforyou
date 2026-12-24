@@ -143,3 +143,17 @@ test('photos cannot be sent before the listing is on Amazon', async ({ page }) =
  await expect(page.getByRole('button', { name: 'Create inactive Amazon listing', exact: true })).toBeVisible();
  await expect(page.getByRole('button', { name: 'Preview new photos' })).toHaveCount(0);
 });
+
+for (const [connected, name] of [[true, "hidden when Amazon is connected"], [false, "shown when Amazon is not connected"]]) {
+  test(`the Amazon connection notice is ${name}`, async ({ page }) => {
+    await mount(page, draft());
+    await page.route("**/api/listings", (route) => route.fulfill({ json: { drafts: [draft()], capabilities: { amazonProduction: connected } } }));
+    await page.evaluate(async () => { window.workspace.reset(); await window.workspace.open(); });
+    const notice = page.locator(".listings-status");
+    if (connected) await expect(notice).toBeHidden(); else await expect(notice).toHaveText("Amazon is not connected, so this draft cannot be sent to Amazon yet.");
+    await page.locator("[data-price]").fill("0");
+    await expect(notice).toHaveText("Enter a valid base price.");
+    await page.locator("[data-price]").fill("19.99");
+    if (connected) await expect(notice).toBeHidden(); else await expect(notice).toContainText("Amazon is not connected");
+  });
+}
