@@ -38,12 +38,19 @@ describe("the fields Amazon requires", () => {
     expect(details).not.toHaveProperty("specialFeature");
     expect(unsupported).toEqual([]);
   });
+  it("asks for a closure's type when Amazon marks none of its parts as required", () => {
+    const { attachment } = nameTagSchema().properties;
+    const closure = { ...attachment, title: "Closure", items: { type: "object", properties: { type: { ...attachment.items.properties.type, items: { type: "object", properties: attachment.items.properties.type.items.properties } }, note: { type: "string" } } } };
+    const { details, unsupported } = read({ properties: { closure }, required: ["closure"] });
+    expect(unsupported).toEqual([]);
+    expect(details.closureType).toMatchObject({ required: true, isClosed: true });
+  });
   it("shows an optional field once Amazon asks for it or it has an answer", () => {
     expect(read({}, ["color", "unknown_field", "item_name"]).fields.at(-1)).toMatchObject({ attribute: "color", required: false });
   });
   it.each([
     ["several values", { type: "array", minUniqueItems: 2, items: { type: "object", required: ["value"], properties: { value: { type: "string" } } } }],
-    ["nothing to fill in", { type: "array", items: { type: "object", properties: { odd: { type: "string" } } } }],
+    ["nothing to fill in", { type: "array", items: { type: "object", properties: { odd: { type: "string" }, even: { type: "string" } } } }],
     ["a broken reference", { type: "array", items: { $ref: "#/$defs/missing" } }],
     ["a reference to itself", { $ref: "#/$defs/loop" }],
   ])("names a required field with %s", (_name, layout) => {

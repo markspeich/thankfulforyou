@@ -54,7 +54,10 @@ function scalarOf(schema, node) {
 function partsOf(node) {
   const properties = isObject(node.properties) ? node.properties : {};
   const required = (node.required || []).filter((name) => !(name in AUTOMATIC));
-  const names = required.length ? required : "value" in properties ? ["value"] : [];
+  const known = Object.keys(properties).filter((name) => !(name in AUTOMATIC));
+  // When Amazon marks no part as required, the main one is asked for: closure has a type, most others a value.
+  const main = known.length === 1 ? known[0] : ["value", "type"].find((name) => known.includes(name));
+  const names = required.length ? required : main ? [main] : [];
   if (!names.length || names.some((name) => !properties[name])) throw new UnsupportedField();
   return names.map((name) => [name, properties[name]]);
 }
