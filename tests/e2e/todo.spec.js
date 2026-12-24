@@ -38,6 +38,7 @@ async function openApp(page, path, { me = "mark", items = startingItems(), respo
     if (body.action === "sendBack") Object.assign(target, { status: "new", ownerId: "developer" });
     if (body.action === "update") Object.assign(target, body.changes);
     if (body.note) target.events.push({ id: `e${target.events.length + 1}`, personId: me, kind: "note", text: body.note, createdAt: time });
+    for (const id of body.fileIds || []) target.files.push({ id, name: "sketch.txt", mimeType: "text/plain", size: 5, thumb: null, view: null, commentId: `e${target.events.length}` });
     target.revision += 1;
     return route.fulfill({ json: { item: target } });
   });
@@ -68,7 +69,7 @@ test("asks what should change before sending a plan back", async ({ page }) => {
   await detail(page).getByLabel("What should change?").fill("Make it smaller");
   await detail(page).getByRole("button", { name: "Send back" }).click();
   await expect(detail(page).getByLabel("Status")).toHaveValue("new");
-  await expect(page.locator(".todo-event").last()).toContainText("Make it smaller");
+  await expect(page.locator(".todo-comments .todo-event").last()).toContainText("Make it smaller");
 });
 
 test("shows someone who cannot approve who has to", async ({ page }) => {
@@ -104,13 +105,60 @@ test("adds the item once when its file does not upload", async ({ page }) => {
   expect(state.posts.map((post) => post.action)).toEqual(["create", "startUpload", "removeFile"]);
 });
 
-test("keeps an unsent note when posting it fails", async ({ page }) => {
-  await openApp(page, "/to-do/3", { respond: { addNote: (route) => route.fulfill({ status: 409, json: { error: "Someone changed this item. Check it, then try again." } }) } });
-  await detail(page).getByLabel("Write a note").fill("Two sheets of white");
-  await detail(page).getByRole("button", { name: "Post" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Someone changed this item.");
+test("adds a comment, and keeps changes in a separate history", async ({ page }) => {
+  const state = await openApp(page, "/to-do/3", { me: "partner" });
+  const comments = detail(page).locator(".todo-comments");
+  await expect(comments).toContainText("No comments yet.");
+  await comments.getByRole("button", { name: "Add comment" }).click();
+  await expect(comments.getByRole("alert")).toContainText("Write a comment or attach a file first.");
+  expect(state.posts).toEqual([]);
+  await comments.getByLabel("Write a comment").fill("Two sheets of <b>white</b>");
+  await comments.getByRole("button", { name: "Add comment" }).click();
+  await expect(comments.getByRole("heading", { name: "Comments 1" })).toBeVisible();
+  await expect(comments.locator(".todo-event")).toContainText("Two sheets of <b>white</b>");
+  await expect(comments.getByLabel("Write a comment")).toHaveValue("");
+  await expect(comments).not.toContainText("Added this.");
+  await detail(page).getByText("History", { exact: true }).click();
+  await expect(detail(page).locator(".todo-history")).toContainText("Added this.");
+});
+
+test("attaches a file to a comment and shows it there, with who and when", async ({ page }) => {
+  const state = await openApp(page, "/to-do/3");
+  const comments = detail(page).locator(".todo-comments");
+  await comments.getByLabel("Write a comment").fill("Like this one");
+  await comments.getByLabel("Attach files").setInputFiles({ name: "sketch.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await expect(comments.getByLabel("Write a comment")).toHaveValue("Like this one");
+  await comments.getByRole("button", { name: "Add comment" }).click();
+  const comment = comments.locator(".todo-event");
+  await expect(comment).toContainText("Like this one");
+  await expect(comment.getByRole("button", { name: "Download sketch.txt" })).toBeVisible();
+  await expect(comment.locator("strong")).toHaveText("You");
+  await expect(comment.locator("time")).toContainText(/ at \d/);
+  await expect(page.getByRole("button", { name: "Download sketch.txt" })).toHaveCount(1);
+  expect(state.posts.map((post) => post.action)).toEqual(["startUpload", "addNote"]);
+  expect(state.posts[1]).toMatchObject({ note: "Like this one", fileIds: ["file-1"] });
+});
+
+test("keeps the comment and its file when the upload fails", async ({ page }) => {
+  const state = await openApp(page, "/to-do/3", { respond: { upload: (route) => route.abort() } });
+  const comments = detail(page).locator(".todo-comments");
+  await comments.getByLabel("Write a comment").fill("Like this one");
+  await comments.getByLabel("Attach files").setInputFiles({ name: "sketch.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await comments.getByRole("button", { name: "Add comment" }).click();
+  await expect(page.getByRole("dialog")).toContainText("sketch.txt did not upload.");
   await page.getByRole("dialog").getByRole("button").last().click();
-  await expect(detail(page).getByLabel("Write a note")).toHaveValue("Two sheets of white");
+  await expect(comments.getByLabel("Write a comment")).toHaveValue("Like this one");
+  await expect(comments.getByRole("button", { name: "Leave out sketch.txt" })).toBeVisible();
+  expect(state.posts.map((post) => post.action)).toEqual(["startUpload", "removeFile"]);
+});
+
+test("keeps an unsent comment when adding it fails", async ({ page }) => {
+  await openApp(page, "/to-do/3", { respond: { addNote: (route) => route.fulfill({ status: 500, json: { error: "Unable to use the To-Do list right now." } }) } });
+  await detail(page).getByLabel("Write a comment").fill("Two sheets of white");
+  await detail(page).getByRole("button", { name: "Add comment" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Unable to use the To-Do list right now.");
+  await page.getByRole("dialog").getByRole("button").last().click();
+  await expect(detail(page).getByLabel("Write a comment")).toHaveValue("Two sheets of white");
 });
 
 test("filters, searches, and remembers the board", async ({ page }) => {

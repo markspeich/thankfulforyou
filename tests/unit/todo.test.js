@@ -26,6 +26,7 @@ function setup(values = {}) {
       return true;
     }),
     addEvent: async (event) => { events.push(event); },
+    addComment: vi.fn(async ({ personId, text, files: kept }) => { events.push({ id: events.length + 1, kind: "note", text, personId }); for (const file of kept) Object.assign(files.find((entry) => entry.id === file.id), { ready: true, thumbPath: file.thumbPath, commentId: events.length }); }),
     addFile: async ({ personId, itemId, name, mimeType, size }) => { const file = { id: ID, personId, itemId, name, mimeType, size, path: `p/${name}`, ready: false }; files.push(file); return { id: file.id, path: file.path }; },
     getFile: async () => files[0] || null, createUpload: async (path) => `/object/upload/sign/${path}`, storedSize: vi.fn(async () => 10), read: async () => Buffer.from("x"), write: vi.fn(async () => {}),
     finishFile: async ({ thumbPath }) => { Object.assign(files[0], { ready: true, thumbPath }); }, deleteFile: vi.fn(async () => { files.length = 0; }),
@@ -121,6 +122,28 @@ describe("To-Do files", () => {
     await expect(todo.as(partner).finishUpload({ fileId })).rejects.toMatchObject({ statusCode: 400 });
     expect(todo.store.deleteFile).toHaveBeenCalled();
     await expect(todo.as(partner).startUpload({ file: { name: "b", size: 51 * 1024 * 1024 } })).rejects.toMatchObject({ statusCode: 400 });
+  });
+});
+
+describe("To-Do comments", () => {
+  const picture = { name: "sketch.png", type: "image/png", dataBase64: Buffer.from("x").toString("base64") };
+  it("keeps an uploaded file with its comment", async () => {
+    const todo = setup();
+    const { fileId } = await todo.as(partner).startUpload({ file: { name: "sketch.png", type: "image/png", size: 10 } });
+    const { item } = await todo.as(partner).addNote({ note: "Like this", fileIds: [fileId] });
+    expect(item.events.at(-1)).toMatchObject({ kind: "note", text: "Like this", personId: "partner" });
+    expect(item.files).toEqual([expect.objectContaining({ name: "sketch.png", commentId: item.events.at(-1).id, thumb: expect.any(String) })]);
+    await expect(todo.as(partner).addNote({ note: "Again", fileIds: [fileId] })).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("needs words or a file, and never takes somebody else's upload", async () => {
+    const todo = setup();
+    await expect(todo.as(partner).addNote({ note: " " })).rejects.toMatchObject({ statusCode: 400 });
+    const { item } = await todo.as(assistant).addNote({ files: [picture] });
+    expect(item.events.at(-1).text).toBe("Attached sketch.png.");
+    const other = setup();
+    const { fileId } = await other.as(partner).startUpload({ file: { name: "a.txt", size: 1 } });
+    await expect(other.as(mark).addNote({ note: "Mine", fileIds: [fileId] })).rejects.toMatchObject({ statusCode: 409 });
+    expect(other.store.addComment).not.toHaveBeenCalled();
   });
 });
 

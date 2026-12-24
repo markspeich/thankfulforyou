@@ -9,14 +9,14 @@ const PAGE_SIZE = 1000;
 function check({ data, error }) { if (error) throw error; return data; }
 
 const ITEM_COLUMNS = "id, number, type, title, details, status, priority, owner_id, created_by, worker_id, plan, approved_by, approved_at, revision, created_at, updated_at, done_at";
-const FILE_COLUMNS = "id, item_id, person_id, name, mime_type, size_bytes, path, thumb_path, ready, created_at";
+const FILE_COLUMNS = "id, item_id, person_id, name, mime_type, size_bytes, path, thumb_path, ready, comment_id, created_at";
 const toPerson = (row) => ({ id: row.id, name: row.name, kind: row.kind, canApprove: row.can_approve, handlesType: row.handles_type });
 const toItem = (row) => ({
   id: row.id, number: row.number, type: row.type, title: row.title, details: row.details, status: row.status, priority: row.priority,
   ownerId: row.owner_id, createdBy: row.created_by, workerId: row.worker_id, plan: row.plan, approvedBy: row.approved_by, approvedAt: row.approved_at,
   revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at, doneAt: row.done_at,
 });
-const toFile = (row) => ({ id: row.id, itemId: row.item_id, personId: row.person_id, name: row.name, mimeType: row.mime_type, size: row.size_bytes, path: row.path, thumbPath: row.thumb_path, ready: row.ready, createdAt: row.created_at });
+const toFile = (row) => ({ id: row.id, itemId: row.item_id, personId: row.person_id, name: row.name, mimeType: row.mime_type, size: row.size_bytes, path: row.path, thumbPath: row.thumb_path, ready: row.ready, commentId: row.comment_id, createdAt: row.created_at });
 
 export function createTodoStore({ supabase = createSupabaseAdminClient() } = {}) {
   const bucket = () => supabase.storage.from(TODO_BUCKET);
@@ -84,6 +84,10 @@ export function createTodoStore({ supabase = createSupabaseAdminClient() } = {})
     },
     async addEvent({ workspaceId, personId, itemId, kind, text }) {
       check(await supabase.from("todo_events").insert({ workspace_id: workspaceId, item_id: itemId, person_id: personId, kind, text }));
+    },
+    /** Saves a comment and its uploaded files together. */
+    async addComment({ workspaceId, personId, itemId, text, files }) {
+      check(await supabase.rpc("todo_add_comment", { p_workspace_id: workspaceId, p_item_id: itemId, p_person_id: personId, p_text: text, p_files: files.map((file) => ({ id: file.id, size: file.size, thumb_path: file.thumbPath })) }));
     },
     async addFile({ workspaceId, personId, itemId, name, mimeType, size }) {
       const id = randomUUID();

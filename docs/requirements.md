@@ -1202,13 +1202,14 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Statuses: `New` (nobody has looked at it yet), `Needs your OK` (a plan is written and waits for approval; others see `Needs <name>'s OK`), `Approved`, `In progress`, `Ready to check`, `Done`.
 - A plan says what will be done, what is not a good idea, and the risks. Only a person marked `can_approve` in `todo_people` can approve or send a plan back. A Claude can never be marked that way, and the database refuses it too.
 - An app change, or anything that has a plan, cannot move to `In progress` or `Ready to check` without that approval. After approval, only the approver may change the title, details, or type; anyone else sends a new plan, which clears the approval.
-- `Send back` needs a note. A plan goes back to `New` and finished work goes back to `In progress`, both with whoever was working on it. A Claude can mark an item `Done` only if it added the item.
+- Anyone on the list can comment on an item. An open item shows `Comments` with a count and a box to add one, above its files. Each comment shows who left it and when, and can carry up to 10 files, which show under the comment rather than under the item's own files. A comment is saved with all its files or not at all. What was said when something was sent back is a comment too. Changes to the item are listed separately under `History`, closed at first. The API calls a comment a note (`addNote`).
+- `Send back` needs a comment. A plan goes back to `New` and finished work goes back to `In progress`, both with whoever was working on it. A Claude can mark an item `Done` only if it added the item.
 - Files of any kind can be up to 50 MB. They go straight from the browser to a private Supabase bucket (`todo-files`), and pictures get a small preview. Files are only opened through links that expire.
 - The list has a list view and a board view, filters, and search. On narrow screens an open item replaces the list, with `Back to the list`.
 - A save made from an old copy is refused and the item is reloaded. A failed save or upload keeps what was typed; if only an upload fails, the item is still added once.
 - Claude projects use `/api/todo` with their own key (`Authorization: Bearer tfy_todo_...`). The key opens only the To-Do list. The database holds only its SHA-256, in `todo_people.key_hash`; clearing that field turns the key off. Never put a key in the repository.
   - `GET /api/todo` lists items, `?id=<item id>` gives one with files and notes, and `?content=<file id>` gives a file's content.
-  - `POST /api/todo` takes `action`: `create`, `update` (`changes`), `sendPlan` (`plan` with `what`, `notAdvised`, `risks`), `addNote` (`note`), and `uploadFile` (`file` with `name`, `type`, `dataBase64`, up to 3 MB). Changes to an item send its `id` and `revision`.
+  - `POST /api/todo` takes `action`: `create`, `update` (`changes`), `sendPlan` (`plan` with `what`, `notAdvised`, `risks`), `addNote` (`note`, with optional `files`, each like the one below), and `uploadFile` (`file` with `name`, `type`, `dataBase64`, up to 3 MB). Changes to an item send its `id` and `revision`.
 
 ### Combined Listings Page (Added December 23, 2026)
 

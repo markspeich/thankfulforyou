@@ -90,6 +90,19 @@ describe("To-Do persistence", () => {
     await todo.removeFile({ workspaceId, me: owner, id: item.id, fileId });
     expect((await fetch(storage + withPicture.files[0].view)).ok).toBe(false);
   });
+  it("saves a comment with its files, or neither", async () => {
+    const item = await add();
+    const { fileId, upload } = await todo.startUpload({ workspaceId, me: owner, id: item.id, file: { name: "size.txt", type: "text/plain", size: 5 } });
+    expect((await fetch(`${process.env.SUPABASE_URL}/storage/v1${upload}`, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: "hello" })).ok).toBe(true);
+    const missing = await admin.rpc("todo_add_comment", { p_workspace_id: workspaceId, p_item_id: item.id, p_person_id: developer.id, p_text: "Not my file", p_files: [{ id: fileId, size: 5, thumb_path: null }] });
+    expect(missing.error?.code).toBe("P0002");
+    expect((await todo.detail({ workspaceId, id: item.id })).item).toMatchObject({ events: [{ kind: "change" }], files: [] });
+    await todo.addNote({ workspaceId, me: owner, id: item.id, note: "This size", fileIds: [fileId] });
+    const { item: after } = await todo.addNote({ workspaceId, me: developer, id: item.id, note: "Thanks", files: [{ name: "b.txt", type: "text/plain", dataBase64: "aGk=" }] });
+    const notes = after.events.filter((event) => event.kind === "note");
+    expect(notes).toMatchObject([{ text: "This size", personId: owner.id, createdAt: expect.any(String) }, { text: "Thanks", personId: developer.id }]);
+    expect(after.files).toMatchObject([{ name: "size.txt", size: 5, commentId: notes[0].id }, { name: "b.txt", size: 2, commentId: notes[1].id }]);
+  });
   it("finds a Claude by its key, and nothing with the browser key", async () => {
     expect(await store.findByKeyHash(hashTodoKey(`tfy_todo_${workspaceId}`))).toMatchObject({ workspaceId, person: { name: "Developer" } });
     const browser = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: false } });

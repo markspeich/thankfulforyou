@@ -6591,7 +6591,13 @@ img.database-order-row-thumbnail {
 .todo-event.is-change p { color: #46525e; }
 .todo-avatar { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #21495d; color: #fff; font-size: 0.82rem; font-weight: 700; }
 .todo-avatar[data-claude] { background: #007b78; }
-.todo-note { display: flex; align-items: flex-end; gap: 8px; }
+.todo-attach { position: relative; overflow: hidden; }
+.todo-attach:focus-within { outline: 2px solid var(--button-focus); outline-offset: 2px; }
+.todo-attach input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.todo-event .todo-files { margin-top: 8px; }
+.todo-comments h3 span { color: #5b6672; font-weight: 500; }
+.todo-history summary { font-weight: 700; cursor: pointer; }
+.todo-history[open] summary { margin-bottom: 12px; }
 @media (max-width: 1100px) {
   .todo-view[data-has-item="true"] .todo-layout { grid-template-columns: minmax(0, 1fr); }
   .todo-view[data-has-item="true"] :is(.todo-list, .todo-toolbar) { display: none; }

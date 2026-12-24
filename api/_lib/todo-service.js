@@ -8,6 +8,7 @@ import { resolveProductionBatchAuth, readBearerToken } from "./production-batch-
 export const TODO_KEY_PREFIX = "tfy_todo_";
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_INLINE_BYTES = 3 * 1024 * 1024;
+const MAX_COMMENT_FILES = 10;
 const MAX_THUMB_SOURCE_BYTES = 25 * 1024 * 1024;
 const PICTURES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 export const TYPES = { new_design: "New design", app_change: "App change", other: "Other" };
@@ -61,7 +62,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
   async function filesWithLinks(files) {
     const isPicture = (file) => PICTURES.has(file.mimeType);
     const pictures = await store.links(files.flatMap((file) => (isPicture(file) ? [file.path, file.thumbPath].filter(Boolean) : [])));
-    return files.map((file) => ({ id: file.id, itemId: file.itemId, personId: file.personId, name: file.name, mimeType: file.mimeType, size: file.size, createdAt: file.createdAt, view: isPicture(file) ? pictures.get(file.path) || null : null, thumb: pictures.get(file.thumbPath) || null }));
+    return files.map((file) => ({ id: file.id, itemId: file.itemId, commentId: file.commentId ?? null, personId: file.personId, name: file.name, mimeType: file.mimeType, size: file.size, createdAt: file.createdAt, view: isPicture(file) ? pictures.get(file.path) || null : null, thumb: pictures.get(file.thumbPath) || null }));
   }
 
   async function describe({ workspaceId, me }) {
@@ -152,7 +153,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
         history.push(`Changed the type to ${TYPES[values.type]}.`);
       }
       // What was approved is what gets built. Anyone else's edit needs a new plan and a new OK.
-      if ((values.title || Object.hasOwn(values, "details") || values.type) && item.approvedAt && item.status !== "done" && !me.canApprove) throw todoError(409, "This was already approved as written. Add a note, or send a new plan for approval.");
+      if ((values.title || Object.hasOwn(values, "details") || values.type) && item.approvedAt && item.status !== "done" && !me.canApprove) throw todoError(409, "This was already approved as written. Add a comment, or send a new plan for approval.");
       if (values.type === "app_change" && !item.approvedAt && !me.canApprove && ["in_progress", "ready_to_check"].includes(item.status)) throw todoError(403, "An app change needs an OK first. Move this back to New, then change the type.");
       if (values.type === "app_change" && !item.approvedAt && me.canApprove && ["in_progress", "ready_to_check"].includes(item.status)) Object.assign(values, approval(me));
       if (differs("priority")) { values.priority = choice(changes.priority, PRIORITIES, "Priority"); history.push(`Changed the priority to ${PRIORITIES[values.priority]}.`); }
@@ -185,7 +186,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     },
     async sendBack({ workspaceId, me, id, revision, note }) {
       const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
-      const comment = text(note, "The note", { max: 6000, required: true });
+      const comment = text(note, "The comment", { max: 6000, required: true });
       if (!["needs_ok", "ready_to_check"].includes(item.status)) throw todoError(409, "This item is not waiting for an answer any more.");
       if (item.status === "needs_ok" && !me.canApprove) throw todoError(403, "Your sign-in can't answer this plan.");
       if (me.kind === "claude" && item.createdBy !== me.id) throw todoError(403, "Whoever added this item checks it.");
@@ -194,9 +195,30 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       // Work that got this far without an OK, such as a research task, just goes on.
       return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.status === "needs_ok" ? "Sent the plan back." : "Sent this back for changes." }, { kind: "note", text: comment }] });
     },
-    async addNote({ workspaceId, me, id, note }) {
+    /**
+     * Adds a comment. Its files are either uploaded first with startUpload (fileIds), or sent
+     * inside the request (files), for a Claude that can only reach this app.
+     */
+    async addNote({ workspaceId, me, id, note, fileIds = [], files = [] }) {
       await requireItem(workspaceId, id);
-      await store.addEvent({ workspaceId, personId: me.id, itemId: id, kind: "note", text: text(note, "The note", { max: 20000, required: true }) });
+      if (!Array.isArray(fileIds) || !Array.isArray(files)) throw todoError(400, "The files could not be read.");
+      const ids = [...new Set(fileIds)];
+      if (ids.length + files.length > MAX_COMMENT_FILES) throw todoError(400, `A comment can have at most ${MAX_COMMENT_FILES} files.`);
+      const written = text(note, "The comment", { max: 20000, required: !ids.length && !files.length });
+      const sent = files.map(readInlineFile);
+      const kept = [];
+      for (const fileId of ids) {
+        const file = await requireFile(workspaceId, fileId, id);
+        if (file.personId !== me.id || file.ready) throw todoError(409, `${file.name} can't be added to this comment. Attach it again.`);
+        const size = await arrivedSize(workspaceId, file);
+        kept.push({ id: file.id, name: file.name, size, thumbPath: await savePreview(file, size) });
+      }
+      for (const { info, bytes } of sent) {
+        const saved = await store.addFile({ workspaceId, personId: me.id, itemId: id, ...info });
+        await store.write(saved.path, bytes, info.mimeType);
+        kept.push({ id: saved.id, name: info.name, size: info.size, thumbPath: await savePreview({ ...info, ...saved }, info.size, bytes) });
+      }
+      await store.addComment({ workspaceId, personId: me.id, itemId: id, text: written || `Attached ${kept.map((file) => file.name).join(", ")}.`, files: kept });
       return detail({ workspaceId, id });
     },
     async startUpload({ workspaceId, me, id, file }) {
@@ -209,21 +231,13 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       const file = await requireFile(workspaceId, fileId, id);
       if (file.personId !== me.id) throw todoError(403, "Only the person who started this upload can finish it.");
       if (file.ready) return detail({ workspaceId, id });
-      const size = await store.storedSize(file.path);
-      if (!size || size > MAX_FILE_BYTES) {
-        await store.deleteFile({ workspaceId, file });
-        throw todoError(400, `${file.name} did not upload. Add it again.`);
-      }
+      const size = await arrivedSize(workspaceId, file);
       return keepFile({ workspaceId, me, id, file, size });
     },
     /** A small file sent inside the request, for a Claude that can only reach this app. */
     async uploadFile({ workspaceId, me, id, file }) {
       await requireItem(workspaceId, id);
-      const encoded = typeof file?.dataBase64 === "string" ? file.dataBase64 : "";
-      const bytes = Buffer.from(encoded, "base64");
-      if (!bytes.length || bytes.toString("base64") !== encoded) throw todoError(400, "The file could not be read.");
-      if (bytes.length > MAX_INLINE_BYTES) throw todoError(400, "Files sent this way can be at most 3 MB.");
-      const info = checkFile({ ...file, size: bytes.length });
+      const { info, bytes } = readInlineFile(file);
       const saved = await store.addFile({ workspaceId, personId: me.id, itemId: id, ...info });
       await store.write(saved.path, bytes, info.mimeType);
       return keepFile({ workspaceId, me, id, file: { ...info, ...saved, itemId: id, personId: me.id }, size: bytes.length, bytes });
@@ -258,16 +272,34 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     const mimeType = typeof file.type === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type.toLowerCase() : "application/octet-stream";
     return { name, size, mimeType };
   }
+  function readInlineFile(file) {
+    const encoded = typeof file?.dataBase64 === "string" ? file.dataBase64 : "";
+    const bytes = Buffer.from(encoded, "base64");
+    if (!bytes.length || bytes.toString("base64") !== encoded) throw todoError(400, "The file could not be read.");
+    if (bytes.length > MAX_INLINE_BYTES) throw todoError(400, "Files sent this way can be at most 3 MB.");
+    return { info: checkFile({ ...file, size: bytes.length }), bytes };
+  }
+  /** How large an upload really is. One that never arrived is forgotten. */
+  async function arrivedSize(workspaceId, file) {
+    const size = await store.storedSize(file.path);
+    if (size && size <= MAX_FILE_BYTES) return size;
+    await store.deleteFile({ workspaceId, file });
+    throw todoError(400, `${file.name} did not upload. Add it again.`);
+  }
   // A picture that cannot be read still counts as a file; it only gets no preview.
-  async function keepFile({ workspaceId, me, id, file, size, bytes = null }) {
-    let thumbPath = null;
-    if (PICTURES.has(file.mimeType) && size <= MAX_THUMB_SOURCE_BYTES) {
-      try {
-        const thumb = await makeThumb(bytes || await store.read(file.path));
-        await store.write(`${file.path}-thumb`, thumb, "image/webp");
-        thumbPath = `${file.path}-thumb`;
-      } catch (error) { console.error("To-Do picture preview failed", error?.name || "Error"); }
+  async function savePreview(file, size, bytes = null) {
+    if (!PICTURES.has(file.mimeType) || size > MAX_THUMB_SOURCE_BYTES) return null;
+    try {
+      const thumb = await makeThumb(bytes || await store.read(file.path));
+      await store.write(`${file.path}-thumb`, thumb, "image/webp");
+      return `${file.path}-thumb`;
+    } catch (error) {
+      console.error("To-Do picture preview failed", error?.name || "Error");
+      return null;
     }
+  }
+  async function keepFile({ workspaceId, me, id, file, size, bytes = null }) {
+    const thumbPath = await savePreview(file, size, bytes);
     await store.finishFile({ workspaceId, id: file.id, size, thumbPath });
     await store.addEvent({ workspaceId, personId: me.id, itemId: id, kind: "change", text: `Added ${file.name}.` });
     return detail({ workspaceId, id });
