@@ -48,7 +48,7 @@ export async function fetchAlerts({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=alerts", { headers: headers(accessToken) }), "Unable to load alerts.");
 }
 export async function fetchDraftCustomization({ draftId, accessToken = null }) {
-  return responseJson(await fetch(`/api/listings?view=customization&draftId=${encodeURIComponent(draftId)}`, { headers: headers(accessToken) }), "Unable to load the personalization setting.");
+  return responseJson(await fetch(`/api/listings?view=customization&draftId=${encodeURIComponent(draftId)}`, { headers: headers(accessToken) }), "Unable to load the customization type.");
 }
 export async function runCatalogAction({ accessToken = null, ...payload }) {
   return responseJson(await fetch("/api/listings", { method: "POST", headers: headers(accessToken, { "Content-Type": "application/json" }), body: JSON.stringify(payload) }), "Unable to update listings.");

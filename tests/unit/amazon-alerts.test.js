@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { compareAmazonListings, createAmazonAlertService, createCustomizationLookup } from "../../api/_lib/amazon-alerts.js";
+import { compareAmazonListings, createAmazonAlertService, createCustomizationLookup, missingFromOrder } from "../../api/_lib/amazon-alerts.js";
 
 const listing = (sku, values = {}) => ({ sku, asin: `ASIN-${sku}`, title: `${sku} reel`, buyable: true, discoverable: true, quantity: 5, isVariationParent: false, issues: [], ...values });
 const issue = (code, values = {}) => ({ code, severity: "ERROR", message: `Problem ${code}`, attributes: [], ...values });
@@ -39,35 +39,52 @@ describe("Amazon listing changes", () => {
   });
 });
 
-describe("personalization setting", () => {
+describe("customization type", () => {
   const snapshots = { amazon: { items: [listing("GOLD"), listing("SILVER"), listing("ALONE")] }, etsy: { items: [{ listingId: "555555555", skus: [] }] } };
   const matches = [{ amazonSku: "GOLD", etsyListingId: "555555555" }, { amazonSku: "SILVER", etsyListingId: "555555555" }];
   it("shares one answer between a draft and every Amazon SKU of the same design", () => {
-    const lookup = createCustomizationLookup({ settings: new Map([["etsy:555555555", false]]), snapshots, matches });
-    expect([lookup.forSku("GOLD"), lookup.forSku("SILVER"), lookup.forSku("ASIN-GOLD"), lookup.forEtsyListing("555555555")]).toEqual([false, false, false, false]);
+    const lookup = createCustomizationLookup({ settings: new Map([["etsy:555555555", "choices"]]), snapshots, matches });
+    expect([lookup.forSku("GOLD"), lookup.forSku("SILVER"), lookup.forSku("ASIN-GOLD"), lookup.forEtsyListing("555555555")]).toEqual(["choices", "choices", "choices", "choices"]);
     expect(lookup.forSku("ALONE")).toBeNull();
   });
   it("keeps the answer for a SKU that is an Etsy listing ID after the listing ends", () => {
-    const lookup = createCustomizationLookup({ settings: new Map([["etsy:4503237485", false]]) });
-    expect(lookup.forSku("4503237485")).toBe(false);
+    const lookup = createCustomizationLookup({ settings: new Map([["etsy:4503237485", "none"]]) });
+    expect(lookup.forSku("4503237485")).toBe("none");
   });
 });
 
-function service({ items = [], settings = new Map(), alerts = [] } = {}) {
+function service({ items = [], settings = new Map(), alerts = [], amazonListings = [] } = {}) {
   const store = {
-    listAlerts: vi.fn(async () => alerts), listSettings: vi.fn(async () => settings), listAmazonItemsWithoutText: vi.fn(async () => items),
+    listAlerts: vi.fn(async () => alerts), listSettings: vi.fn(async () => settings), listIncompleteAmazonItems: vi.fn(async () => items),
     addAlerts: vi.fn(async ({ alerts: added }) => { alerts.push(...added); }),
     removeAlerts: vi.fn(async ({ keys: removed }) => { alerts.splice(0, alerts.length, ...alerts.filter((alert) => !removed.includes(alert.key))); }),
     dismissAlerts: vi.fn(async () => {}),
-    saveSetting: vi.fn(async ({ key, needsCustomization }) => { settings.set(key, needsCustomization); }),
+    saveSetting: vi.fn(async ({ key, customizationType }) => { settings.set(key, customizationType); }),
     deleteSettings: vi.fn(async ({ keys: removed }) => { for (const key of removed) settings.delete(key); }),
   };
-  const catalogStore = { getSnapshots: async () => ({}), listMatches: async () => [], listDrafts: async () => [{ id: "draft-1", etsyListingId: "777777777", amazonSku: "DISCO" }] };
+  const catalogStore = { getSnapshots: async () => ({ amazon: { items: amazonListings } }), listMatches: async () => [], listDrafts: async () => [{ id: "draft-1", etsyListingId: "777777777", amazonSku: "DISCO" }] };
   return { service: createAmazonAlertService({ store, catalogStore }), store, alerts, settings };
 }
-const order = (id, sku) => ({ id, sku, orderNumber: `111-${id}`, title: `${sku} reel`, listingId: null });
+const order = (id, sku, values = {}) => ({ id, sku, hasText: false, hasColor: true, hasChoice: true, ...values, orderNumber: `111-${id}`, title: `${sku} reel`, listingId: null });
 
-describe("orders without personalization", () => {
+describe("what an order lacks", () => {
+  const nothing = { hasText: false, hasColor: false, hasChoice: false };
+  it.each([
+    ["none", nothing, []],
+    ["choices", nothing, ["choice"]],
+    ["choices", { ...nothing, hasChoice: true }, []],
+    ["color_text", nothing, ["text", "color"]],
+    ["color_text", { ...nothing, hasText: true, hasChoice: true }, ["color"]],
+    ["color_text", { ...nothing, hasColor: true, hasChoice: true }, ["text"]],
+    [null, nothing, ["text", "color"]],
+  ])("%s, %o", (type, order, missing) => { expect(missingFromOrder(order, { type, skuColor: null })).toEqual(missing); });
+  it("takes the color from the SKU when each color is its own SKU", () => {
+    expect(missingFromOrder(nothing, { type: "choices", skuColor: "Mirror Gold" })).toEqual([]);
+    expect(missingFromOrder(nothing, { type: "color_text", skuColor: "Mirror Gold" })).toEqual(["text"]);
+  });
+});
+
+describe("orders with missing customization", () => {
   it("alerts once per order item, including for products nobody has marked", async () => {
     const { service: alerts, store } = service({ items: [order("1", "NURSE"), order("2", "DISCO")] });
     expect(await alerts.checkOrders({ workspaceId: "w" })).toEqual({ raised: 2, cleared: 0 });
@@ -75,22 +92,32 @@ describe("orders without personalization", () => {
     expect(store.addAlerts).toHaveBeenCalledTimes(1);
     expect(store.addAlerts.mock.calls[0][0].alerts[0]).toMatchObject({ key: "order:1", details: { orderNumber: "111-1", sku: "NURSE" } });
   });
-  it("clears a product's alerts when it is marked as needing no personalization, and brings them back", async () => {
+  it("clears a product's alerts when it is marked as having no customization, and brings them back", async () => {
     const { service: alerts, settings } = service({ items: [order("1", "NURSE"), order("2", "DISCO")] });
     await alerts.checkOrders({ workspaceId: "w" });
-    const saved = await alerts.saveCustomization({ workspaceId: "w", amazonSku: "DISCO", needsCustomization: false });
+    const saved = await alerts.saveCustomization({ workspaceId: "w", amazonSku: "DISCO", customizationType: "none" });
     expect(saved.alerts.map((alert) => alert.key)).toEqual(["order:1"]);
-    expect([...settings]).toEqual([["etsy:777777777", false]]);
-    expect(await alerts.getCustomization({ workspaceId: "w", draftId: "draft-1" })).toEqual({ needsCustomization: false });
-    expect((await alerts.saveCustomization({ workspaceId: "w", draftId: "draft-1", needsCustomization: null })).alerts).toHaveLength(2);
+    expect([...settings]).toEqual([["etsy:777777777", "none"]]);
+    expect(await alerts.getCustomization({ workspaceId: "w", draftId: "draft-1" })).toEqual({ customizationType: "none" });
+    expect((await alerts.saveCustomization({ workspaceId: "w", draftId: "draft-1", customizationType: null })).alerts).toHaveLength(2);
     expect(settings.size).toBe(0);
+  });
+  it("raises one alert per gap, and never needs a choice the SKU already makes", async () => {
+    const { service: alerts, alerts: open } = service({
+      items: [order("1", "NURSE", { hasColor: false, hasChoice: false }), order("2", "GOLD", { hasColor: false, hasChoice: false })],
+      settings: new Map([["sku:GOLD", "choices"]]), amazonListings: [listing("GOLD", { color: "Mirror Gold" })],
+    });
+    await alerts.checkOrders({ workspaceId: "w" });
+    expect(open.map((alert) => [alert.key, alert.details.missing])).toEqual([["order:1", "text"], ["order:1:color", "color"]]);
+    await alerts.saveCustomization({ workspaceId: "w", amazonSku: "NURSE", customizationType: "choices" });
+    expect(open.map((alert) => alert.key)).toEqual(["order:1:choice"]);
   });
   it("clears the alert once the order has text or is finished, and leaves listing alerts alone", async () => {
     const { service: alerts, alerts: open } = service({ alerts: [{ key: "order:1", kind: "order_personalization", subject: "1" }, { key: "listing:A:buyable", kind: "listing_not_buyable", subject: "A" }] });
     expect(await alerts.checkOrders({ workspaceId: "w" })).toEqual({ raised: 0, cleared: 1 });
     expect(open.map((alert) => alert.key)).toEqual(["listing:A:buyable"]);
   });
-  it.each([[{ draftId: "missing", needsCustomization: true }, 404], [{ needsCustomization: true }, 400], [{ amazonSku: "A", needsCustomization: "no" }, 400]])("rejects %o", async (input, statusCode) => {
+  it.each([[{ draftId: "missing", customizationType: "choices" }, 404], [{ customizationType: "choices" }, 400], [{ amazonSku: "A", customizationType: true }, 400]])("rejects %o", async (input, statusCode) => {
     const { service: alerts, store } = service();
     await expect(alerts.saveCustomization({ workspaceId: "w", ...input })).rejects.toMatchObject({ statusCode });
     expect(store.saveSetting).not.toHaveBeenCalled();

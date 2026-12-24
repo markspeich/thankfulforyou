@@ -484,10 +484,17 @@ export function getMarketplaceImportPresentation({ amazon = {}, etsy = {} } = {}
     rows,
   };
 }
-/** `flaggedItemIds` is the server's current answer; without it, use what the import saw. */
-export function getOrderItemCustomizationWarning(item, flaggedItemIds = null) {
+/** What an order lacks, in words: "text", "color", or "choice" from its alerts. */
+export function missingCustomizationLabel(missing) {
+  if (missing.includes("choice")) return "no color or other choice";
+  if (missing.includes("color")) return missing.includes("text") ? "no color or text" : "no color";
+  return "no personalization text";
+}
+/** `flaggedItems` is the server's current answer, by item; without it, use what the import saw. */
+export function getOrderItemCustomizationWarning(item, flaggedItems = null) {
   const source = item?.source?.source && typeof item.source.source === "object" ? item.source.source : item?.source;
-  return (flaggedItemIds ? flaggedItemIds.has(item?.id) : source?.customizationNeeded)
-    ? { label: "No personalization", detail: "This order arrived without personalization. Check it in Seller Central before production." }
-    : null;
+  const missing = flaggedItems ? flaggedItems.get(item?.id) : source?.customizationNeeded ? ["text"] : null;
+  if (!missing) return null;
+  const label = missingCustomizationLabel(missing);
+  return { label: `N${label.slice(1)}`, detail: `This order has ${label}. Check it in Seller Central before production.` };
 }

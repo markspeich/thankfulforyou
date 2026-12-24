@@ -97,8 +97,8 @@ export function createListingsHandler({
       if (payload.action === "setAmazonConfirmer") return res.status(200).json(await changes().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));
       if (payload.action === "dismissAlerts") return res.status(200).json(await alerts().dismiss({ workspaceId, userId, keys: payload.keys }));
       if (payload.action === "saveCustomization") {
-        const { draftId, amazonSku, needsCustomization } = payload;
-        return res.status(200).json(await alerts().saveCustomization({ workspaceId, userId, draftId, amazonSku, needsCustomization }));
+        const { draftId, amazonSku, customizationType } = payload;
+        return res.status(200).json(await alerts().saveCustomization({ workspaceId, userId, draftId, amazonSku, customizationType }));
       }
       if (payload.action === "saveCopyPrompt") {
         return res.status(200).json({ prompt: await store.saveCopyPrompt({ workspaceId, prompt: cleanCopyPrompt(payload.prompt) }) });

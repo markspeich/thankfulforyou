@@ -113,7 +113,7 @@ test("opens the live Amazon listing at its own address", async ({ page }, testIn
   for (const text of ["Main image is missing.", "December 31, 2026", "Clips on", "Live description", "Seller Central"]) await expect(view).toContainText(text);
   // Until Edit is pressed, the only control is the app's own setting.
   await expect(view.locator("input, textarea, select")).toHaveCount(1);
-  await expect(view.getByLabel("Needs personalization")).toBeVisible();
+  await expect(view.getByLabel("Customization type")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("amazon.png"), fullPage: true });
   await page.reload();
   await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();

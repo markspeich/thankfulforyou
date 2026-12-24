@@ -1,4 +1,5 @@
 import { beginEtsyAuthorization } from "./etsy-api.js";
+import { CUSTOMIZATION_TYPES } from "./customization-types.js";
 import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
@@ -10,6 +11,9 @@ const AMAZON_ROUTE_PREFIX = "amazon:";
 const RETIRED_DRAFTS_ROUTE = "drafts";
 const ETSY_RETURN_KEY = "listings-etsy-reconnect";
 const SOURCE_NAMES = { shipstation: "ShipStation", etsy: "Etsy", amazon: "Amazon" };
+
+// Color and text is the usual case, so the table names only the other two.
+const TABLE_TYPE_LABELS = { none: "No customization", choices: "Choices only" };
 
 export const CATALOG_FILTERS = Object.freeze([
   { id: "all", label: "All", test: (row) => !row.isInactive },
@@ -225,7 +229,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return status + change;
   }
   function amazonCell(row) {
-    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.changesToConfirm ? `<span class="catalog-sku">${row.changesToConfirm === 1 ? "1 change" : `${row.changesToConfirm} changes`} to confirm</span>` : ""}${row.needsCustomization === false ? '<span class="catalog-sku">Not personalized</span>' : ""}`;
+    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.changesToConfirm ? `<span class="catalog-sku">${row.changesToConfirm === 1 ? "1 change" : `${row.changesToConfirm} changes`} to confirm</span>` : ""}${TABLE_TYPE_LABELS[row.customizationType] ? `<span class="catalog-sku">${TABLE_TYPE_LABELS[row.customizationType]}</span>` : ""}`;
     if (row.draft) return `<a href="/listings/${encodeURIComponent(row.draft.id)}" data-route="${escapeHtml(row.draft.id)}">${pill(draftLabel(row.draft), "draft")}</a>`;
     if (row.isAddOn) return '<span class="catalog-muted">Add-on, not for Amazon</span>';
     if (row.etsy) return `<button type="button" class="catalog-button is-accent" data-create="${escapeHtml(row.etsy.listingId)}">Create Amazon Listing</button>`;
@@ -274,10 +278,10 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
 
   // One answer per design: a draft and every Amazon SKU matched to the same Etsy listing share it.
   function customizationControl(value) {
-    const option = (choice, label) => `<option value="${choice}"${String(value) === choice ? " selected" : ""}>${label}</option>`;
-    return `<label class="customization-setting">Needs personalization <select data-customization>${option("null", "Not set")}${option("true", "Yes")}${option("false", "No")}</select></label>`;
+    const option = (choice, label) => `<option value="${choice}"${(value ?? "") === choice ? " selected" : ""}>${label}</option>`;
+    return `<label class="customization-setting">Customization type <select data-customization>${option("", "Not set")}${CUSTOMIZATION_TYPES.map((type) => option(type.value, type.label)).join("")}</select></label>`;
   }
-  const CUSTOMIZATION_NOTE = "Unless this is No, an Amazon order without personalization raises an alert.";
+  const CUSTOMIZATION_NOTE = "An Amazon order missing any of this raises an alert. Not set works like Color and text.";
 
   function renderDraftCustomization() {
     views.draft.querySelector("[data-draft-customization]").innerHTML = draftCustomizationError
@@ -292,8 +296,8 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     draftCustomizationError = "";
     renderDraftCustomization();
     try {
-      const { needsCustomization = null } = await send((accessToken) => fetchDraftCustomization({ draftId, accessToken }));
-      if (current()) draftCustomization = needsCustomization;
+      const { customizationType = null } = await send((accessToken) => fetchDraftCustomization({ draftId, accessToken }));
+      if (current()) draftCustomization = customizationType;
     } catch (error) {
       if (!current()) return;
       if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
@@ -305,13 +309,13 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   async function saveCustomization(value) {
     const openedId = itemId;
     const target = isAmazonRoute(openedId) ? { amazonSku: openedId.slice(AMAZON_ROUTE_PREFIX.length) } : { draftId: openedId };
-    const payload = await runAction({ title: "Saving Product Setting", description: "Saving whether this product needs personalization. Nothing changes on Etsy or Amazon.", progressLabel: "Saving...", failure: "Unable to save the product setting.", focus: ".catalog-view:not([hidden]) [data-customization], .catalog-draft-view:not([hidden]) [data-customization]" },
-      (accessToken) => runCatalogAction({ action: "saveCustomization", ...target, needsCustomization: value, accessToken }));
+    const payload = await runAction({ title: "Saving Product Setting", description: "Saving what buyers fill in for this product. Nothing changes on Etsy or Amazon.", progressLabel: "Saving...", failure: "Unable to save the product setting.", focus: ".catalog-view:not([hidden]) [data-customization], .catalog-draft-view:not([hidden]) [data-customization]" },
+      (accessToken) => runCatalogAction({ action: "saveCustomization", ...target, customizationType: value, accessToken }));
     if (payload) onAlerts(payload.alerts);
     if (itemId !== openedId) return;
     // Rendering again also puts the old choice back after a failure.
     if (target.draftId) { if (payload) draftCustomization = value; renderDraftCustomization(); }
-    else if (listing) { if (payload) listing.needsCustomization = value; renderAmazonListing(); }
+    else if (listing) { if (payload) listing.customizationType = value; renderAmazonListing(); }
     if (payload) root.querySelector(".catalog-view:not([hidden]) [data-customization], .catalog-draft-view:not([hidden]) [data-customization]")?.focus({ preventScroll: true });
   }
 
@@ -380,7 +384,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         ${edit.history}
       </div><div>
         ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`)}
-        ${section("Customization", `${customizationControl(listing.needsCustomization ?? null)}<p class="catalog-muted">${CUSTOMIZATION_NOTE}</p>` + none("Amazon does not share customization settings with this app. Check or change them in Seller Central."))}
+        ${section("Customization", `${customizationControl(listing.customizationType ?? null)}<p class="catalog-muted">${CUSTOMIZATION_NOTE}</p>` + none("Amazon does not share customization settings with this app. Check or change them in Seller Central."))}
         ${section("Other attributes", listing.attributes.length ? `<dl class="catalog-facts">${listing.attributes.map(({ name, value }) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>` : none("None on this listing."))}
       </div></div>`}`;
   }
@@ -443,7 +447,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
 
   root.addEventListener("scroll", (event) => { if (event.target.matches?.("[data-table-scroll]")) tableScroll = event.target.scrollTop; }, true);
   root.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; showRowsFromTop(); } });
-  root.addEventListener("change", (event) => { if (event.target.matches("[data-customization]")) void saveCustomization(JSON.parse(event.target.value)); });
+  root.addEventListener("change", (event) => { if (event.target.matches("[data-customization]")) void saveCustomization(event.target.value || null); });
   root.addEventListener("change", (event) => { if (event.target.matches("[data-sort]")) { sort = event.target.value; showRowsFromTop(); } });
   root.addEventListener("click", (event) => {
     const route = event.target.closest("[data-route]");

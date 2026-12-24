@@ -8753,7 +8753,7 @@ function renderSelectedDatabaseOrderItems() {
     lifecycleStatus.title = itemStatusDescriptor.detail;
 
     titleGroup.append(title, listing, lifecycleStatus);
-    const customizationWarning = getOrderItemCustomizationWarning(item, alertsWorkspaceController?.flaggedItemIds());
+    const customizationWarning = getOrderItemCustomizationWarning(item, alertsWorkspaceController?.flaggedItems());
     if (customizationWarning) {
       const warning = document.createElement("p");
       warning.className = "database-order-item-customization-warning";

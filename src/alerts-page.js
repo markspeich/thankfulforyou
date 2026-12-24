@@ -1,8 +1,12 @@
 import { fetchAlerts, runCatalogAction } from "./listings-api.js";
+import { missingCustomizationLabel } from "./orders-workspace.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const ORDER_KIND = "order_personalization";
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+// Alerts from before there were three types were all about text.
+const missingPart = (alert) => alert.details?.missing || "text";
 
 /** One entry per order item or listing, holding all of its open alerts, newest first. */
 export function groupAlerts(alerts) {
@@ -11,9 +15,10 @@ export function groupAlerts(alerts) {
     if (alert.dismissedAt) continue;
     const isOrder = alert.kind === ORDER_KIND;
     const id = `${isOrder ? "order" : "listing"}:${alert.subject}`;
-    const group = groups.get(id) || { id, isOrder, removed: false, subject: alert.subject, title: alert.title, details: alert.details || {}, createdAt: alert.createdAt, keys: [], messages: [] };
+    const group = groups.get(id) || { id, isOrder, removed: false, subject: alert.subject, title: alert.title, details: alert.details || {}, createdAt: alert.createdAt, keys: [], messages: [], missing: [] };
     group.keys.push(alert.key);
     group.messages.push(alert.message);
+    if (isOrder) group.missing.push(missingPart(alert));
     group.removed ||= alert.kind === "listing_removed";
     if (alert.createdAt > group.createdAt) group.createdAt = alert.createdAt;
     groups.set(id, group);
@@ -93,19 +98,22 @@ export function createAlertsPage({ root, getAccessToken, onAccessToken, onAuthen
 
   function card(group) {
     const { orderNumber, sku } = group.details;
-    const heading = group.isOrder ? `Order ${orderNumber || "without a number"} has no personalization` : group.title;
+    const heading = group.isOrder ? `Order ${orderNumber || "without a number"} has ${missingCustomizationLabel(group.missing)}` : group.title;
     const text = group.isOrder ? `<p>${escapeHtml(group.title)}</p>` : `<ul>${group.messages.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`;
     const open = group.isOrder ? "Open order" : group.removed ? "" : "View listing";
     const id = escapeHtml(group.id);
+    // Only the types that would settle this alert.
+    const types = [group.missing.includes("text") && ["choices", "Choices only"], group.missing.some((part) => part !== "color") && ["none", "No customization"]].filter(Boolean)
+      .map(([type, label]) => `<button type="button" class="catalog-button" data-alert-type="${type}" data-alert-id="${id}">${label}</button>`).join("");
     return `<li class="catalog-card alert-card"><div class="alert-card-text"><h3>${escapeHtml(heading)}</h3>${text}<p class="catalog-sku">${sku ? `SKU ${escapeHtml(sku)}. ` : ""}${escapeHtml(formatTime(group.createdAt))}</p></div>
-      <div class="catalog-actions">${open ? `<button type="button" class="catalog-button is-accent" data-alert-open="${id}">${open}</button>` : ""}${group.isOrder && sku ? `<button type="button" class="catalog-button" data-alert-plain="${id}">No personalization needed</button>` : ""}<button type="button" class="catalog-button" data-alert-dismiss="${id}">Dismiss</button></div></li>`;
+      <div class="catalog-actions">${open ? `<button type="button" class="catalog-button is-accent" data-alert-open="${id}">${open}</button>` : ""}${group.isOrder && sku ? types : ""}<button type="button" class="catalog-button" data-alert-dismiss="${id}">Dismiss</button></div></li>`;
   }
 
   function render() {
     const all = groups();
     const section = (title, note, items) => (items.length ? `<section class="alert-section"><h2>${title}</h2><p class="catalog-note">${note}</p><ul class="alert-list">${items.map(card).join("")}</ul></section>` : "");
     const body = alerts
-      ? section("Orders without personalization", "Check these before production. For a design that is never personalized, choose No personalization needed and its orders stop showing up here.", all.filter((group) => group.isOrder))
+      ? section("Orders with missing customization", "Check these before production. If a design never has text, choose Choices only. If buyers fill in nothing at all, choose No customization. That applies to every order of the design.", all.filter((group) => group.isOrder))
         + section("Amazon listings that changed", "Found by the hourly check. An alert goes away by itself when the problem is fixed.", all.filter((group) => !group.isOrder))
         || '<p class="catalog-empty">No open alerts.</p>'
       : error ? "" : '<p class="catalog-empty" role="status">Loading alerts...</p>';
@@ -118,14 +126,14 @@ export function createAlertsPage({ root, getAccessToken, onAccessToken, onAuthen
     if (!button) return;
     if (button.dataset.alertReload !== undefined) { void refresh(); return; }
     const find = (id) => groups().find((group) => group.id === id);
-    const { alertOpen, alertPlain, alertDismiss } = button.dataset;
-    const group = find(alertOpen || alertPlain || alertDismiss);
+    const { alertOpen, alertType, alertId, alertDismiss } = button.dataset;
+    const group = find(alertOpen || alertId || alertDismiss);
     if (!group) return;
     if (alertOpen) {
       if (group.isOrder) onOpenOrder(group.details.orderNumber ? `order:${group.details.orderNumber}` : `item:${group.subject}`);
       else onOpenListing(`amazon:${group.subject}`);
-    } else if (alertPlain) {
-      void run({ title: "Saving Product Setting", description: `Marking ${group.title} as a product that needs no personalization.`, failure: "Unable to save the product setting." }, { action: "saveCustomization", amazonSku: group.details.sku, needsCustomization: false });
+    } else if (alertType) {
+      void run({ title: "Saving Product Setting", description: `Setting ${group.title} to ${button.textContent}.`, failure: "Unable to save the product setting." }, { action: "saveCustomization", amazonSku: group.details.sku, customizationType: alertType });
     } else {
       void run({ title: "Dismissing Alert", description: "The order or listing itself does not change.", failure: "Unable to dismiss the alert." }, { action: "dismissAlerts", keys: group.keys });
     }
@@ -135,8 +143,13 @@ export function createAlertsPage({ root, getAccessToken, onAccessToken, onAuthen
     setAlerts,
     refresh,
     async open() { render(); await refresh(); },
-    /** Order items without personalization, dismissed or not; null until alerts have loaded. */
-    flaggedItemIds: () => (alerts ? new Set(alerts.filter((alert) => alert.kind === ORDER_KIND).map((alert) => alert.subject)) : null),
+    /** What each flagged order item lacks, dismissed or not; null until alerts have loaded. */
+    flaggedItems() {
+      if (!alerts) return null;
+      const items = new Map();
+      for (const alert of alerts) if (alert.kind === ORDER_KIND) items.set(alert.subject, [...(items.get(alert.subject) || []), missingPart(alert)]);
+      return items;
+    },
     reset() {
       epoch += 1;
       alerts = null; error = ""; loadedAt = 0; busy = false; loading = null;

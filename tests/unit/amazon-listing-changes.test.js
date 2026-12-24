@@ -73,7 +73,7 @@ describe("Amazon listing fields", () => {
   });
 });
 
-function setup({ item = listing(), confirmer = true, needsCustomization = null } = {}) {
+function setup({ item = listing(), confirmer = true, customizationType = null } = {}) {
   const rows = [];
   const find = (id) => rows.find((row) => row.id === id);
   const store = {
@@ -96,7 +96,7 @@ function setup({ item = listing(), confirmer = true, needsCustomization = null }
     previewPatches: vi.fn(async () => ({ status: "VALID", issues: [] })),
     submitPatches: vi.fn(async () => ({ status: "ACCEPTED", submissionId: "s-1", issues: [] })),
   };
-  const service = createAmazonListingChangeService({ store, createAmazon: () => client, configured: () => true, getNeedsCustomization: async () => needsCustomization, clock: () => new Date("2026-12-24T18:00:00Z") });
+  const service = createAmazonListingChangeService({ store, createAmazon: () => client, configured: () => true, getCustomizationType: async () => customizationType, clock: () => new Date("2026-12-24T18:00:00Z") });
   const context = { workspaceId: "w", sku: "A 1/2" };
   return {
     item, rows, store, client, service,
@@ -180,7 +180,7 @@ describe("Amazon listing changes", () => {
     expect((await read()).changes[0].needsCustomizationCheck).toBe(true);
     await expect(confirm(changeId)).rejects.toMatchObject({ statusCode: 422 });
     expect(await confirm(changeId, { customizationReady: true })).toMatchObject({ status: "accepted" });
-    const plain = setup({ item: inactive(), needsCustomization: false });
+    const plain = setup({ item: inactive(), customizationType: "none" });
     expect(await plain.confirm((await plain.prepare({ quantity: "10" })).changeId)).toMatchObject({ status: "accepted" });
   });
   it("saves nothing when Amazon refuses the new values, but ignores errors elsewhere on the listing", async () => {

@@ -18,7 +18,7 @@ export function createAmazonListingChangeService({
   store = createAmazonListingChangeStore(),
   createAmazon = () => createAmazonProductionClient({ env: process.env }),
   configured = () => hasAmazonProductionConfig(process.env),
-  getNeedsCustomization = async ({ workspaceId, sku }) => (await createAmazonAlertService().getCustomization({ workspaceId, amazonSku: sku })).needsCustomization,
+  getCustomizationType = async ({ workspaceId, sku }) => (await createAmazonAlertService().getCustomization({ workspaceId, amazonSku: sku })).customizationType,
   clock = () => new Date(),
 } = {}) {
   function amazon() {
@@ -46,7 +46,7 @@ export function createAmazonListingChangeService({
   }
   // Without its text box in Amazon Custom, a personalized product sells with nothing to engrave.
   async function needsCustomizationCheck({ workspaceId, sku, item, changes }) {
-    return willStartSelling(item, changes) && await getNeedsCustomization({ workspaceId, sku }) !== false;
+    return willStartSelling(item, changes) && await getCustomizationType({ workspaceId, sku }) !== "none";
   }
 
   /** Marks sent changes as applied once the listing shows them. `items` are listings as Amazon returned them. */
