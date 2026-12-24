@@ -128,11 +128,18 @@ function assertRequest({ sku, payload, method }) {
   }
 }
 
-// The only update this client can make to an existing listing: its photos.
+// The only update this client can make to an existing listing: its photos. Unused positions are emptied,
+// because a rejected photo left in one keeps its error on the listing and Amazon does not report it.
 function imagePatch({ productType, images }) {
   if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(images) || !images.length || images.length > 9
     || images.some((url) => typeof url !== "string" || !/^https:\/\//.test(url))) throw new AmazonProductionError({ statusCode: 422 });
-  return { productType, patches: images.map((url, index) => ({ op: "replace", path: `/attributes/${index ? `other_product_image_locator_${index}` : "main_product_image_locator"}`, value: [{ media_location: url, marketplace_id: US_MARKETPLACE_ID }] })) };
+  const patches = Array.from({ length: 9 }, (_, index) => {
+    const path = `/attributes/${index ? `other_product_image_locator_${index}` : "main_product_image_locator"}`;
+    return index < images.length
+      ? { op: "replace", path, value: [{ media_location: images[index], marketplace_id: US_MARKETPLACE_ID }] }
+      : { op: "delete", path, value: [{ marketplace_id: US_MARKETPLACE_ID }] };
+  });
+  return { productType, patches };
 }
 
 function normalizePut(payload, response, sku) {

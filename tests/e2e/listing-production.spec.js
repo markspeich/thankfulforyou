@@ -121,7 +121,7 @@ test('photos on Amazon are replaced only after a preview and confirmation', asyn
  await open.click();
  const dialog = page.getByRole('dialog', { name: 'Replace the photos on Amazon?' });
  await expect(dialog.getByAltText('New photo 1')).toBeVisible();
- await expect(dialog).toContainText('The last photo on Amazon stays in place');
+ await expect(dialog).toContainText('Amazon will have 1 photo fewer than now.');
  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
  await page.waitForTimeout(300);
  await page.screenshot({ path: testInfo.outputPath('photos.png') });

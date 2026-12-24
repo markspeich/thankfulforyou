@@ -21,7 +21,8 @@ describe("production listing client", () => {
     expect(send[1]).toMatchObject({method:"PATCH",headers:{"Content-Type":"application/json"}});
     expect(JSON.parse(send[1].body)).toEqual({productType:"BADGE_HOLDER",patches:[
       {op:"replace",path:"/attributes/main_product_image_locator",value:[{media_location:images[0],marketplace_id:"ATVPDKIKX0DER"}]},
-      {op:"replace",path:"/attributes/other_product_image_locator_1",value:[{media_location:images[1],marketplace_id:"ATVPDKIKX0DER"}]}]});
+      {op:"replace",path:"/attributes/other_product_image_locator_1",value:[{media_location:images[1],marketplace_id:"ATVPDKIKX0DER"}]},
+      ...[2,3,4,5,6,7,8].map(position=>({op:"delete",path:`/attributes/other_product_image_locator_${position}`,value:[{marketplace_id:"ATVPDKIKX0DER"}]}))]});
   });
   it.each([{images:[]},{images:["http://x.com/a.jpg"]},{images:Array(10).fill("https://x.com/a.jpg")},{productType:"bad type"}])("rejects an unusable photo update before network %#",async change=>{
     const {client,fetchImpl}=setup();
