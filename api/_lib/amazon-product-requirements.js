@@ -1,5 +1,6 @@
 // Reads Amazon's schema for a product type: which fields it requires, how to ask for them,
 // and how to turn the answers back into the structure Amazon expects.
+import { requiredAttributes } from "./amazon-schema-rules.js";
 import { BADGE_HOLDER, DETAIL_KEYS_BY_ATTRIBUTE, isBlank, productTypeOf } from "../../src/amazon-product-details.js";
 
 const AUTOMATIC = { marketplace_id: "ATVPDKIKX0DER", language_tag: "en_US" };
@@ -101,11 +102,29 @@ function sharedDetails(attribute, inputs) {
   return Object.keys(details).length ? details : null;
 }
 
-/** What the draft page has to ask for this type. `include` names optional fields to show as well. */
-export function describeRequirements(definitions, include = []) {
+const MAX_ROUNDS = 5;
+/**
+ * What the draft page has to ask for this type. `include` names optional fields to show as well.
+ * `payload` and `details` are the draft so far: one answer can make Amazon require another field.
+ */
+export function describeRequirements(definitions, { include = [], payload = { attributes: {} }, details = { productType: definitions.productType } } = {}) {
+  let requirements;
+  let current = payload.attributes;
+  let before = "";
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    const required = requiredAttributes(definitions.schema, current);
+    const names = [...required].sort().join();
+    if (requirements && names === before) break;
+    before = names;
+    requirements = describeFields(definitions, required, include);
+    current = applyRequirements({ payload, details: { ...details, productType: definitions.productType }, definitions, requirements }).attributes;
+  }
+  return requirements;
+}
+
+function describeFields(definitions, required, include) {
   const { schema, productType } = definitions;
   const isReel = productType === BADGE_HOLDER;
-  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   const details = {}; const fields = []; const unsupported = [];
   for (const attribute of new Set([...Object.keys(DETAIL_PATHS), ...required, ...include])) {
     const property = schema.properties[attribute];

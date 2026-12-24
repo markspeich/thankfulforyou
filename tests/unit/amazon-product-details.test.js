@@ -24,7 +24,7 @@ describe("changing the product type", () => {
 });
 
 describe("the fields Amazon requires", () => {
-  const read = (options, include) => describeRequirements(definitionsFor(nameTagSchema(options)), include);
+  const read = (options, include) => describeRequirements(definitionsFor(nameTagSchema(options)), { include });
   it("lists required fields the app does not fill in, with Amazon's names and answers", () => {
     const { fields, details, unsupported } = read();
     expect(fields.map((field) => field.attribute)).toEqual(["material", "is_customizable", "number_of_items", "attachment"]);
@@ -52,6 +52,24 @@ describe("the fields Amazon requires", () => {
     const requirements = describeRequirements(definitionsFor(schema));
     expect(requirements.unsupported).toEqual([{ attribute: "layered", label: "Layered" }]);
     expect(detailProblems(tag, requirements)).toEqual([expect.stringContaining("Seller Central")]);
+  });
+  it("follows Amazon's conditions, including ones an answer sets off", () => {
+    const schema = nameTagSchema({ properties: { parentage_level: { title: "Parentage" }, magnet_type: { ...nameTagSchema().properties.color, title: "Magnet Type" } } });
+    const { required } = schema;
+    const has = (name, value) => ({ required: [name], properties: { [name]: { contains: { required: ["value"], properties: { value: { enum: [value] } } } } } });
+    delete schema.required;
+    schema.allOf = [
+      { if: has("parentage_level", "parent"), then: { required: ["never"] }, else: { required } },
+      { if: { not: { required: ["supplier_declared_has_product_identifier_exemption"] } }, then: { required: ["never"] } },
+      { if: { required: ["attachment"], properties: { attachment: { contains: { properties: { type: { contains: { properties: { value: { const: "magnet" } } } } } } } } }, then: { required: ["magnet_type"] } },
+      { anyOf: [{ required: ["either"] }, { required: ["or"] }] },
+    ];
+    const definitions = definitionsFor(schema);
+    const payload = { attributes: { supplier_declared_has_product_identifier_exemption: [{ value: true }] } };
+    const names = (details) => { const { fields, unsupported } = describeRequirements(definitions, { payload, details }); expect(unsupported).toEqual([]); return fields.map((field) => field.attribute); };
+    expect(names(undefined)).toEqual(["material", "is_customizable", "number_of_items", "attachment"]);
+    expect(names(tag)).toEqual(["material", "is_customizable", "number_of_items", "attachment", "magnet_type"]);
+    expect(describeRequirements(definitions, { payload }).details.packageLengthInches.required).toBe(true);
   });
   it("never sends offer data for a required field, and never blocks a badge reel", () => {
     const schema = nameTagSchema({ properties: { list_price: { title: "List Price", type: "array", items: { type: "object", required: ["value"], properties: { value: { type: "number" } } } } }, required: ["list_price"] });

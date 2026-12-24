@@ -39,7 +39,7 @@ function completePayload({payload,draft,definitions}){
  const details=draft.amazonProductionDetails;
  // Badge reels are sent as they always were, unless someone answered an extra field.
  if(payload.productType===BADGE_HOLDER&&!details.attributes)return payload;
- const requirements=describeRequirements(definitions,Object.keys(details.attributes||{}));
+ const requirements=describeRequirements(definitions,{include:Object.keys(details.attributes||{}),payload,details});
  const problems=detailProblems(details,requirements);if(problems.length)throw listingError(422,problems.join(' '));
  return applyRequirements({payload,details,definitions,requirements});
 }
@@ -125,7 +125,8 @@ export function createListingAmazonProductionService({attempts=createProductionA
   // Some rules depend on other answers, so Amazon can ask for a field only when it checks the listing.
   const attempt=(await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})).find(a=>a.action==='validate');
   const refused=attempt&&(attempt.result?.productType||BADGE_HOLDER)===productType?(attempt.issues||[]).filter(i=>i.severity==='ERROR').flatMap(i=>i.attributeNames||[]):[];
-  return describeRequirements(await api().definitions({productType}),[...include,...refused]);
+  const details={...draft.amazonProductionDetails,productType};
+  return describeRequirements(await api().definitions({productType}),{include:[...include,...refused],payload:buildProductionPayload({...draft,amazonProductionDetails:details}).payload,details});
  }
  return {configured,describe,runImages,submittedSku,suggestProductTypes,describeProductType,async run({workspaceId,draft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');

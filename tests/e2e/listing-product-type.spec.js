@@ -5,7 +5,7 @@ import { definitionsFor, nameTagSchema } from "../helpers/amazon-schema.js";
 const REEL = { packageLengthInches: 2, packageWidthInches: 3, packageHeightInches: 1, packageWeightOunces: 1.1, manufacturer: "Thankful For You", partNumber: "TFY-010", specialFeature: "Personalized", closureType: "Clip", quantity: 500 };
 const attempt = (status, action = "validate", values = {}) => ({ id: `${action}-${status}`, sku: "sku", action, status, revision: 1, createdAt: "2026-12-24T00:00:00Z", issues: [], ...values });
 const draft = (values = {}) => ({ id: "d1", etsyListingId: "4357670739", revision: 1, title: "Personalized nurse name tag", description: "Description", bullets: ["1", "2", "3", "4", "5"], copyApproved: true, images: [{ id: "i1", url: "https://example.com/image.jpg", selected: true, main: true, approved: true }], amazonProductionDetails: REEL, amazonProduction: { sku: "sku", attempts: [], localIssues: [] }, ...values });
-const fieldsFor = (type, options, include) => ({ requirements: describeRequirements(definitionsFor(nameTagSchema(options), type), include) });
+const fieldsFor = (type, options, include) => ({ requirements: describeRequirements(definitionsFor(nameTagSchema(options), type), { include }) });
 
 async function mount(page, current, { readTypes, readFields, respond = (route) => route.abort() } = {}) {
   const reads = { types: [], fields: [] };
