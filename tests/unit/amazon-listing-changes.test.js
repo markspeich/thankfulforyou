@@ -188,7 +188,7 @@ describe("Amazon listing changes", () => {
     delete offer.discounted_price;
     expect((await read()).changes[0].status).toBe("applied");
   });
-  it("needs a customization check before a price or quantity puts a listing on sale", async () => {
+  it("needs a customization check before a price or quantity offers a listing for sale", async () => {
     const inactive = () => listing({}, { summaries: [{ marketplaceId: US, productType: "BADGE_HOLDER", status: [] }], fulfillmentAvailability: [] });
     const { prepare, confirm, describe: read } = setup({ item: inactive() });
     const { changeId } = await prepare({ quantity: "10" });
@@ -232,7 +232,7 @@ describe("Amazon listing changes", () => {
   });
 });
 
-describe("putting a new listing on sale", () => {
+describe("offering a new listing for sale", () => {
   const created = (values = {}) => { const item = listing({}, { summaries: [{ marketplaceId: US, productType: "BADGE_HOLDER", status: [] }], fulfillmentAvailability: [], ...values }); delete item.attributes.purchasable_offer; delete item.attributes.condition_type; return item; };
   const offer = (context, values = {}) => context.service.prepareOffer({ workspaceId: "w", userId: "assistant", sku: "A 1/2", priceCents: 1999, quantity: 500, ...values });
   const after = (row) => Object.fromEntries(row.changes.map((change) => [change.field, change.after]));
@@ -297,7 +297,7 @@ describe("Amazon change requests", () => {
     await call({ action: "confirmAmazonChange", id: "c", revision: 1, confirmAmazonChange: true, workspaceId: "other", userId: "other" }, { confirm });
     expect(confirm).toHaveBeenCalledWith({ workspaceId: "w", userId: "u", id: "c", revision: 1, confirmed: true, customizationReady: undefined });
   });
-  it("puts on sale only a draft that is on Amazon, with the saved price and quantity", async () => {
+  it("offers for sale only a draft that is on Amazon, with the saved price and quantity", async () => {
     const prepareOffer = vi.fn(async () => ({ sku: "S" }));
     const submittedSku = vi.fn(async () => null);
     const extra = { store: { getDraft: async () => ({ id: "d", revision: 2, basePriceCents: 2100, amazonProductionDetails: {} }) }, productionService: { configured: () => true, submittedSku } };
@@ -309,7 +309,7 @@ describe("Amazon change requests", () => {
     expect((await call(body, { prepareOffer }, extra)).body).toEqual({ offer: { sku: "S" }, customizationCheck: null });
     expect(prepareOffer).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", userId: "u", sku: "S", priceCents: 2100, quantity: 500 });
   });
-  it("shares one customization tick between Put on sale and the draft's checklist", async () => {
+  it("shares one customization tick between Offer for sale and the draft's checklist", async () => {
     const check = { userId: "u", by: "paula@example.com", at: "2026-12-24T18:00:00.000Z" };
     const saved = { customizationCheck: null };
     const store = { getDraft: async () => ({ id: "d", revision: 2, ...saved }), setCustomizationCheck: vi.fn(async ({ checked }) => (checked ? check : null)) };

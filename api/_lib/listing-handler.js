@@ -121,7 +121,7 @@ export function createListingsHandler({
       if (payload.action === "confirmAmazonChange") {
         const change = { workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmAmazonChange, customizationReady: payload.customizationReady };
         if (!payload.draftId) return res.status(200).json(await changes().confirm(change));
-        // Put on sale and the draft's checklist share one customization tick, so nobody is asked twice.
+        // Offer for sale and the draft's checklist share one customization tick, so nobody is asked twice.
         await changes().requireConfirmer({ workspaceId, userId });
         const { draft, sku } = await requireSubmitted(payload.draftId);
         const customizationCheck = draft.customizationCheck || (payload.customizationReady === true ? await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: true }) : null);

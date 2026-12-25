@@ -223,7 +223,7 @@ export function isApplied(item, change) {
   return change.field === "quantity" && Number.isInteger(current) && current < change.after && current !== change.before;
 }
 
-/** A price or quantity edit can be the last step that puts a listing on sale. */
+/** A price or quantity edit can be the last step that offers a listing for sale. */
 export function willStartSelling(item, changes) {
   const listing = normalizeAmazonListing(item);
   if (listing.buyable || listing.isVariationParent) return false;

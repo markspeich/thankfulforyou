@@ -12,7 +12,7 @@ const STATUS = {
 };
 const formatDay = (value) => new Date(`${value}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" });
 const SALE_FIELDS = ["salePrice", "saleStart", "saleEnd"];
-export const CUSTOMIZATION_CHECK = '<label class="amazon-review-check"><input type="checkbox" data-customization-ready /> This can put the listing on sale. I checked its customization in Seller Central, so buyers can enter their text.</label>';
+export const CUSTOMIZATION_CHECK = '<label class="amazon-review-check"><input type="checkbox" data-customization-ready /> This can offer the listing for sale. I checked its customization in Seller Central, so buyers can enter their text.</label>';
 const SEND_NOTE = "Nothing is sent to Amazon until the change is confirmed.";
 
 /** The text a field shows in the form, so an untouched field can be told from an edited one. */

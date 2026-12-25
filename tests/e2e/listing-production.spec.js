@@ -172,24 +172,24 @@ test('price and quantity are sent only after a review, the customization tick, a
   current.offer = offerState({ change: offerChange({ status: 'accepted' }) });
   return route.fulfill({ json: { changeId: 'c1', status: 'accepted' } });
  });
- const panel = page.getByRole('region', { name: 'Put on sale' });
+ const panel = page.getByRole('region', { name: 'Offer for sale' });
  await expect(page.getByLabel('Quantity')).toHaveValue('500');
  await expect(panel).toContainText('the price $19.99 and a quantity of 500');
  await page.getByLabel('Quantity').fill('40');
- await expect(panel.getByRole('button', { name: 'Put on sale' })).toBeDisabled();
+ await expect(panel.getByRole('button', { name: 'Offer for sale' })).toBeDisabled();
  await page.getByLabel('Quantity').fill('500');
  await panel.scrollIntoViewIfNeeded();
  await page.screenshot({ path: testInfo.outputPath('panel.png'), fullPage: true });
- await panel.getByRole('button', { name: 'Put on sale' }).click();
- const dialog = page.getByRole('dialog', { name: 'Put this listing on sale?' });
+ await panel.getByRole('button', { name: 'Offer for sale' }).click();
+ const dialog = page.getByRole('dialog', { name: 'Offer this listing for sale?' });
  await expect(dialog.getByRole('row', { name: /Quantity/ })).toContainText('500');
  await expect(dialog.getByRole('button', { name: 'Not now' })).toBeFocused();
  await expect(dialog.getByRole('button', { name: 'Confirm and send' })).toBeDisabled();
  await page.screenshot({ path: testInfo.outputPath('review.png') });
  await page.keyboard.press('Escape');
- await expect(panel.getByRole('button', { name: 'Put on sale' })).toBeFocused();
+ await expect(panel.getByRole('button', { name: 'Offer for sale' })).toBeFocused();
  expect(state.posts.map(body => body.action)).toEqual(['prepareAmazonOffer']);
- await panel.getByRole('button', { name: 'Put on sale' }).click();
+ await panel.getByRole('button', { name: 'Offer for sale' }).click();
  await dialog.getByRole('checkbox').check();
  await page.setViewportSize({ width: 390, height: 780 });
  await expect(dialog.getByRole('button', { name: 'Confirm and send' })).toBeInViewport();
@@ -199,7 +199,7 @@ test('price and quantity are sent only after a review, the customization tick, a
  expect(state.posts.at(-1)).toMatchObject({ action: 'confirmAmazonChange', id: 'c1', revision: 1, confirmAmazonChange: true, customizationReady: true });
  await page.getByRole('button', { name: 'OK', exact: true }).click();
  await expect(panel).toContainText('does not show them yet');
- await expect(panel.getByRole('button', { name: 'Put on sale' })).toHaveCount(0);
+ await expect(panel.getByRole('button', { name: 'Offer for sale' })).toHaveCount(0);
  state.offer = offerState({ missing: [], priceCents: 1999, quantity: 500, problems: ['The main photo was rejected.'] });
  await panel.getByRole('button', { name: 'Check price and stock' }).click();
  await expect(panel).toContainText('The main photo was rejected.');
@@ -210,7 +210,7 @@ test('price and quantity are sent only after a review, the customization tick, a
 });
 test('someone who cannot confirm only saves the price and quantity for review', async ({ page }) => {
  const state = await mountOffer(page, offerState({ canConfirm: false }), route => route.fulfill({ json: { offer: offerState({ canConfirm: false, change: offerChange() }) } }));
- await page.getByRole('button', { name: 'Put on sale', exact: true }).click();
+ await page.getByRole('button', { name: 'Offer for sale', exact: true }).click();
  await expect(page.getByRole('dialog')).toContainText('Nothing was sent to Amazon');
  expect(state.posts).toHaveLength(1);
 });
@@ -219,14 +219,14 @@ test('failures to read or check the price and quantity keep the draft usable', a
  await expect(page.getByRole('alert')).toHaveText('Amazon is busy. Try again.');
  state.offer = offerState();
  await page.getByRole('button', { name: 'Check price and stock' }).click();
- await page.getByRole('button', { name: 'Put on sale', exact: true }).click();
+ await page.getByRole('button', { name: 'Offer for sale', exact: true }).click();
  await expect(page.getByRole('dialog')).toContainText('Amazon would not accept this change.');
  await page.getByRole('button', { name: 'OK', exact: true }).click();
- await expect(page.getByRole('button', { name: 'Put on sale', exact: true })).toBeEnabled();
+ await expect(page.getByRole('button', { name: 'Offer for sale', exact: true })).toBeEnabled();
 });
-test('a draft that is not on Amazon has no Put on sale step and reads nothing', async ({ page }) => {
+test('a draft that is not on Amazon has no Offer for sale step and reads nothing', async ({ page }) => {
  const state = await mountOffer(page, offerState(), route => route.abort(), [attempt('checked')]);
  await expect(page.getByRole('button', { name: 'Create inactive Amazon listing', exact: true })).toBeVisible();
- await expect(page.getByRole('region', { name: 'Put on sale' })).toHaveCount(0);
+ await expect(page.getByRole('region', { name: 'Offer for sale' })).toHaveCount(0);
  expect(state.reads).toBe(0);
 });

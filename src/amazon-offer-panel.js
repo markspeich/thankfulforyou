@@ -30,15 +30,15 @@ export function offerPanelMarkup({ state, dirty, priceCents, quantity }) {
   const { loading = false, error = "", offer = null } = state || {};
   const ready = canPutOnSale(state);
   const sends = ready ? [offer.missing.includes("price") && `the price ${money(priceCents)}`, offer.missing.includes("quantity") && `a quantity of ${Number(quantity).toLocaleString("en-US")}`].filter(Boolean).join(" and ") : "";
-  return `<h4>Put on sale</h4>${loading ? '<p role="status">Reading the listing from Amazon...</p>' : error ? `<p class="amazon-offer-error" role="alert">${escapeHtml(error)}</p>` : offer ? statusMarkup(offer) : ""}
-    ${ready ? `<p>${dirty ? "Save the draft before you put it on sale." : `This sends ${sends}. You review it before anything is sent.`}</p>` : ""}
-    <div class="amazon-sandbox-actions">${ready ? `<button type="button" class="batch-primary-action" data-action="offer-prepare" ${dirty ? "disabled" : ""}>Put on sale</button>` : ""}<button type="button" data-action="offer-check" ${loading ? "disabled" : ""}>Check price and stock</button></div>`;
+  return `<h4>Offer for sale</h4>${loading ? '<p role="status">Reading the listing from Amazon...</p>' : error ? `<p class="amazon-offer-error" role="alert">${escapeHtml(error)}</p>` : offer ? statusMarkup(offer) : ""}
+    ${ready ? `<p>${dirty ? "Save the draft before you offer it for sale." : `This sends ${sends}. You review it before anything is sent.`}</p>` : ""}
+    <div class="amazon-sandbox-actions">${ready ? `<button type="button" class="batch-primary-action" data-action="offer-prepare" ${dirty ? "disabled" : ""}>Offer for sale</button>` : ""}<button type="button" data-action="offer-check" ${loading ? "disabled" : ""}>Check price and stock</button></div>`;
 }
 
 /** `check` is the draft's saved customization tick. With it, the review does not ask again. */
 export function offerReviewMarkup({ sku, change }, check = null) {
   const needsTick = change.needsCustomizationCheck && !check;
-  return `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog amazon-review-dialog" aria-labelledby="amazon-offer-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="amazon-offer-title">Put this listing on sale?</h2><button type="button" class="listings-error-dialog-close" data-offer-cancel aria-label="Close">&#215;</button></header>
+  return `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog amazon-review-dialog" aria-labelledby="amazon-offer-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="amazon-offer-title">Offer this listing for sale?</h2><button type="button" class="listings-error-dialog-close" data-offer-cancel aria-label="Close">&#215;</button></header>
     <p>SKU ${escapeHtml(sku)}. This changes the live listing. Only the fields below are sent.</p>
     <div class="amazon-review-body">${comparison(change)}${change.issues.length ? `<p><strong>Amazon also says</strong></p>${issueList(change.issues)}` : ""}</div>
     ${needsTick ? CUSTOMIZATION_CHECK : change.needsCustomizationCheck ? `<p>Customization in Seller Central: ${escapeHtml(customizationCheckText(check))}</p>` : ""}

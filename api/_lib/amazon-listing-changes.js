@@ -172,7 +172,7 @@ export function createAmazonListingChangeService({
       }
       assertPrice(item, change.changes);
       // `checkedSku` is a listing whose draft already has the customization tick.
-      if (customizationReady !== true && checkedSku !== sku && await needsCustomizationCheck({ workspaceId, sku, item, changes: change.changes })) throw listingError(422, "This change puts the listing on sale. Check its customization in Seller Central first, then tick the box.");
+      if (customizationReady !== true && checkedSku !== sku && await needsCustomizationCheck({ workspaceId, sku, item, changes: change.changes })) throw listingError(422, "This change offers the listing for sale. Check its customization in Seller Central first, then tick the box.");
       if (!await store.claimChange({ workspaceId, id, revision, userId })) throw listingError(409, "This change was already sent, or another change to this listing is being sent. Reload the listing.");
       let status = "failed";
       let issues = [];

@@ -30,7 +30,7 @@ function cleanText(value, field, { max = 10000, allowEmpty = true } = {}) {
   const text = value.trim(); if ((!allowEmpty && !text) || text.length > max) throw listingError(400, `${field} is invalid.`); return text;
 }
 const DEFAULT_QUANTITY = 500;
-/** The quantity to put on sale. Drafts saved before this setting existed have none, so they get the default. */
+/** The quantity to offer for sale. Drafts saved before this setting existed have none, so they get the default. */
 export function draftQuantity(details) {
   const quantity = details?.quantity ?? DEFAULT_QUANTITY;
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99_999) throw listingError(400, "Enter the quantity as a whole number from 1 to 99,999.");

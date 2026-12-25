@@ -72,7 +72,7 @@ test("a long title does not stop creation", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Create inactive Amazon listing", exact: true })).toBeEnabled();
 });
 
-test("the customization tick is saved, keeps unsaved text, and Put on sale does not ask again", async ({ page }, testInfo) => {
+test("the customization tick is saved, keeps unsaved text, and Offer for sale does not ask again", async ({ page }, testInfo) => {
   const change = { id: "c1", revision: 1, status: "ready", issues: [], needsCustomizationCheck: true, changes: [{ field: "price", label: "Regular price", kind: "money", before: null, after: 1999 }] };
   let release; const gate = new Promise((resolve) => { release = resolve; });
   const state = await mount(page, submitted(), { respond: async (route, body, current) => {
@@ -97,7 +97,7 @@ test("the customization tick is saved, keeps unsaved text, and Put on sale does 
   await line(page, "offer").getByRole("button").click();
   await expect(page.locator('[data-action="offer-prepare"]')).toBeFocused();
   await page.keyboard.press("Enter");
-  const review = page.getByRole("dialog", { name: "Put this listing on sale?" });
+  const review = page.getByRole("dialog", { name: "Offer this listing for sale?" });
   await expect(review).toContainText("Marked done by paula@example.com");
   await expect(review.getByRole("checkbox")).toHaveCount(0);
   await review.getByRole("button", { name: "Confirm and send" }).click();
@@ -106,14 +106,14 @@ test("the customization tick is saved, keeps unsaved text, and Put on sale does 
   await expect(card(page)).toContainText("10 of 10 done");
 });
 
-test("a tick in the Put on sale review shows on the list", async ({ page }) => {
+test("a tick in the Offer for sale review shows on the list", async ({ page }) => {
   const change = { id: "c1", revision: 1, status: "ready", issues: [], needsCustomizationCheck: true, changes: [{ field: "price", label: "Regular price", kind: "money", before: null, after: 1999 }] };
   await mount(page, submitted(), { respond: (route, body, current) => {
     if (body.action === "prepareAmazonOffer") return route.fulfill({ json: { offer: offer({ change }), customizationCheck: null } });
     current.check = CHECK;
     return route.fulfill({ json: { changeId: "c1", status: "accepted", customizationCheck: CHECK } });
   } });
-  await page.getByRole("button", { name: "Put on sale", exact: true }).click();
+  await page.getByRole("button", { name: "Offer for sale", exact: true }).click();
   await page.getByRole("dialog").getByRole("checkbox").check();
   await page.getByRole("button", { name: "Confirm and send" }).click();
   await page.getByRole("button", { name: "OK", exact: true }).click();

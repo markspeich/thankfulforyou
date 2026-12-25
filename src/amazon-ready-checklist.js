@@ -62,7 +62,7 @@ export function readyLines({ draft, dirty = false, submitted = false, photoIssue
   const selected = draft.images.filter((image) => image.selected).length;
   const check = draft.customizationCheck;
   const after = [
-    fromAmazon({ id: "offer", label: "Price and quantity on Amazon", fix: "Go to Put on sale" }, live?.missing.length ? `Amazon has no ${live.missing.join(" or ")} yet.` : "", "Amazon has both."),
+    fromAmazon({ id: "offer", label: "Price and quantity on Amazon", fix: "Go to Offer for sale" }, live?.missing.length ? `Amazon has no ${live.missing.join(" or ")} yet.` : "", "Amazon has both."),
     fromAmazon({ id: "live-photos", label: "Photos showing on Amazon", fix: "Go to photos on Amazon" },
       !photos?.mainShown ? "Amazon doesn't show the main photo yet. This can take an hour." : photos.count < selected ? `Amazon has ${photos.count} of the ${selected} photos selected here.` : "", `Amazon shows the main photo and has ${plural(photos?.count || 0, "photo")}.`),
     customizationType === "none" ? { id: "customization", label: "Customization done in Seller Central", status: "done", reason: "Not needed. This product is set to No customization." }
