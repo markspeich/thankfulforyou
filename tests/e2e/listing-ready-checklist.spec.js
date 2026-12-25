@@ -152,3 +152,21 @@ test("a product without customization needs no tick", async ({ page }) => {
   await expect(line(page, "customization")).toContainText("Not needed");
   await expect(tick(page)).toHaveCount(0);
 });
+
+test("links in the list stay readable under the mouse and while Amazon is read", async ({ page }) => {
+  await mount(page, submitted({ copyApproved: false, bullets: ["1", "", "3", "4", "5"] }));
+  await expect(card(page)).toContainText("Last checked with Amazon");
+  const look = (node) => { const { color, backgroundColor } = getComputedStyle(node); return { color, backgroundColor }; };
+  const readable = { color: "rgb(0, 103, 100)", backgroundColor: "rgba(0, 0, 0, 0)" };
+  const links = card(page).locator(".catalog-link-button");
+  expect(await links.count()).toBeGreaterThan(3);
+  for (const link of await links.all()) {
+    await link.hover();
+    expect(await link.evaluate(look)).toEqual(readable);
+  }
+  await page.route("**/api/listings?view=amazonOffer**", () => {});
+  const again = card(page).getByRole("button", { name: "Check Amazon again" });
+  await again.click();
+  await expect(again).toBeDisabled();
+  expect((await again.evaluate(look)).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+});

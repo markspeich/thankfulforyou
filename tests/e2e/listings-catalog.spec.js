@@ -322,3 +322,14 @@ test("a draft that cannot be loaded says why", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "No draft open" })).toBeVisible();
   await expect(page.locator(".listings-empty").getByRole("alert")).toHaveText("Listing draft not found.");
 });
+
+test("white buttons stay readable under the mouse", async ({ page }) => {
+  await openApp(page, "/listings");
+  await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+  const buttons = page.locator(".catalog-button:not(.is-primary):enabled, .catalog-filters button:not([aria-pressed='true'])");
+  expect(await buttons.count()).toBeGreaterThan(3);
+  for (const button of await buttons.all()) {
+    await button.hover();
+    await expect(button).toHaveCSS("background-color", "rgb(245, 250, 250)");
+  }
+});

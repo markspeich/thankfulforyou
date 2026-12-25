@@ -2281,7 +2281,7 @@ button {
   font-weight: 700;
 }
 
-button:hover:not(:disabled):not(.order-item):not(.database-order-row-button):not(.printed-order-row):not(.printed-order-button):not(.printed-button):not(.printed-file-link):not(.batch-tool-button):not(.confirmation-dialog-button):not(.confirmation-dialog-close):not(.orders-refresh-button):not(.dashboard-seg-btn):not(.dashboard-cal-preset):not(.dashboard-cal-nav):not(.dashboard-cal-day):not(.dashboard-cal-cancel):not(.mobile-nav-toggle):not(.workspace-nav-mobile-close) {
+button:hover:not(:disabled):not(.order-item):not(.database-order-row-button):not(.printed-order-row):not(.printed-order-button):not(.printed-button):not(.printed-file-link):not(.batch-tool-button):not(.confirmation-dialog-button):not(.confirmation-dialog-close):not(.orders-refresh-button):not(.dashboard-seg-btn):not(.dashboard-cal-preset):not(.dashboard-cal-nav):not(.dashboard-cal-day):not(.dashboard-cal-cancel):not(.mobile-nav-toggle):not(.workspace-nav-mobile-close):not(.catalog-link-button):not(.catalog-button):not(.catalog-filters button) {
   background: var(--button-enabled-hover);
 }
 
@@ -6337,6 +6337,8 @@ img.database-order-row-thumbnail {
 .catalog-button:disabled { opacity: 0.5; cursor: default; }
 .catalog-view :is(button, a, input, select, summary):focus-visible, .catalog-match-dialog :is(button, input, a):focus-visible, .catalog-back a:focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; }
 .catalog-link-button { display: block; margin-top: 4px; padding: 4px 0; border: 0; background: none; color: #006764; font: inherit; font-size: 0.8rem; text-decoration: underline; cursor: pointer; }
+.catalog-link-button:hover { text-decoration-thickness: 2px; }
+.catalog-link-button:disabled { background: none; color: var(--muted); cursor: default; }
 .catalog-card { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .catalog-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .catalog-toolbar label { flex: 1 1 220px; }
