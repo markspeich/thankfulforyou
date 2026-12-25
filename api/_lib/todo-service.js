@@ -47,7 +47,7 @@ export function createTodoAuth({ store = null, resolveAuth = resolveProductionBa
   };
 }
 
-export function createTodoService({ store = createTodoStore(), now = () => new Date().toISOString(), makeThumb = defaultThumb } = {}) {
+export function createTodoService({ store = createTodoStore(), now = () => new Date().toISOString(), makeThumb = defaultThumb, alert = () => {} } = {}) {
   async function requireItem(workspaceId, id) {
     const item = typeof id === "string" && UUID.test(id) ? await store.getItem({ workspaceId, id }) : null;
     if (!item) throw todoError(404, "This item was not found. Reload the list.");
@@ -88,7 +88,15 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     if (Number(revision) !== item.revision) throw todoError(409, changed);
     const saved = await store.saveItem({ workspaceId, personId: me.id, id: item.id, revision: item.revision, values, events });
     if (!saved) throw todoError(409, changed);
-    return detail({ workspaceId, id: item.id });
+    const result = await detail({ workspaceId, id: item.id });
+    if (Object.keys(values).some((key) => key !== "priority")) alert({ workspaceId, me, ownerBefore: item.ownerId, item: result.item });
+    return result;
+  }
+  /** The item after something was added to it, which may need its owner's attention. */
+  async function added({ workspaceId, me, id, ownerBefore }) {
+    const result = await detail({ workspaceId, id });
+    alert({ workspaceId, me, ownerBefore: ownerBefore === undefined ? result.item.ownerId : ownerBefore, item: result.item });
+    return result;
   }
 
   const approval = (me) => ({ approved_by: me.id, approved_at: now() });
@@ -137,7 +145,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
         priority: choice(priority, PRIORITIES, "Priority"),
         ownerId: ownerId ? requirePerson(people, ownerId).id : people.find((entry) => entry.handlesType === kind)?.id || me.id,
       };
-      return detail({ workspaceId, id: await store.createItem({ workspaceId, personId: me.id, item }) });
+      return added({ workspaceId, me, id: await store.createItem({ workspaceId, personId: me.id, item }), ownerBefore: null });
     },
     async update({ workspaceId, me, id, revision, changes }) {
       if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw todoError(400, "Nothing to change.");
@@ -219,7 +227,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
         kept.push({ id: saved.id, name: info.name, size: info.size, thumbPath: await savePreview({ ...info, ...saved }, info.size, bytes) });
       }
       await store.addComment({ workspaceId, personId: me.id, itemId: id, text: written || `Attached ${kept.map((file) => file.name).join(", ")}.`, files: kept });
-      return detail({ workspaceId, id });
+      return added({ workspaceId, me, id });
     },
     async startUpload({ workspaceId, me, id, file }) {
       await requireItem(workspaceId, id);
@@ -302,7 +310,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     const thumbPath = await savePreview(file, size, bytes);
     await store.finishFile({ workspaceId, id: file.id, size, thumbPath });
     await store.addEvent({ workspaceId, personId: me.id, itemId: id, kind: "change", text: `Added ${file.name}.` });
-    return detail({ workspaceId, id });
+    return added({ workspaceId, me, id });
   }
 }
 

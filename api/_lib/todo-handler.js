@@ -1,4 +1,6 @@
 import { databaseErrorLogArgs } from "./database-error-log.js";
+import { createTodoAlerts } from "./todo-alerts.js";
+import { createTodoStore } from "./todo-store.js";
 import { createTodoAuth, createTodoService, todoError } from "./todo-service.js";
 
 function readBody(req) {
@@ -12,6 +14,11 @@ function readBody(req) {
 
 const ACTIONS = new Set(["create", "update", "sendPlan", "approve", "sendBack", "addNote", "startUpload", "finishUpload", "uploadFile", "removeFile"]);
 
+function defaultService() {
+  const store = createTodoStore();
+  return createTodoService({ store, alert: createTodoAlerts({ store }) });
+}
+
 export function createTodoHandler({ resolveActor = createTodoAuth(), service = null } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -21,7 +28,7 @@ export function createTodoHandler({ resolveActor = createTodoAuth(), service = n
         return res.status(405).json({ error: "Method not allowed." });
       }
       const { workspaceId, me } = await resolveActor(req);
-      const todo = service || createTodoService();
+      const todo = service || defaultService();
       if (req.method === "GET") {
         const { id, download, content } = req.query || {};
         if (typeof download === "string") return res.status(200).json(await todo.downloadLink({ workspaceId, fileId: download }));

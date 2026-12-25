@@ -50,6 +50,13 @@ export function createTodoStore({ supabase = createSupabaseAdminClient() } = {})
     async listPeople({ workspaceId }) {
       return check(await people().select(PERSON).eq("workspace_id", workspaceId).order("created_at").order("name")).map(toPerson);
     },
+    /** Books the next alert for a Claude. False when one is already waiting to go out. */
+    async claimAlert({ personId, dueAt, now }) {
+      return check(await people().update({ alert_due_at: dueAt }).eq("id", personId).or(`alert_due_at.is.null,alert_due_at.lt.${now}`).select("id")).length > 0;
+    },
+    async clearAlert({ personId, dueAt }) {
+      check(await people().update({ alert_due_at: null }).eq("id", personId).eq("alert_due_at", dueAt));
+    },
     async listItems({ workspaceId }) {
       const items = () => supabase.from("todo_items").select(ITEM_COLUMNS).eq("workspace_id", workspaceId);
       const [open, done] = await Promise.all([

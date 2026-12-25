@@ -1232,6 +1232,12 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Claude projects use `/api/todo` with their own key (`Authorization: Bearer tfy_todo_...`). The key opens only the To-Do list. The database holds only its SHA-256, in `todo_people.key_hash`; clearing that field turns the key off. Never put a key in the repository.
   - `GET /api/todo` lists items, `?id=<item id>` gives one with files and notes, and `?content=<file id>` gives a file's content.
   - `POST /api/todo` takes `action`: `create`, `update` (`changes`), `sendPlan` (`plan` with `what`, `notAdvised`, `risks`), `addNote` (`note`, with optional `files`, each like the one below), and `uploadFile` (`file` with `name`, `type`, `dataBase64`, up to 3 MB). Changes to an item send its `id` and `revision`.
+- The app starts a Claude's check of the list as soon as an item needs it (operator, December 25, 2026). The hourly checks stay as a backup.
+  - Anything a person does to an item that a Claude then has counts, except a new priority or a removed file. A Claude alerts the other one only by handing an item over or adding one for it, and never itself. After the two have passed an item back and forth 4 times with no person involved, it waits for the hourly check.
+  - The alert goes out 60 seconds after the first edit and covers every edit saved before then. `todo_people.alert_due_at` holds the time of a waiting alert.
+  - The alert carries no item text. It only starts that Claude's scheduled task, which reads the list itself.
+  - Each task's own token is in the Vercel production settings: `TODO_ALERT_TOKEN_DEVELOPER` and `TODO_ALERT_TOKEN_ASSISTANT`. Without its token a Claude gets no alerts. Task ids are in `api/_lib/todo-alerts.js`; a replaced task needs its new id there and a new token.
+  - Alerts are sent after the save, in the background. One that fails is only written to the server log and never stops or slows a save. Claude allows 30 alerts an hour for each task.
 
 ### Combined Listings Page (Added December 23, 2026)
 

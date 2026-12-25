@@ -51,6 +51,19 @@ describe("To-Do persistence", () => {
     expect(item).toMatchObject({ status: "done", approvedBy: owner.id, doneAt: expect.any(String), revision: 6 });
     expect(item.events).toHaveLength(6);
   });
+  it("books one alert at a time for a Claude", async () => {
+    const at = (seconds) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+    const claim = (from) => store.claimAlert({ personId: developer.id, dueAt: at(from + 60), now: at(from) });
+    expect((await Promise.all([claim(0), claim(0), claim(0)])).filter(Boolean)).toHaveLength(1);
+    expect(await claim(30)).toBe(false);
+    await store.clearAlert({ personId: developer.id, dueAt: at(59) });
+    expect(await claim(31)).toBe(false);
+    await store.clearAlert({ personId: developer.id, dueAt: at(60) });
+    expect(await claim(32)).toBe(true);
+    // One that never went out does not block the next.
+    expect(await claim(93)).toBe(true);
+    await store.clearAlert({ personId: developer.id, dueAt: at(153) });
+  });
   it("has the database itself refuse an approval by a Claude and unapproved app work", async () => {
     const item = await add();
     const save = (personId, values) => admin.rpc("todo_save_item", { p_workspace_id: workspaceId, p_item_id: item.id, p_person_id: personId, p_revision: item.revision, p_values: values, p_events: [] });
