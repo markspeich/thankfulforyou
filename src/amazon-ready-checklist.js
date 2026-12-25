@@ -61,12 +61,19 @@ export function readyLines({ draft, dirty = false, submitted = false, photoIssue
   const photos = live?.photos;
   const selected = draft.images.filter((image) => image.selected).length;
   const check = draft.customizationCheck;
+  // Seller Central takes the customization only once the listing is offered for sale.
+  const canCustomize = submitted && !live?.missing.length;
+  const isSending = ["sending", "accepted"].includes(live?.change?.status);
+  const stockProblem = !live ? "" : live.missing.length ? "Offer 1 unit for sale first."
+    : live.step === "raise" ? isSending ? "Sent. Amazon does not show it yet." : live.needsCustomization && !check ? "Amazon has only the first unit. Raise the quantity after the customization is done." : `Raise the quantity to ${live.sendQuantity.toLocaleString("en-US")}.`
+      : live.quantity === 0 ? "Amazon has 0. Change it with Edit listing on the listing's page." : isSending && live.quantity === 1 ? "Sent. Amazon does not show it yet." : "";
   const after = [
-    fromAmazon({ id: "offer", label: "Price and quantity on Amazon", fix: "Go to Offer for sale" }, live?.missing.length ? `Amazon has no ${live.missing.join(" or ")} yet.` : "", "Amazon has both."),
+    fromAmazon({ id: "offer", label: "Offered for sale on Amazon", fix: "Go to Offer for sale" }, live?.missing.length ? `Amazon has no ${live.missing.join(" or ")} yet.` : "", "Amazon has a price and a quantity."),
     fromAmazon({ id: "live-photos", label: "Photos showing on Amazon", fix: "Go to photos on Amazon" },
       !photos?.mainShown ? "Amazon doesn't show the main photo yet. This can take an hour." : photos.count < selected ? `Amazon has ${photos.count} of the ${selected} photos selected here.` : "", `Amazon shows the main photo and has ${plural(photos?.count || 0, "photo")}.`),
     customizationType === "none" ? { id: "customization", label: "Customization done in Seller Central", status: "done", reason: "Not needed. This product is set to No customization." }
-      : { id: "customization", label: "Customization done in Seller Central", tick: true, canTick: submitted, status: check ? "done" : submitted ? "missing" : "unchecked", reason: check ? customizationCheckText(check) : submitted ? "Set it up in Seller Central, then tick this box. The app can't check it." : waiting, href: submitted ? SELLER_CENTRAL : "", fix: "Open Seller Central" },
+      : { id: "customization", label: "Customization done in Seller Central", tick: true, canTick: canCustomize || (submitted && Boolean(check)), status: check ? "done" : canCustomize ? "missing" : "unchecked", reason: check ? customizationCheckText(check) : canCustomize ? "Set it up in Seller Central, then tick this box. The app can't check it." : submitted ? "Offer 1 unit for sale first. Seller Central takes the customization only after that." : waiting, href: canCustomize ? SELLER_CENTRAL : "", fix: "Open Seller Central" },
+    fromAmazon({ id: "stock", label: "Full quantity on Amazon", missingLabel: "Not yet", fix: live?.missing.length ? "" : "Go to the quantity" }, stockProblem, `Amazon has ${plural(live?.quantity ?? 0, "unit")}.`),
     fromAmazon({ id: "problems", label: "No problems reported by Amazon", route: live?.sku, missingLabel: "To fix", problems: live?.problems || [], fix: "Open the Amazon listing" }, live?.problems.length ? "Amazon says:" : "", "Amazon reports none."),
     fromAmazon({ id: "buyable", label: "Customers can buy it", route: live?.sku, missingLabel: "Not yet", fix: "Open the Amazon listing" }, live && !live.buyable ? "Amazon says it is not for sale yet. This can take an hour after the price is sent." : "", "Amazon says it is for sale."),
   ];

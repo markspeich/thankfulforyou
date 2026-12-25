@@ -1,7 +1,7 @@
 // Changes to live Amazon listings. Any member prepares a change; only a confirmer sends it.
 // Every step reads the listing again, so what is confirmed is what Amazon has at that moment.
 import { createAmazonListingChangeStore } from "./amazon-listing-change-store.js";
-import { attributeNames, buildChanges, buildPatches, isApplied, isOfferChange, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, toPreviewPatches, willStartSelling } from "./amazon-listing-fields.js";
+import { attributeNames, buildChanges, buildPatches, FIRST_QUANTITY, hasOnlyFirstUnit, isApplied, isOfferChange, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, startsSelling, toPreviewPatches } from "./amazon-listing-fields.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
@@ -44,9 +44,11 @@ export function createAmazonListingChangeService({
     const problem = priceProblem(item, changes, clock());
     if (problem) throw listingError(422, problem);
   }
+  const usesCustomization = async ({ workspaceId, sku }) => await getCustomizationType({ workspaceId, sku }) !== "none";
   // Without its text box in Amazon Custom, a personalized product sells with nothing to engrave.
-  async function needsCustomizationCheck({ workspaceId, sku, item, changes }) {
-    return willStartSelling(item, changes) && await getCustomizationType({ workspaceId, sku }) !== "none";
+  async function customizationRule({ workspaceId, sku, item, changes }) {
+    const starts = startsSelling(item, changes);
+    return starts && await usesCustomization({ workspaceId, sku }) ? starts : null;
   }
 
   /** Marks sent changes as applied once the listing shows them. `items` are listings as Amazon returned them. */
@@ -76,11 +78,11 @@ export function createAmazonListingChangeService({
     await recordLive({ workspaceId, items: [{ ...item, sku }] });
     const [changes, canConfirm, members] = await Promise.all([store.listChanges({ workspaceId, sku }), store.isConfirmer({ workspaceId, userId }), store.listMembers({ workspaceId })]);
     const emails = new Map(members.map((member) => [member.userId, member.email]));
-    const needsCustomizationCheckIds = new Set();
-    for (const change of changes) if (change.status === "ready" && await needsCustomizationCheck({ workspaceId, sku, item, changes: change.changes })) needsCustomizationCheckIds.add(change.id);
+    const rules = new Map();
+    for (const change of changes) if (change.status === "ready") rules.set(change.id, await customizationRule({ workspaceId, sku, item, changes: change.changes }));
     return {
       fields: readEditableFields(item), canConfirm,
-      changes: changes.map(({ createdBy, confirmedBy, productType, submissionId, ...change }) => ({ ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null, needsCustomizationCheck: needsCustomizationCheckIds.has(change.id) })),
+      changes: changes.map(({ createdBy, confirmedBy, productType, submissionId, ...change }) => ({ ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null, needsCustomizationCheck: rules.get(change.id) === "stock", isFirstUnit: rules.get(change.id) === "firstUnit" })),
     };
   }
 
@@ -101,11 +103,23 @@ export function createAmazonListingChangeService({
     return store.addChange({ workspaceId, userId, sku, title, productType, changes, issues: related.map(toIssue) });
   }
 
-  /** Where a listing's price and quantity stand: what Amazon has, what is missing, and the last change to them. */
-  async function describeOffer({ workspaceId, userId, sku, item }) {
+  /**
+   * The next price and quantity step of a draft. "first" offers 1 unit, because Amazon takes customization only
+   * after that; "raise" brings it to the draft's quantity. Null when nothing is left to send.
+   */
+  async function nextStep({ workspaceId, sku, item, changes, quantity }) {
+    const step = missingOffer(item).length ? "first" : hasOnlyFirstUnit(item, changes) && quantity > FIRST_QUANTITY ? "raise" : null;
+    if (!step) return { step, sendQuantity: null, needsCustomization: false };
+    const needsCustomization = await usesCustomization({ workspaceId, sku });
+    return { step, sendQuantity: step === "first" && needsCustomization ? FIRST_QUANTITY : quantity, needsCustomization };
+  }
+
+  /** Where a listing's price and quantity stand: what Amazon has, what is missing, the next step, and the last change to them. */
+  async function describeOffer({ workspaceId, userId, sku, item, quantity }) {
     const listing = normalizeAmazonDetail({ ...item, sku });
     const { changes, canConfirm } = await describe({ workspaceId, userId, sku, item });
     return {
+      ...await nextStep({ workspaceId, sku, item, changes, quantity }),
       sku, found: true, checkedAt: clock().toISOString(), buyable: listing.buyable, photos: { count: listing.images.length, mainShown: Boolean(listing.imageUrl) }, priceCents: listing.regularPriceCents, quantity: listing.quantity,
       missing: missingOffer(item), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
       change: changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null,
@@ -116,28 +130,30 @@ export function createAmazonListingChangeService({
     describe,
     recordLive,
     /** The same, read from Amazon now. A listing Amazon is still creating is not an error. */
-    async getOffer({ workspaceId, userId, sku }) {
+    async getOffer({ workspaceId, userId, sku, quantity }) {
       const item = await amazon().read({ sku });
-      return item ? describeOffer({ workspaceId, userId, sku, item }) : { sku, found: false, checkedAt: clock().toISOString() };
+      return item ? describeOffer({ workspaceId, userId, sku, item, quantity }) : { sku, found: false, checkedAt: clock().toISOString() };
     },
-    /** Prepares the draft's price and quantity for a listing that has none, using the same review as any other change. */
+    /** Prepares the draft's next price and quantity step, using the same review as any other change. */
     async prepareOffer({ workspaceId, userId = null, sku, priceCents, quantity }) {
       const client = amazon();
       const live = await readLive(client, sku);
-      const wanted = { price: (priceCents / 100).toFixed(2), quantity: String(quantity) };
-      const missing = missingOffer(live.item);
-      if (!missing.length) throw listingError(409, "Amazon already has a price and quantity for this listing. Change them with Edit listing on its page.");
+      const log = await store.listChanges({ workspaceId, sku });
+      const { step, sendQuantity } = await nextStep({ workspaceId, sku, item: live.item, changes: log, quantity });
+      const wanted = { price: (priceCents / 100).toFixed(2), quantity: String(sendQuantity) };
+      const missing = step === "raise" ? ["quantity"] : missingOffer(live.item);
+      if (!step) throw listingError(409, "Amazon already has a price and quantity for this listing. Change them with Edit listing on its page.");
       const fields = Object.fromEntries(missing.map((id) => [id, wanted[id]]));
       const planned = buildChanges(live.item, fields);
       const isSame = (change) => change.changes.length === planned.length && planned.every((entry) => change.changes.some((other) => other.field === entry.field && sameValue(other.after, entry.after)));
-      const offers = (await store.listChanges({ workspaceId, sku })).filter(isOfferChange);
+      const offers = log.filter(isOfferChange);
       if (offers.some((change) => ["sending", "accepted"].includes(change.status))) throw listingError(409, "A price or quantity was already sent and Amazon does not show it yet. If it still does not after a day, use Edit listing on the listing's page.");
       const waiting = offers.filter((change) => change.status === "ready");
       const kept = waiting.find(isSame);
       if (!kept) await prepareItem({ workspaceId, userId, client, live, fields });
       // Only the values on the draft now may still be confirmed.
       for (const change of waiting) if (change !== kept) await store.discardChange({ workspaceId, id: change.id });
-      return describeOffer({ workspaceId, userId, sku, item: live.item });
+      return describeOffer({ workspaceId, userId, sku, item: live.item, quantity });
     },
     requireConfirmer,
     canConfirm: ({ workspaceId, userId }) => store.isConfirmer({ workspaceId, userId }),
@@ -172,7 +188,7 @@ export function createAmazonListingChangeService({
       }
       assertPrice(item, change.changes);
       // `checkedSku` is a listing whose draft already has the customization tick.
-      if (customizationReady !== true && checkedSku !== sku && await needsCustomizationCheck({ workspaceId, sku, item, changes: change.changes })) throw listingError(422, "This change offers the listing for sale. Check its customization in Seller Central first, then tick the box.");
+      if (customizationReady !== true && checkedSku !== sku && await customizationRule({ workspaceId, sku, item, changes: change.changes }) === "stock") throw listingError(422, "This change offers more than 1 unit for sale. Check its customization in Seller Central first, then tick the box.");
       if (!await store.claimChange({ workspaceId, id, revision, userId })) throw listingError(409, "This change was already sent, or another change to this listing is being sent. Reload the listing.");
       let status = "failed";
       let issues = [];

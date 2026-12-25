@@ -79,7 +79,7 @@ export function createListingsHandler({
       };
       if (req.method === "GET" && req.query?.view === "amazonOffer") {
         const { draft, sku } = await requireSubmitted(req.query.draftId);
-        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku }), customizationCheck: draft.customizationCheck || null });
+        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku, quantity: draftQuantity(draft.amazonProductionDetails) }), customizationCheck: draft.customizationCheck || null });
       }
       if (req.method === "GET" && ["amazonProductTypes", "amazonProductFields"].includes(req.query?.view)) {
         if (!production) throw listingError(409, "Amazon production credentials are not configured.");

@@ -131,6 +131,9 @@ export function buildChanges(item, submitted) {
   return changes;
 }
 
+/** How many units a listing starts with while its customization is still to be added. */
+export const FIRST_QUANTITY = 1;
+
 // A first price brings the condition with it, so it belongs to the offer too.
 const OFFER_CHANGES = new Set(["price", "quantity", "condition"]);
 export const isOfferChange = ({ changes }) => changes.length > 0 && changes.every((change) => OFFER_CHANGES.has(change.field));
@@ -223,12 +226,26 @@ export function isApplied(item, change) {
   return change.field === "quantity" && Number.isInteger(current) && current < change.after && current !== change.before;
 }
 
-/** A price or quantity edit can be the last step that offers a listing for sale. */
-export function willStartSelling(item, changes) {
+/**
+ * What a price or quantity edit puts up for sale. Amazon takes customization only for a listing that is offered
+ * for sale, so a new one starts with 1 unit ("firstUnit"). More than that ("stock") has to wait for the customization.
+ */
+export function startsSelling(item, changes) {
   const listing = normalizeAmazonListing(item);
-  if (listing.buyable || listing.isVariationParent) return false;
+  if (listing.isVariationParent || !changes.some((change) => ["price", "quantity"].includes(change.field))) return null;
   const next = (id, current) => changes.find((change) => change.field === id)?.after ?? current;
-  return changes.some((change) => ["price", "quantity"].includes(change.field)) && next("price", listing.regularPriceCents) > 0 && next("quantity", listing.quantity) > 0;
+  const quantity = next("price", listing.regularPriceCents) > 0 ? next("quantity", listing.quantity) : 0;
+  if (quantity > FIRST_QUANTITY) return listing.buyable && listing.quantity > FIRST_QUANTITY ? null : "stock";
+  return quantity > 0 && !listing.buyable ? "firstUnit" : null;
+}
+
+/** Whether the listing still has only its first unit, or sold it. `changes` is its change log, newest first. */
+export function hasOnlyFirstUnit(item, changes) {
+  const quantity = readEditableFields(item).find((field) => field.id === "quantity")?.value;
+  if (quantity == null || quantity > FIRST_QUANTITY || missingOffer(item).length) return false;
+  const sent = changes.filter((change) => ["sending", "accepted", "applied"].includes(change.status)).flatMap((change) => change.changes).find((change) => change.field === "quantity");
+  // Without a change from this app, 1 unit was set in Seller Central, but 0 can mean that sales were stopped.
+  return sent ? sent.after === FIRST_QUANTITY : quantity === FIRST_QUANTITY;
 }
 
 /** Problems with the new price or sale that Amazon might not refuse. */

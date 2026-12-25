@@ -158,55 +158,93 @@ for (const [connected, name] of [[true, "hidden when Amazon is connected"], [fal
   });
 }
 
-const offerChange = (values = {}) => ({ id: 'c1', revision: 1, status: 'ready', issues: [], needsCustomizationCheck: true, changes: [{ field: 'price', label: 'Regular price', kind: 'money', before: null, after: 1999 }, { field: 'quantity', label: 'Quantity', kind: 'integer', before: null, after: 500 }, { field: 'condition', label: 'Condition', kind: 'text', before: '', after: 'New' }], ...values });
-const offerState = (values = {}) => ({ sku: 'test-sku', found: true, buyable: false, priceCents: null, quantity: null, missing: ['price', 'quantity'], problems: [], canConfirm: true, change: null, ...values });
+const offerChange = (values = {}) => ({ id: 'c1', revision: 1, status: 'ready', issues: [], needsCustomizationCheck: false, isFirstUnit: true, changes: [{ field: 'price', label: 'Regular price', kind: 'money', before: null, after: 1999 }, { field: 'quantity', label: 'Quantity', kind: 'integer', before: null, after: 1 }, { field: 'condition', label: 'Condition', kind: 'text', before: '', after: 'New' }], ...values });
+const offerState = (values = {}) => ({ sku: 'test-sku', found: true, buyable: false, priceCents: null, quantity: null, missing: ['price', 'quantity'], step: 'first', sendQuantity: 1, needsCustomization: true, problems: [], canConfirm: true, change: null, ...values });
+const raiseState = (values = {}) => offerState({ missing: [], step: 'raise', sendQuantity: 500, priceCents: 1999, quantity: 1, buyable: true, ...values });
+const raiseChange = (values = {}) => offerChange({ id: 'c2', needsCustomizationCheck: true, isFirstUnit: false, changes: [{ field: 'quantity', label: 'Quantity', kind: 'integer', before: 1, after: 500 }], ...values });
 async function mountOffer(page, first, respond, attempts = [attempt('accepted', 'submit')]) {
  const state = { offer: first, reads: 0, posts: [] };
  await page.route('**/api/listings?view=amazonOffer**', route => { state.reads++; return state.offer.error ? route.fulfill({ status: 502, json: state.offer }) : route.fulfill({ json: { offer: state.offer } }); });
  await mount(page, draft(attempts), route => { const body = route.request().postDataJSON(); state.posts.push(body); return respond(route, body, state); });
  return state;
 }
-test('price and quantity are sent only after a review, the customization tick, and Confirm', async ({ page }, testInfo) => {
+test('one unit is offered first, and the quantity is raised only after the customization tick', async ({ page }, testInfo) => {
  const state = await mountOffer(page, offerState(), (route, body, current) => {
-  if (body.action === 'prepareAmazonOffer') { current.offer = offerState({ change: offerChange() }); return route.fulfill({ json: { offer: current.offer } }); }
-  current.offer = offerState({ change: offerChange({ status: 'accepted' }) });
+  const raising = current.offer.step === 'raise';
+  if (body.action === 'prepareAmazonOffer') { current.offer = raising ? raiseState({ change: raiseChange() }) : offerState({ change: offerChange() }); return route.fulfill({ json: { offer: current.offer } }); }
+  current.offer = raising ? raiseState({ step: null, change: raiseChange({ status: 'accepted' }) }) : offerState({ change: offerChange({ status: 'accepted' }) });
   return route.fulfill({ json: { changeId: 'c1', status: 'accepted' } });
  });
  const panel = page.getByRole('region', { name: 'Offer for sale' });
+ const start = panel.getByRole('button', { name: 'Offer for sale' });
  await expect(page.getByLabel('Quantity')).toHaveValue('500');
- await expect(panel).toContainText('the price $19.99 and a quantity of 500');
+ await expect(panel).toContainText('the price $19.99 and a quantity of 1.');
+ await expect(panel).toContainText('starts with 1 unit');
  await page.getByLabel('Quantity').fill('40');
- await expect(panel.getByRole('button', { name: 'Offer for sale' })).toBeDisabled();
+ await expect(start).toBeDisabled();
  await page.getByLabel('Quantity').fill('500');
  await panel.scrollIntoViewIfNeeded();
  await page.screenshot({ path: testInfo.outputPath('panel.png'), fullPage: true });
- await panel.getByRole('button', { name: 'Offer for sale' }).click();
+ await start.click();
  const dialog = page.getByRole('dialog', { name: 'Offer this listing for sale?' });
- await expect(dialog.getByRole('row', { name: /Quantity/ })).toContainText('500');
+ await expect(dialog.getByRole('row', { name: /Quantity/ })).toContainText('1');
+ await expect(dialog).toContainText('A customer could buy this 1 unit before its customization is set up');
+ await expect(dialog.getByRole('checkbox')).toHaveCount(0);
  await expect(dialog.getByRole('button', { name: 'Not now' })).toBeFocused();
- await expect(dialog.getByRole('button', { name: 'Confirm and send' })).toBeDisabled();
  await page.screenshot({ path: testInfo.outputPath('review.png') });
  await page.keyboard.press('Escape');
- await expect(panel.getByRole('button', { name: 'Offer for sale' })).toBeFocused();
+ await expect(start).toBeFocused();
  expect(state.posts.map(body => body.action)).toEqual(['prepareAmazonOffer']);
- await panel.getByRole('button', { name: 'Offer for sale' }).click();
- await dialog.getByRole('checkbox').check();
- await page.setViewportSize({ width: 390, height: 780 });
- await expect(dialog.getByRole('button', { name: 'Confirm and send' })).toBeInViewport();
- await page.screenshot({ path: testInfo.outputPath('review-phone.png') });
+ await start.click();
  await dialog.getByRole('button', { name: 'Confirm and send' }).click();
- await expect(page.getByRole('dialog')).toContainText('Amazon accepted the price and quantity');
- expect(state.posts.at(-1)).toMatchObject({ action: 'confirmAmazonChange', id: 'c1', revision: 1, confirmAmazonChange: true, customizationReady: true });
+ await expect(page.getByRole('dialog')).toContainText('Once it shows, set up the customization in Seller Central');
+ expect(state.posts.at(-1)).toMatchObject({ action: 'confirmAmazonChange', id: 'c1', confirmAmazonChange: true, customizationReady: false });
  await page.getByRole('button', { name: 'OK', exact: true }).click();
  await expect(panel).toContainText('does not show them yet');
- await expect(panel.getByRole('button', { name: 'Offer for sale' })).toHaveCount(0);
- state.offer = offerState({ missing: [], priceCents: 1999, quantity: 500, problems: ['The main photo was rejected.'] });
+ await expect(start).toHaveCount(0);
+
+ state.offer = raiseState();
+ await panel.getByRole('button', { name: 'Check price and stock' }).click();
+ await expect(panel).toContainText('Set up the customization now. A customer could buy this 1 unit');
+ await page.screenshot({ path: testInfo.outputPath('waiting.png'), fullPage: true });
+ const raise = panel.getByRole('button', { name: 'Raise the quantity to 500' });
+ await raise.click();
+ const review = page.getByRole('dialog', { name: 'Raise the quantity?' });
+ await expect(review.getByRole('button', { name: 'Confirm and send' })).toBeDisabled();
+ await review.getByRole('checkbox').check();
+ await page.setViewportSize({ width: 390, height: 780 });
+ await expect(review.getByRole('button', { name: 'Confirm and send' })).toBeInViewport();
+ await page.screenshot({ path: testInfo.outputPath('raise-phone.png') });
+ await review.getByRole('button', { name: 'Confirm and send' }).click();
+ await expect(page.getByRole('dialog')).toContainText('Amazon accepted the quantity');
+ expect(state.posts.at(-1)).toMatchObject({ action: 'confirmAmazonChange', id: 'c2', revision: 1, customizationReady: true });
+ await page.getByRole('button', { name: 'OK', exact: true }).click();
+ await expect(raise).toHaveCount(0);
+ state.offer = offerState({ missing: [], step: null, priceCents: 1999, quantity: 500, problems: ['The main photo was rejected.'] });
  await panel.getByRole('button', { name: 'Check price and stock' }).click();
  await expect(panel).toContainText('The main photo was rejected.');
- await page.screenshot({ path: testInfo.outputPath('blocked.png'), fullPage: true });
- state.offer = offerState({ missing: [], priceCents: 1999, quantity: 499, buyable: true });
+ state.offer = offerState({ missing: [], step: null, priceCents: 1999, quantity: 499, buyable: true });
  await panel.getByRole('button', { name: 'Check price and stock' }).click();
  await expect(panel).toContainText('Customers can buy this listing.');
+});
+test('a published listing goes straight to the review of its price and first unit', async ({ page }) => {
+ const sent = [attempt('accepted', 'submit')];
+ const state = await mountOffer(page, { sku: 'test-sku', found: false }, (route, body, current) => {
+  if (body.action === 'reconcileAmazonProduction') { current.offer = current.next; return route.fulfill({ json: { draft: draft([...sent, attempt('inactive', 'reconcile')]) } }); }
+  return route.fulfill({ json: { offer: offerState({ change: offerChange() }) } });
+ }, sent);
+ state.next = offerState();
+ const check = page.getByRole('button', { name: 'Check Amazon status', exact: true });
+ await check.click();
+ const review = page.getByRole('dialog', { name: 'Offer this listing for sale?' });
+ await expect(review.getByRole('row', { name: /price/i })).toContainText('$19.99');
+ await review.getByRole('button', { name: 'Not now' }).click();
+ expect(state.posts.map(body => body.action)).toEqual(['reconcileAmazonProduction', 'prepareAmazonOffer']);
+ // Later checks don't raise the quantity by themselves.
+ state.next = raiseState();
+ await check.click();
+ await expect(page.getByRole('dialog')).toContainText('shows what is left to do');
+ expect(state.posts).toHaveLength(3);
 });
 test('someone who cannot confirm only saves the price and quantity for review', async ({ page }) => {
  const state = await mountOffer(page, offerState({ canConfirm: false }), route => route.fulfill({ json: { offer: offerState({ canConfirm: false, change: offerChange() }) } }));

@@ -6473,6 +6473,7 @@ img.database-order-row-thumbnail {
 .amazon-review-dialog { width: min(860px, calc(100vw - 32px)); }
 .amazon-review-body { max-height: min(54vh, 560px); overflow-y: auto; }
 .amazon-review-check, .amazon-confirmers label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; }
+.amazon-first-unit { color: #6b4700; }
 .amazon-edit-dialog .listings-error-dialog-actions { flex-wrap: wrap; }
 .amazon-review-check input, .amazon-confirmers input { flex: none; width: auto; min-height: 0; margin: 4px 0 0; }
 .amazon-confirmers { display: grid; gap: 12px; overflow-wrap: anywhere; }

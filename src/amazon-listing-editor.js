@@ -12,7 +12,9 @@ const STATUS = {
 };
 const formatDay = (value) => new Date(`${value}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" });
 const SALE_FIELDS = ["salePrice", "saleStart", "saleEnd"];
-export const CUSTOMIZATION_CHECK = '<label class="amazon-review-check"><input type="checkbox" data-customization-ready /> This can offer the listing for sale. I checked its customization in Seller Central, so buyers can enter their text.</label>';
+export const CUSTOMIZATION_CHECK = '<label class="amazon-review-check"><input type="checkbox" data-customization-ready /> This offers more than 1 unit for sale. I checked its customization in Seller Central, so buyers can enter their text.</label>';
+/** Said wherever 1 unit goes up for sale before the customization exists. */
+export const FIRST_UNIT_WARNING = "A customer could buy this 1 unit before its customization is set up, without entering any text.";
 const SEND_NOTE = "Nothing is sent to Amazon until the change is confirmed.";
 
 /** The text a field shows in the form, so an untouched field can be told from an edited one. */
@@ -138,7 +140,7 @@ export function createAmazonListingEditor({ root, view, getListing, runAction, r
     if (!change) return;
     const { dialog, close } = openDialog("amazon-review-dialog", "Send this change to Amazon?", `<p>SKU ${escapeHtml(sku())}. This changes the live listing. Only the fields below are sent.</p>
       <div class="amazon-review-body">${comparison(change)}${change.issues.length ? `<p><strong>Amazon also says</strong></p>${issueList(change.issues)}` : ""}</div>
-      ${change.needsCustomizationCheck ? CUSTOMIZATION_CHECK : ""}
+      ${change.needsCustomizationCheck ? CUSTOMIZATION_CHECK : change.isFirstUnit ? `<p class="amazon-first-unit">${FIRST_UNIT_WARNING}</p>` : ""}
       <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-dialog-cancel autofocus>Not now</button><button type="button" class="catalog-button" data-dialog-edit>Edit</button><button type="submit" class="catalog-button is-primary" data-dialog-send ${change.needsCustomizationCheck ? "disabled" : ""}>Confirm and send</button></div>`, `[data-edit-action="open-review"][data-change="${id}"]`);
     const ready = dialog.querySelector("[data-customization-ready]");
     ready?.addEventListener("change", () => { dialog.querySelector("[data-dialog-send]").disabled = !ready.checked; });

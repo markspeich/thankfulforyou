@@ -195,8 +195,17 @@ describe("Amazon listing changes", () => {
     expect((await read()).changes[0].needsCustomizationCheck).toBe(true);
     await expect(confirm(changeId)).rejects.toMatchObject({ statusCode: 422 });
     expect(await confirm(changeId, { customizationReady: true })).toMatchObject({ status: "accepted" });
+    const single = setup({ item: inactive() });
+    const one = await single.prepare({ quantity: "1" });
+    expect((await single.describe()).changes[0]).toMatchObject({ needsCustomizationCheck: false, isFirstUnit: true });
+    expect(await single.confirm(one.changeId)).toMatchObject({ status: "accepted" });
     const plain = setup({ item: inactive(), customizationType: "none" });
     expect(await plain.confirm((await plain.prepare({ quantity: "10" })).changeId)).toMatchObject({ status: "accepted" });
+  });
+  it.each([[1, "2", true], [0, "25", true], [25, "40", false], [25, "0", false], [5, "1", false]])("with %i for sale, a quantity of %s needs the check: %s", async (now, next, expected) => {
+    const { prepare, describe: read } = setup({ item: listing({}, { fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: now }] }) });
+    await prepare({ quantity: next });
+    expect((await read()).changes[0]).toMatchObject({ needsCustomizationCheck: expected, isFirstUnit: false });
   });
   it("saves nothing when Amazon refuses the new values, but ignores errors elsewhere on the listing", async () => {
     const { rows, client, prepare } = setup();
@@ -237,24 +246,51 @@ describe("offering a new listing for sale", () => {
   const offer = (context, values = {}) => context.service.prepareOffer({ workspaceId: "w", userId: "assistant", sku: "A 1/2", priceCents: 1999, quantity: 500, ...values });
   const after = (row) => Object.fromEntries(row.changes.map((change) => [change.field, change.after]));
 
-  it("prepares both values with a condition, and sends them only after the tick and Confirm", async () => {
+  it("offers 1 unit with a condition, without the tick, and only after Confirm", async () => {
     const context = setup({ item: created() });
-    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2" })).toMatchObject({ found: true, buyable: false, missing: ["price", "quantity"], change: null, canConfirm: true });
+    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity: 500 })).toMatchObject({ found: true, buyable: false, missing: ["price", "quantity"], step: "first", sendQuantity: 1, needsCustomization: true, change: null, canConfirm: true });
     const prepared = await offer(context);
     expect(context.client.previewPatches.mock.calls[0][0].patches.map((patch) => patch.op)).toEqual(["replace", "replace", "replace"]);
-    expect(after(context.rows[0])).toEqual({ price: 1999, quantity: 500, condition: "New" });
-    expect(prepared).toMatchObject({ canConfirm: false, change: { status: "ready", needsCustomizationCheck: true } });
+    expect(after(context.rows[0])).toEqual({ price: 1999, quantity: 1, condition: "New" });
+    expect(prepared).toMatchObject({ canConfirm: false, change: { status: "ready", needsCustomizationCheck: false, isFirstUnit: true } });
     expect(context.client.submitPatches).not.toHaveBeenCalled();
-    await expect(context.confirm(prepared.change.id)).rejects.toMatchObject({ statusCode: 422 });
-    expect(await context.confirm(prepared.change.id, { customizationReady: true })).toMatchObject({ status: "accepted" });
+    expect(await context.confirm(prepared.change.id)).toMatchObject({ status: "accepted" });
     expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.path)).toEqual(expect.arrayContaining(["/attributes/purchasable_offer", "/attributes/fulfillment_availability", "/attributes/condition_type"]));
     expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.op).sort()).toEqual(["merge", "merge", "replace"]);
     await expect(offer(context)).rejects.toMatchObject({ statusCode: 409 });
   });
+  it("raises the quantity only after the tick, and only while the first unit is all there was", async () => {
+    const context = setup({ item: created() });
+    const state = (quantity = 500) => context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity });
+    const stock = (quantity) => { context.item.fulfillmentAvailability = [{ fulfillmentChannelCode: "DEFAULT", quantity }]; };
+    await context.confirm((await offer(context)).change.id);
+    Object.assign(context.item.attributes, listing().attributes);
+    stock(1);
+    expect(await state()).toMatchObject({ step: "raise", sendQuantity: 500, change: { status: "applied" } });
+    expect(await state(1)).toMatchObject({ step: null });
+    // The unit sold: nothing is refilled, but the raise is still there.
+    stock(0);
+    expect(await state()).toMatchObject({ step: "raise" });
+    const raise = await offer(context);
+    expect(after(context.rows[1])).toEqual({ quantity: 500 });
+    expect(raise).toMatchObject({ step: "raise", change: { needsCustomizationCheck: true } });
+    await expect(context.confirm(raise.change.id)).rejects.toMatchObject({ statusCode: 422 });
+    expect(await context.confirm(raise.change.id, { checkedSku: "A 1/2" })).toMatchObject({ status: "accepted" });
+    expect(await state()).toMatchObject({ step: null });
+    stock(500);
+    expect(await state()).toMatchObject({ step: null, change: { status: "applied" } });
+    stock(1);
+    expect(await state()).toMatchObject({ step: null });
+  });
+  it("sends the full quantity at once for a product without customization", async () => {
+    const context = setup({ item: created(), customizationType: "none" });
+    await offer(context);
+    expect(after(context.rows[0])).toMatchObject({ quantity: 500 });
+  });
   it("leaves a price or quantity Amazon already has alone, including stock set to 0 to stop sales", async () => {
     const priced = setup({ item: listing({}, { fulfillmentAvailability: [] }) });
     await offer(priced);
-    expect(after(priced.rows[0])).toEqual({ quantity: 500 });
+    expect(after(priced.rows[0])).toEqual({ quantity: 1 });
     const stopped = setup({ item: listing({}, { fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: 0 }] }) });
     await expect(offer(stopped)).rejects.toMatchObject({ statusCode: 409 });
     expect(stopped.client.previewPatches).not.toHaveBeenCalled();
@@ -262,7 +298,7 @@ describe("offering a new listing for sale", () => {
   it("treats stock of 0 on a listing that never had a price as not set", async () => {
     const context = setup({ item: created({ fulfillmentAvailability: [{ fulfillmentChannelCode: "DEFAULT", quantity: 0 }] }) });
     await offer(context);
-    expect(after(context.rows[0])).toMatchObject({ price: 1999, quantity: 500 });
+    expect(after(context.rows[0])).toMatchObject({ price: 1999, quantity: 1 });
   });
   it("keeps one waiting change: the same values are reused and other values replace it", async () => {
     const context = setup({ item: created() });

@@ -5,7 +5,7 @@ import { readyChecklistMarkup, readyLines, titleWarning } from "../../src/amazon
 
 const photo = { selected: true, main: true, approved: true };
 const draft = (values = {}) => ({ title: "Title", description: "Text", bullets: ["1", "2", "3", "4", "5"], copyApproved: true, images: [photo], customizationCheck: null, ...values });
-const offer = (values = {}) => ({ offer: { sku: "S", found: true, checkedAt: "2026-12-24T18:00:00Z", buyable: true, missing: [], problems: [], photos: { count: 1, mainShown: true }, ...values } });
+const offer = (values = {}) => ({ offer: { sku: "S", found: true, checkedAt: "2026-12-24T18:00:00Z", buyable: true, missing: [], problems: [], photos: { count: 1, mainShown: true }, step: null, quantity: 500, needsCustomization: true, change: null, ...values } });
 const lines = (values = {}) => { const { before, after } = readyLines({ draft: draft(), details: { issues: [], unknown: "" }, ...values }); return Object.fromEntries([...before, ...after].map((line) => [line.id, line])); };
 
 describe("the go-live checklist", () => {
@@ -33,7 +33,7 @@ describe("the go-live checklist", () => {
   });
   it("does not guess about details or Amazon while they are not read", () => {
     expect(lines({ details: { issues: [], unknown: "Not loaded." } }).details).toMatchObject({ status: "unchecked", reason: "Not loaded." });
-    const live = ["offer", "live-photos", "problems", "buyable"];
+    const live = ["offer", "live-photos", "stock", "problems", "buyable"];
     for (const state of [{}, { submitted: true }, { submitted: true, offer: { loading: true } }, { submitted: true, offer: { error: "x" } }, { submitted: true, offer: { offer: { found: false } } }]) {
       expect(live.map((id) => lines(state)[id].status)).toEqual(live.map(() => "unchecked"));
     }
@@ -46,6 +46,18 @@ describe("the go-live checklist", () => {
     expect(lines({ submitted: true, offer: offer({ photos: { count: 1, mainShown: false } }) })["live-photos"].status).toBe("missing");
     const html = readyChecklistMarkup({ draft: draft(), submitted: true, details: { issues: [] }, offer: offer({ problems: ["<b>Rejected</b>"] }) });
     expect(html).toContain("&lt;b&gt;Rejected");
+  });
+  it("puts the first unit before the customization, and the full quantity after it", () => {
+    const state = (values, current) => lines({ submitted: true, offer: offer(values), draft: draft(current) });
+    const fresh = state({ missing: ["price", "quantity"], step: "first", sendQuantity: 1, quantity: null });
+    expect(fresh.customization).toMatchObject({ status: "unchecked", canTick: false, reason: expect.stringContaining("Offer 1 unit for sale first.") });
+    expect(fresh.stock).toMatchObject({ status: "missing", reason: "Offer 1 unit for sale first." });
+    const single = { step: "raise", sendQuantity: 500, quantity: 1 };
+    expect(state(single)).toMatchObject({ offer: { status: "done" }, customization: { status: "missing", canTick: true }, stock: { status: "missing", reason: expect.stringContaining("only the first unit") } });
+    expect(state(single, { customizationCheck: { by: "", at: "2026-12-24T18:00:00Z" } }).stock).toMatchObject({ status: "missing", reason: "Raise the quantity to 500." });
+    expect(state({ quantity: 1, change: { status: "accepted" } }).stock.reason).toContain("does not show it yet");
+    expect(state({}).stock).toMatchObject({ status: "done", reason: "Amazon has 500 units." });
+    expect(state({ quantity: 0 }).stock.status).toBe("missing");
   });
   it("needs the customization tick unless the product has no customization", () => {
     expect(lines().customization).toMatchObject({ status: "unchecked", canTick: false });
