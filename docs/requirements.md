@@ -1226,6 +1226,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
   - Only `http` and `https` addresses become links. Dashboard, Alerts, and Amazon Ads have no addresses for single records, so they can only be linked as a whole page.
 - `Send back` needs a comment. A plan goes back to `New` and finished work goes back to `In progress`, both with whoever was working on it. A Claude can mark an item `Done` only if it added the item.
 - Files of any kind can be up to 50 MB. They go straight from the browser to a private Supabase bucket (`todo-files`), and pictures get a small preview. Files are only opened through links that expire.
+- `Done` items are hidden in both views each time the app opens. The `Done` heading keeps its count, with `Show` and `Hide` beside it (operator, December 25, 2026). A search or filter counts matching done items there without showing them.
 - The list has a list view and a board view, filters, and search. On narrow screens an open item replaces the list, with `Back to the list`.
 - A save made from an old copy is refused and the item is reloaded. A failed save or upload keeps what was typed; if only an upload fails, the item is still added once.
 - Claude projects use `/api/todo` with their own key (`Authorization: Bearer tfy_todo_...`). The key opens only the To-Do list. The database holds only its SHA-256, in `todo_people.key_hash`; clearing that field turns the key off. Never put a key in the repository.

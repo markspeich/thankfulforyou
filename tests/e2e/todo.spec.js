@@ -176,6 +176,26 @@ test("filters, searches, and remembers the board", async ({ page }) => {
   await expect(page.locator(".todo-board section")).toHaveCount(6);
 });
 
+test("hides done items until asked, in the list and on the board", async ({ page }) => {
+  const items = [...startingItems(), item(4, { title: "Old label fix", status: "done", doneAt: time })];
+  await openApp(page, "/to-do", { items });
+  const toggle = (name) => page.getByRole("button", { name: `${name} done items` });
+  await expect(page.getByRole("heading", { name: "Done 1" })).toBeVisible();
+  await expect(row(page, "Order acrylic")).toBeVisible();
+  await expect(row(page, "Old label fix")).toHaveCount(0);
+  await toggle("Show").click();
+  await expect(row(page, "Old label fix")).toBeVisible();
+  await expect(toggle("Hide")).toBeFocused();
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await expect(row(page, "Old label fix")).toBeVisible();
+  await toggle("Hide").click();
+  await expect(row(page, "Old label fix")).toHaveCount(0);
+  await toggle("Show").click();
+  await page.reload();
+  await expect(toggle("Show")).toBeVisible();
+  await expect(row(page, "Old label fix")).toHaveCount(0);
+});
+
 test("shows one thing at a time on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, "/to-do");

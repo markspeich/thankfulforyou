@@ -58,6 +58,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let comments = new Map(); // comments not added yet, by item
   let commentError = "";
   let historyOpen = false;
+  let showDone = false; // Done starts hidden on every visit
 
   function readView() { try { return localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list"; } catch { return "list"; } }
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
@@ -339,11 +340,18 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
 
   function listMarkup() {
     const labels = todoStatusLabels(data);
+    const heading = (status, count) => {
+      const title = `<h2>${escapeHtml(labels[status])} <span>${count}</span></h2>`;
+      if (status !== "done" || !count) return title;
+      const label = showDone ? "Hide" : "Show";
+      return `<div class="todo-done-heading">${title}<button type="button" class="catalog-link-button" id="todoDoneToggle" data-todo-action="toggle-done" aria-expanded="${showDone}" aria-label="${label} done items">${label}</button></div>`;
+    };
+    const entries = (status, items, markup) => (status === "done" && !showDone ? "" : `<ul>${items.map(markup).join("")}</ul>`);
     const shown = sortTodoItems(filterTodoItems(data.items, { filter, search, me: data.me }));
     if (!data.items.length) return '<p class="catalog-empty">Nothing here yet. Choose Add item to start the list.</p>';
     if (!shown.length) return '<p class="catalog-empty">No items match.</p>';
-    if (view === "board") return `<div class="todo-board" tabindex="0" role="group" aria-label="Board">${STATUS_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return `<section><h2>${escapeHtml(labels[status])} <span>${items.length}</span></h2><ul>${items.map(card).join("")}</ul></section>`; }).join("")}</div>`;
-    return LIST_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return items.length ? `<section class="todo-group"><h2>${escapeHtml(labels[status])} <span>${items.length}</span></h2><ul>${items.map(row).join("")}</ul></section>` : ""; }).join("");
+    if (view === "board") return `<div class="todo-board" tabindex="0" role="group" aria-label="Board">${STATUS_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return `<section>${heading(status, items.length)}${entries(status, items, card)}</section>`; }).join("")}</div>`;
+    return LIST_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return items.length ? `<section class="todo-group">${heading(status, items.length)}${entries(status, items, row)}</section>` : ""; }).join("");
   }
 
   function render() {
@@ -366,6 +374,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
 
   const actions = {
     reload() { void refresh(); },
+    "toggle-done"() { showDone = !showDone; render(); },
     "reload-detail"() { detailError = ""; render(); void loadDetail(); },
     new() { draft = blankDraft(); render(); root.querySelector("#todoNewTitle")?.focus(); },
     "cancel-new"() { draft = null; render(); root.querySelector("#todoAdd")?.focus(); },
@@ -451,7 +460,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     reset() {
       epoch += 1;
       data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; selected = null; draft = null; edit = null; sendBack = null; filter = "all"; search = "";
-      details = new Map(); comments = new Map(); commentError = ""; historyOpen = false;
+      details = new Map(); comments = new Map(); commentError = ""; historyOpen = false; showDone = false;
       root.innerHTML = "";
       onChange(0);
     },

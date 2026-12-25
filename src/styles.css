@@ -6589,6 +6589,8 @@ img.database-order-row-thumbnail {
 .todo-list, .todo-group, .todo-group ul, .todo-board ul { display: grid; gap: 8px; min-width: 0; }
 .todo-list { gap: 20px; }
 .todo-list h2 span { color: #5b6672; font-weight: 500; }
+.todo-done-heading { display: flex; align-items: center; gap: 12px; }
+.todo-done-heading .catalog-link-button { margin: -12px 0; font-size: 0.86rem; }
 .todo-row { display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); font: inherit; font-size: 0.92rem; text-align: left; cursor: pointer; }
 .todo-row.is-selected, .todo-view .todo-row:hover:not(:disabled):not(#todoRow) { border-color: #00807c; background: #f0f8f7; }
 .todo-row strong { overflow-wrap: anywhere; }
