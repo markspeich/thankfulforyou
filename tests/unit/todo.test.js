@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createTodoAuth, createTodoService, hashTodoKey } from "../../api/_lib/todo-service.js";
 import { createTodoHandler } from "../../api/_lib/todo-handler.js";
 import { filterTodoItems, sortTodoItems, todoStatusLabels } from "../../src/todo-page.js";
+import { linkTodoText } from "../../src/todo-links.js";
 
 const mark = { id: "mark", name: "Mark", kind: "person", canApprove: true, handlesType: null };
 const partner = { id: "partner", name: "Partner", kind: "person", canApprove: false, handlesType: null };
@@ -187,5 +188,36 @@ describe("To-Do list view", () => {
   it("names who has to approve", () => {
     expect(todoStatusLabels({ me: mark, people }).needs_ok).toBe("Needs your OK");
     expect(todoStatusLabels({ me: partner, people }).needs_ok).toBe("Needs Mark's OK");
+  });
+});
+
+describe("To-Do links", () => {
+  const items = [{ number: 2, title: "Show <the> type" }, { number: 3, title: `${"word ".repeat(11)}longer words` }];
+  const link = (text) => linkTodoText(text, { items, origin: "http://127.0.0.1:4380" });
+  const names = (text) => [...link(text).matchAll(/<a [^>]*>(.*?)<\/a>/g)].map((match) => match[1]);
+  const hrefs = (text) => [...link(text).matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
+  const app = "https://app.thankfulforyou.net";
+  it("links other sites with their full address, in a new tab", () => {
+    expect(link("See https://www.etsy.com/listing/1?a=1&b=2.")).toBe('See <a href="https://www.etsy.com/listing/1?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">https://www.etsy.com/listing/1?a=1&amp;b=2</a>.');
+    expect(hrefs("www.etsy.com/shop")).toEqual(["https://www.etsy.com/shop"]);
+  });
+  it("leaves sentence punctuation out of the address", () => {
+    expect(names("(https://a.com/b), **https://a.com/c**! https://a.com/d_(e) [x](https://a.com/f).")).toEqual(["https://a.com/b", "https://a.com/c", "https://a.com/d_(e)", "https://a.com/f"]);
+  });
+  it("names links to this app", () => {
+    expect(names([`${app}/to-do/2`, `${app}/to-do/3`, `${app}/to-do/77`, `${app}/listings/amazon%3ANURSE%201`, `${app}/listings/amazon:4540915572`, `${app}/listings/d87e4dbd`, `${app}/orders/9`, `${app}/alerts`, `${app}/`, "http://127.0.0.1:4380/listings", "app.thankfulforyou.net/fonts/skywalk"].join("\n"))).toEqual(["#2 Show &lt;the&gt; type", `#3 ${"word ".repeat(11).trim()}...`, "To-Do item #77", "Amazon listing NURSE 1", "Amazon listing 4540915572", "Listing draft", "Order", "Alerts", "Dashboard", "Listings", "Font"]);
+    expect(names(`${app}/privacy`)).toEqual([`${app}/privacy`]);
+  });
+  it("never gives another site one of this app's names", () => {
+    for (const address of ["https://app.thankfulforyou.net@evil.com/to-do/2", "https://app.thankfulforyou.net.evil.com/to-do/2", "http://app.thankfulforyou.net/to-do/2"]) expect(names(address)).toEqual([address]);
+  });
+  it("links # numbers only for items on the list", () => {
+    expect(link("See #2.")).toBe('See <a href="/to-do/2" data-todo-link="2" title="Show &lt;the&gt; type">#2</a>.');
+    for (const text of ["#9", "#2.5 mm", "#2-56 screws", "#22", "a#2", "##2", "#2nd", "https://"]) expect(link(text)).toBe(text);
+    expect(hrefs("https://a.com/#2")).toEqual(["https://a.com/#2"]);
+  });
+  it("keeps code as text", () => {
+    expect(link('<img src=x onerror="a()"> javascript:alert(1)')).toBe("&lt;img src=x onerror=&quot;a()&quot;&gt; javascript:alert(1)");
+    expect(link(`https://a.com/'onclick='x"><b>`)).not.toMatch(/['"]onclick|<b>/);
   });
 });

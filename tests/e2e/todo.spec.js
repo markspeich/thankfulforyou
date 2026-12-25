@@ -198,3 +198,20 @@ test("says so when the list cannot load, and tries again", async ({ page }) => {
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.locator(".todo-row")).toHaveCount(3);
 });
+
+test("opens # links on the same page and pasted links in a new tab, and keeps an unsent comment", async ({ page, context }) => {
+  const note = (id, text) => ({ id, personId: "developer", kind: "note", text, createdAt: time });
+  await openApp(page, "/to-do/3", { items: [item(1, { title: "Filter orders" }), item(2), item(3, { details: "Goes with #1.", events: [note("n1", "Listing: https://app.thankfulforyou.net/listings/amazon%3ANURSE"), note("n2", "Like https://app.thankfulforyou.net/to-do/1")] })] });
+  await context.route("https://app.thankfulforyou.net/**", (route) => route.fulfill({ contentType: "text/html", body: "opened" }));
+  await detail(page).getByLabel("Write a comment").fill("Half written");
+  const popup = page.waitForEvent("popup");
+  await detail(page).getByRole("link", { name: "Amazon listing NURSE" }).click();
+  await expect(await popup).toHaveURL("https://app.thankfulforyou.net/listings/amazon%3ANURSE");
+  await expect(detail(page).getByLabel("Write a comment")).toHaveValue("Half written");
+  await expect(detail(page).getByRole("link", { name: "#1 Filter orders" })).toHaveAttribute("target", "_blank");
+  await detail(page).getByRole("link", { name: "#1", exact: true }).click();
+  await expect(page).toHaveURL(/\/to-do\/1$/);
+  await expect(detail(page).getByRole("heading", { name: "Filter orders" })).toBeInViewport();
+  await page.goBack();
+  await expect(detail(page).getByLabel("Write a comment")).toHaveValue("Half written");
+});

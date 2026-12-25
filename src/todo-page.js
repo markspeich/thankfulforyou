@@ -1,5 +1,6 @@
 import { fetchTodo, fetchTodoDownload, fetchTodoItem, runTodoAction, sendTodoFile, todoFileUrl } from "./todo-api.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
+import { linkTodoText } from "./todo-links.js";
 
 export const TODO_TYPES = { new_design: "New design", app_change: "App change", other: "Other" };
 export const TODO_PRIORITIES = { high: "High", normal: "Normal", low: "Low" };
@@ -259,6 +260,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   }
 
   const button = (action, label, tone = "", extra = "") => `<button type="button" class="catalog-button ${tone}" data-todo-action="${action}" ${extra}>${label}</button>`;
+  const linked = (text) => linkTodoText(text, { items: data.items });
   const errorText = (message) => (message ? `<p class="catalog-error" role="alert">${escapeHtml(message)}</p>` : "");
   const picture = (path, className) => `<img class="${className}" src="${escapeHtml(todoFileUrl(path))}" alt="" loading="lazy">`;
 
@@ -287,7 +289,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   function planMarkup(item) {
     if (item.status !== "needs_ok" && !item.plan) return "";
     const waiting = item.status === "needs_ok";
-    const part = (label, value) => (value ? `<div><h4>${label}</h4><p class="todo-text">${escapeHtml(value)}</p></div>` : "");
+    const part = (label, value) => (value ? `<div><h4>${label}</h4><p class="todo-text">${linked(value)}</p></div>` : "");
     const body = item.plan ? part("What will be done", item.plan.what) + part("Not a good idea", item.plan.notAdvised) + part("Risks", item.plan.risks) : "<p>No plan was written for this.</p>";
     if (!waiting) return `<details class="todo-plan"><summary>${item.approvedAt ? `The approved plan` : "The last plan"}</summary>${body}</details>`;
     const actions = !data.me.canApprove ? "" : sendBack ? sendBackForm() : `<div class="catalog-actions">${button("approve", "Approve", "is-primary")}${button("open-send-back", "Send back")}</div>`;
@@ -305,7 +307,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   function eventMarkup(event, files = []) {
     const attached = files.filter((file) => file.commentId === event.id);
     const who = person(event.personId);
-    return `<li class="todo-event${event.kind === "change" ? " is-change" : ""}"><span class="todo-avatar" aria-hidden="true"${who?.kind === "claude" ? ' data-claude=""' : ""}>${escapeHtml((who?.name || "?")[0].toUpperCase())}</span><div><strong>${escapeHtml(personName(event.personId))}</strong> <time datetime="${escapeHtml(event.createdAt)}">${escapeHtml(formatTime(event.createdAt))}</time><p class="todo-text">${escapeHtml(event.text)}</p>${attached.length ? `<ul class="todo-files">${attached.map(fileMarkup).join("")}</ul>` : ""}</div></li>`;
+    return `<li class="todo-event${event.kind === "change" ? " is-change" : ""}"><span class="todo-avatar" aria-hidden="true"${who?.kind === "claude" ? ' data-claude=""' : ""}>${escapeHtml((who?.name || "?")[0].toUpperCase())}</span><div><strong>${escapeHtml(personName(event.personId))}</strong> <time datetime="${escapeHtml(event.createdAt)}">${escapeHtml(formatTime(event.createdAt))}</time><p class="todo-text">${event.kind === "note" ? linked(event.text) : escapeHtml(event.text)}</p>${attached.length ? `<ul class="todo-files">${attached.map(fileMarkup).join("")}</ul>` : ""}</div></li>`;
   }
 
   function detailMarkup() {
@@ -331,7 +333,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       : detailError ? `<div role="alert">${errorText(detailError)}${button("reload-detail", "Try again")}</div>` : '<p class="todo-meta" role="status">Loading comments and files...</p>';
     return `<article class="catalog-card todo-detail" aria-labelledby="todoDetailTitle">${back}${header}
       <div class="todo-form-row">${field("todoStatus", "Status", statuses, item.status)}${field("todoPriority", "Priority", Object.entries(TODO_PRIORITIES), item.priority)}${field("todoOwner", "Who has it", data.people.map((entry) => [entry.id, entry.id === data.me.id ? `${entry.name} (you)` : entry.name]), item.ownerId)}</div>
-      ${edit ? "" : `<div class="todo-details">${item.details ? `<p class="todo-text">${escapeHtml(item.details)}</p>` : '<p class="todo-meta">No details yet.</p>'}<button type="button" class="catalog-link-button" data-todo-action="edit">Edit</button></div>`}
+      ${edit ? "" : `<div class="todo-details">${item.details ? `<p class="todo-text">${linked(item.details)}</p>` : '<p class="todo-meta">No details yet.</p>'}<button type="button" class="catalog-link-button" data-todo-action="edit">Edit</button></div>`}
       ${planMarkup(item)}${check}${body}</article>`;
   }
 
@@ -385,6 +387,15 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   function focusTitle() { if (!document.querySelector("dialog[open]")) root.querySelector("#todoDetailTitle")?.focus({ preventScroll: true }); }
 
   root.addEventListener("click", (event) => {
+    const link = event.target.closest("a[data-todo-link]");
+    // Ctrl, Command, and Shift keep opening the item in a new tab or window.
+    if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      if (busy) return;
+      select(Number(link.dataset.todoLink));
+      root.querySelector(".todo-detail")?.scrollIntoView({ block: "start" });
+      return;
+    }
     const target = event.target.closest("button");
     if (!target || busy) return;
     const { todoAction, todoOpen, todoFilter, todoView } = target.dataset;

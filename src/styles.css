@@ -6567,6 +6567,8 @@ img.database-order-row-thumbnail {
 .todo-view :is(h2, h3, h4) { font-size: 1rem; }
 .todo-view h4 { font-size: 0.88rem; }
 .todo-text { white-space: pre-line; overflow-wrap: anywhere; }
+.todo-text a { color: #006764; text-decoration: underline; }
+.todo-text a:hover { text-decoration-thickness: 2px; }
 .todo-view :is(.todo-meta, .todo-events time) { color: #5b6672; font-size: 0.82rem; }
 .todo-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .todo-toolbar > label { flex: 1 1 160px; max-width: 280px; }
