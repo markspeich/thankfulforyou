@@ -62,7 +62,7 @@ function service({ items = [], settings = new Map(), alerts = [], amazonListings
     saveSetting: vi.fn(async ({ key, customizationType }) => { settings.set(key, customizationType); }),
     deleteSettings: vi.fn(async ({ keys: removed }) => { for (const key of removed) settings.delete(key); }),
   };
-  const catalogStore = { getSnapshots: async () => ({ amazon: { items: amazonListings } }), listMatches: async () => [], listDrafts: async () => [{ id: "draft-1", etsyListingId: "777777777", amazonSku: "DISCO" }] };
+  const catalogStore = { getSnapshots: async () => ({ amazon: { items: amazonListings } }), listMatches: async () => [], listDrafts: async () => [{ id: "draft-1", etsyListingId: "777777777", amazonSkus: ["DISCO"] }] };
   return { service: createAmazonAlertService({ store, catalogStore }), store, alerts, settings };
 }
 const order = (id, sku, values = {}) => ({ id, sku, hasText: false, hasColor: true, hasChoice: true, ...values, orderNumber: `111-${id}`, title: `${sku} reel`, listingId: null });

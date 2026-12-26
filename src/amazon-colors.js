@@ -1,0 +1,71 @@
+// A product that comes in colors is one Amazon main entry, which nobody can buy, and one
+// listing per color that points to it. The browser and the server share these rules.
+
+export const MAX_COLORS = 20;
+export const MAX_PHOTOS = 9;
+const SKU = /^[A-Za-z0-9._-]{1,40}$/;
+const MAX_PRICE_CENTS = 1_000_000;
+const MAX_QUANTITY = 99_999;
+
+/** The draft's colors, or null when it is a single listing. */
+export const colorsOf = (draft) => draft?.amazonProductionDetails?.colors || null;
+
+/** "Mirror Rose Gold" becomes "4648908624-MIRROR-ROSE-GOLD". */
+export function suggestSku(base, name) {
+  const start = String(base || "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 28);
+  const end = String(name || "").normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toUpperCase();
+  return end ? `${start}-${end}`.slice(0, 40).replace(/-+$/, "") : "";
+}
+
+/** The main photo first, then the shared ones. Another color's main photo is left out. */
+export function photosFor(draft, imageId) {
+  const colorPhotos = new Set((colorsOf(draft)?.items || []).map((color) => color.imageId));
+  const selected = (draft.images || []).filter((image) => image.selected);
+  return [...selected.filter((image) => image.id === imageId), ...selected.filter((image) => image.id !== imageId && !colorPhotos.has(image.id))];
+}
+const mainImageId = (draft) => (draft.images || []).find((image) => image.main)?.id || null;
+
+/** Whether any listing of this draft would get more photos than Amazon takes. */
+export function hasTooManyPhotos(draft) {
+  const colors = colorsOf(draft);
+  if (!colors) return (draft.images || []).filter((image) => image.selected).length > MAX_PHOTOS;
+  return [mainImageId(draft), ...colors.items.map((color) => color.imageId)].some((id) => photosFor(draft, id).length > MAX_PHOTOS);
+}
+
+/** What still has to be fixed before the colors can be sent. `index` is null for the group as a whole. */
+export function colorProblems(draft) {
+  const colors = colorsOf(draft);
+  if (!colors) return [];
+  const problems = [];
+  const add = (index, field, message) => problems.push({ index, field, message });
+  if (!SKU.test(colors.parentSku)) add(null, "parentSku", "Main entry: enter a SKU of up to 40 letters, numbers, dots, dashes, or underscores.");
+  if (colors.items.length < 2) add(null, "items", "Add at least two colors.");
+  const repeated = (values) => new Set(values.filter((value, index) => value && values.indexOf(value) !== index));
+  const names = repeated(colors.items.map((color) => color.name.toLowerCase()));
+  const skus = repeated([colors.parentSku, ...colors.items.map((color) => color.sku)].map((sku) => sku.toLowerCase()));
+  const photos = repeated(colors.items.map((color) => color.imageId));
+  colors.items.forEach((color, index) => {
+    const label = color.name || `Color ${index + 1}`;
+    const image = (draft.images || []).find((entry) => entry.id === color.imageId);
+    if (!color.name) add(index, "name", `${label}: enter the color's name.`);
+    else if (names.has(color.name.toLowerCase())) add(index, "name", `${label}: this color is listed twice.`);
+    if (!SKU.test(color.sku)) add(index, "sku", `${label}: enter a SKU of up to 40 letters, numbers, dots, dashes, or underscores.`);
+    else if (skus.has(color.sku.toLowerCase())) add(index, "sku", `${label}: another entry uses the same SKU.`);
+    if (!image) add(index, "imageId", `${label}: choose its main photo.`);
+    else if (photos.has(color.imageId)) add(index, "imageId", `${label}: another color uses the same main photo.`);
+    else if (!image.selected || !image.approved) add(index, "imageId", `${label}: include and approve its main photo.`);
+    if (color.priceCents !== null && !(Number.isInteger(color.priceCents) && color.priceCents >= 1 && color.priceCents <= MAX_PRICE_CENTS)) add(index, "priceCents", `${label}: enter a valid price.`);
+    if (color.quantity !== null && !(Number.isInteger(color.quantity) && color.quantity >= 1 && color.quantity <= MAX_QUANTITY)) add(index, "quantity", `${label}: enter a whole number from 1 to 99,999.`);
+  });
+  return problems;
+}
+
+/** The main entry, then each color: every Amazon listing this draft stands for. */
+export function groupEntries(draft) {
+  const colors = colorsOf(draft);
+  if (!colors) return [];
+  return [
+    { role: "parent", index: null, sku: colors.parentSku, name: "Main entry", imageId: mainImageId(draft) },
+    ...colors.items.map((color, index) => ({ role: "color", index, sku: color.sku, name: color.name || `Color ${index + 1}`, imageId: color.imageId })),
+  ];
+}

@@ -358,7 +358,7 @@ describe("Amazon change requests", () => {
     expect(store.setCustomizationCheck).not.toHaveBeenCalled();
     // A tick in the review is saved on the draft, for the signed-in person.
     expect((await call({ ...body, customizationReady: true }, service, extra)).body).toEqual({ status: "accepted", customizationCheck: check });
-    expect(store.setCustomizationCheck).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", id: "d", userId: "u", checked: true });
+    expect(store.setCustomizationCheck).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", id: "d", userId: "u", checked: true, sku: null });
     // A saved tick is enough, and keeps its own date.
     saved.customizationCheck = check;
     await call(body, service, extra);
@@ -378,7 +378,7 @@ describe("Amazon change requests", () => {
     expect((await call(body, {}, extra)).statusCode).toBe(409);
     submittedSku.mockResolvedValue("S");
     expect((await call(body, {}, extra)).body).toEqual({ customizationCheck: null });
-    expect(store.setCustomizationCheck).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", id: "d", userId: "u", checked: false });
+    expect(store.setCustomizationCheck).toHaveBeenCalledExactlyOnceWith({ workspaceId: "w", id: "d", userId: "u", checked: false, sku: null });
   });
   it.each(["submitAmazonProduction", "sendAmazonImages"])("needs the same permission for %s", async (action) => {
     const requireConfirmer = vi.fn(async () => { throw Object.assign(new Error("no"), { statusCode: 403, expose: true }); });

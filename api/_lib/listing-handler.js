@@ -12,6 +12,7 @@ import { createListingCatalogService } from "./listing-catalog-service.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
+import { colorsOf } from "../../src/amazon-colors.js";
 import { isAttributeName } from "../../src/amazon-product-details.js";
 
 function readBody(req) {
@@ -69,17 +70,24 @@ export function createListingsHandler({
         return { ...draft, ...(sandbox ? { amazonSandbox: await sandbox.describe({workspaceId,draft}) } : {}), ...(production ? { amazonProduction: await production.describe({workspaceId,draft}) } : {}) };
       };
       // The draft must be on Amazon before it can have a price and stock there.
-      const requireSubmitted = async (id) => {
+      // `priceCents`, `quantity`, and the customization tick are the color's own when the draft has colors.
+      const requireSubmitted = async (id, requestedSku = null) => {
         if (!production) throw listingError(409, "Amazon production credentials are not configured.");
         const draft = await store.getDraft({ workspaceId, id });
         if (!draft) throw listingError(404, "Listing draft not found.");
+        if (colorsOf(draft)) {
+          const color = colorsOf(draft).items.find((item) => item.sku && item.sku === requestedSku);
+          const isSent = color && (await production.sentEntries({ workspaceId, draft })).some((entry) => entry.role === "color" && entry.sku === color.sku);
+          if (!isSent) throw listingError(409, "This color has not been sent to Amazon yet. Create it first.");
+          return { draft, sku: color.sku, checkSku: color.sku, priceCents: color.priceCents ?? draft.basePriceCents, quantity: color.quantity ?? draftQuantity(draft.amazonProductionDetails), customizationCheck: draft.colorChecks?.[color.sku] || null };
+        }
         const sku = await production.submittedSku({ workspaceId, draft });
         if (!sku) throw listingError(409, "This draft has not been sent to Amazon yet. Create the listing first.");
-        return { draft, sku };
+        return { draft, sku, checkSku: null, priceCents: draft.basePriceCents, quantity: draftQuantity(draft.amazonProductionDetails), customizationCheck: draft.customizationCheck || null };
       };
       if (req.method === "GET" && req.query?.view === "amazonOffer") {
-        const { draft, sku } = await requireSubmitted(req.query.draftId);
-        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku, quantity: draftQuantity(draft.amazonProductionDetails) }), customizationCheck: draft.customizationCheck || null });
+        const { sku, quantity, customizationCheck } = await requireSubmitted(req.query.draftId, req.query.sku);
+        return res.status(200).json({ offer: await changes().getOffer({ workspaceId, userId, sku, quantity }), customizationCheck });
       }
       if (req.method === "GET" && ["amazonProductTypes", "amazonProductFields"].includes(req.query?.view)) {
         if (!production) throw listingError(409, "Amazon production credentials are not configured.");
@@ -99,7 +107,7 @@ export function createListingsHandler({
       }
       const payload = readBody(req);
       if (req.method === "PATCH") {
-        return res.status(200).json({ draft: await withSandbox(await store.updateDraft({ workspaceId, id: payload.id, revision: payload.revision, changes: payload.changes, ...(production ? { isTypeLocked: async (draft) => Boolean(await production.submittedSku({ workspaceId, draft })) } : {}) })) });
+        return res.status(200).json({ draft: await withSandbox(await store.updateDraft({ workspaceId, id: payload.id, revision: payload.revision, changes: payload.changes, ...(production ? { isTypeLocked: async (draft) => Boolean(await production.submittedSku({ workspaceId, draft })), sentEntries: (draft) => production.sentEntries({ workspaceId, draft }) } : {}) })) });
       }
       if (payload.action === "import") {
         const result = await store.runOperation({ workspaceId, sourceKey: parseEtsyListingSource(payload.source), type: "import", run: async () => {
@@ -108,6 +116,11 @@ export function createListingsHandler({
         } });
         return res.status(result.existing ? 200 : 201).json({ ...result, draft: await withSandbox(result.draft) });
       }
+      if (payload.action === "readEtsyOptions") {
+        const draft = await store.getDraft({ workspaceId, id: payload.id });
+        if (!draft) throw listingError(404, "Listing draft not found.");
+        return res.status(200).json({ options: await importer.readOptions({ workspaceId, etsyListingId: draft.etsyListingId, signal: req.signal }) });
+      }
       if (payload.action === "refreshCatalog") return res.status(200).json(await catalog().refresh({ workspaceId }));
       if (payload.action === "saveMatch") {
         const { amazonSku, choice, etsyListingId } = payload;
@@ -115,16 +128,16 @@ export function createListingsHandler({
       }
       if (payload.action === "prepareAmazonChange") return res.status(200).json(await changes().prepare({ workspaceId, userId, sku: payload.amazonSku, fields: payload.fields }));
       if (payload.action === "saveCustomizationCheck") {
-        const { draft } = await requireSubmitted(payload.id);
-        return res.status(200).json({ customizationCheck: await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: payload.checked }) });
+        const { draft, checkSku } = await requireSubmitted(payload.id, payload.sku);
+        return res.status(200).json({ customizationCheck: await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: payload.checked, sku: checkSku }) });
       }
       if (payload.action === "confirmAmazonChange") {
         const change = { workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmAmazonChange, customizationReady: payload.customizationReady };
         if (!payload.draftId) return res.status(200).json(await changes().confirm(change));
         // Offer for sale and the draft's checklist share one customization tick, so nobody is asked twice.
         await changes().requireConfirmer({ workspaceId, userId });
-        const { draft, sku } = await requireSubmitted(payload.draftId);
-        const customizationCheck = draft.customizationCheck || (payload.customizationReady === true ? await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: true }) : null);
+        const { draft, sku, checkSku, customizationCheck: saved } = await requireSubmitted(payload.draftId, payload.sku);
+        const customizationCheck = saved || (payload.customizationReady === true ? await store.setCustomizationCheck({ workspaceId, id: draft.id, userId, checked: true, sku: checkSku }) : null);
         return res.status(200).json({ ...await changes().confirm({ ...change, customizationReady: false, checkedSku: customizationCheck ? sku : null }), customizationCheck });
       }
       if (payload.action === "discardAmazonChange") return res.status(200).json(await changes().discard({ workspaceId, id: payload.id }));
@@ -150,9 +163,9 @@ export function createListingsHandler({
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({workspaceId,id:draft.id})) });
       }
       if (payload.action === "prepareAmazonOffer") {
-        const { draft, sku } = await requireSubmitted(payload.id);
+        const { draft, sku, priceCents, quantity, customizationCheck } = await requireSubmitted(payload.id, payload.sku);
         if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
-        return res.status(200).json({ offer: await changes().prepareOffer({ workspaceId, userId, sku, priceCents: draft.basePriceCents, quantity: draftQuantity(draft.amazonProductionDetails) }), customizationCheck: draft.customizationCheck || null });
+        return res.status(200).json({ offer: await changes().prepareOffer({ workspaceId, userId, sku, priceCents, quantity }), customizationCheck });
       }
       const imageAction = { previewAmazonImages: "validate_images", sendAmazonImages: "submit_images" }[payload.action];
       if (imageAction) {
@@ -160,7 +173,7 @@ export function createListingsHandler({
         const draft = await store.getDraft({ workspaceId, id: payload.id });
         if (!draft) throw listingError(404, "Listing draft not found.");
         if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
-        const { imagePreview } = await production.runImages({ workspaceId, draft, action: imageAction, confirmed: payload.confirmImages === true });
+        const { imagePreview } = await production.runImages({ workspaceId, draft, action: imageAction, confirmed: payload.confirmImages === true, sku: typeof payload.sku === "string" ? payload.sku : null });
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({ workspaceId, id: draft.id })), imagePreview });
       }
       const sandboxAction = { validateAmazonSandbox: "validate", submitAmazonSandbox: "submit", reconcileAmazonSandbox: "reconcile" }[payload.action];

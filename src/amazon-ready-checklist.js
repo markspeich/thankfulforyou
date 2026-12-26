@@ -22,14 +22,14 @@ function copyLine(draft) {
   const blank = [!draft.title.trim() && "a title", !draft.description.trim() && "a description", blankBullets && plural(blankBullets, "more bullet")].filter(Boolean);
   return { id: "copy", label: "Title, description, and five bullets", status: blank.length ? "missing" : "done", reason: blank.length ? `Add ${blank.join(", ")}.` : "", warning: titleWarning(draft.title), fix: "Go to the text" };
 }
-function photoLine(draft, serverIssues) {
+function photoLine(draft, serverIssues, tooManyPhotos) {
   const selected = draft.images.filter((image) => image.selected);
   const main = selected.filter((image) => image.main);
   const unapproved = selected.filter((image) => !image.approved).length;
   const reason = !selected.length ? "Select at least one photo."
     : main.length !== 1 ? "Choose one main photo."
       : unapproved ? `${plural(unapproved, "selected photo")} not approved yet.`
-        : selected.length > 9 ? "Select no more than nine photos." : serverIssues[0] || "";
+        : tooManyPhotos ? "Select no more than nine photos." : serverIssues[0] || "";
   return { id: "photos", label: "Main photo and approved photos", status: reason ? "missing" : "done", reason: reason || `${plural(selected.length, "photo")} selected.`, fix: "Go to the photos" };
 }
 
@@ -38,19 +38,43 @@ function photoLine(draft, serverIssues) {
  * the last check of this revision, `offer` the state of the last read from Amazon, and
  * `customizationType` undefined until it is known.
  */
-export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], details, validation = null, offer = null, customizationType }) {
+export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], tooManyPhotos = "", colors = null, colorIssues = [], details, validation = null, offer = null, customizationType }) {
   const before = [
     copyLine(draft),
     { id: "approved", label: "Copy approved", status: draft.copyApproved ? "done" : "missing", reason: draft.copyApproved ? "" : "Read the text, then approve it.", fix: "Go to the approval" },
-    photoLine(draft, photoIssues),
+    photoLine(draft, photoIssues, tooManyPhotos),
+    ...(colors ? [{ id: "colors", label: "Colors with their SKUs and photos", status: colorIssues.length ? "missing" : "done", reason: colorIssues.length ? `${colorIssues.slice(0, 3).join(" ")}${colorIssues.length > 3 ? ` And ${colorIssues.length - 3} more.` : ""}` : plural(colors.length, "color") + ".", fix: "Go to the colors" }] : []),
     { id: "details", label: "Details Amazon requires", status: details.unknown ? "unchecked" : details.issues.length ? "missing" : "done", reason: details.unknown || details.issues.slice(0, 3).join(" ") + (details.issues.length > 3 ? ` And ${details.issues.length - 3} more.` : ""), fix: "Go to the details" },
-    { id: "validated", label: "Validate with Amazon passed", ...(submitted ? { status: "done", reason: "The listing was sent to Amazon." }
+    { id: "validated", label: "Validate with Amazon passed", ...(submitted && !(colors && colors.some((color) => !color.submitted)) ? { status: "done", reason: colors ? "Every color was sent to Amazon." : "The listing was sent to Amazon." }
       : dirty ? { status: "unchecked", reason: "Save the draft, then validate it." }
         : validation?.status === "checked" ? { status: "done", reason: `Passed on ${formatTime(validation.createdAt)}.` }
           : validation && validation.status !== "running" ? { status: "missing", reason: "The last check did not pass. The attempt history shows why." }
             : { status: "unchecked", reason: "Validate the saved draft. This creates nothing." }), fix: "Go to Validate" },
   ];
 
+  if (colors) return { before, after: groupAfterLines(colors, customizationType) };
+  return { before, after: afterLines({ draft, submitted, offer, customizationType }) };
+}
+
+const WORST = ["done", "unchecked", "missing"];
+/** One line per step for the whole group: done only when every color is, and naming the ones that are not. */
+function groupAfterLines(colors, customizationType) {
+  const each = colors.map((color) => ({ name: color.name, lines: afterLines({ ...color, customizationType }) }));
+  // Without colors there is still a list to show.
+  const template = each[0]?.lines || afterLines({ draft: { images: [], customizationCheck: null }, customizationType });
+  return template.map((line, index) => {
+    const own = each.map(({ name, lines }) => ({ name, ...lines[index] }));
+    const status = own.reduce((worst, entry) => (WORST.indexOf(entry.status) > WORST.indexOf(worst) ? entry.status : worst), own.length ? "done" : "unchecked");
+    const open = own.filter((entry) => entry.status === status && status !== "done");
+    const isSame = open.length === own.length && new Set(open.map((entry) => entry.reason)).size <= 1 && !open.some((entry) => entry.problems?.length);
+    const reason = status === "done" ? line.reason.startsWith("Not needed") ? line.reason : "Every color." : isSame ? open[0]?.reason || line.reason : "";
+    const isRow = ["customization", "problems", "buyable"].includes(line.id);
+    return { ...line, status, reason, tick: false, route: null, href: "", problems: status === "done" || isSame ? [] : open.map((entry) => `${entry.name}: ${entry.problems?.length ? entry.problems.join(" ") : entry.reason}`), fix: status === "missing" ? isRow ? "Go to the colors on Amazon" : line.fix || open[0]?.fix : "" };
+  });
+}
+
+/** What is left after the listing was created, for one listing. */
+function afterLines({ draft, submitted = false, offer = null, customizationType }) {
   const live = offer?.offer?.found ? offer.offer : null;
   const waiting = !submitted ? "Create the listing first."
     : offer?.loading ? "Reading the listing from Amazon..."
@@ -77,7 +101,7 @@ export function readyLines({ draft, dirty = false, submitted = false, photoIssue
     fromAmazon({ id: "problems", label: "No problems reported by Amazon", route: live?.sku, missingLabel: "To fix", problems: live?.problems || [], fix: "Open the Amazon listing" }, live?.problems.length ? "Amazon says:" : "", "Amazon reports none."),
     fromAmazon({ id: "buyable", label: "Customers can buy it", route: live?.sku, missingLabel: "Not yet", fix: "Open the Amazon listing" }, live && !live.buyable ? "Amazon says it is not for sale yet. This can take an hour after the price is sent." : "", "Amazon says it is for sale."),
   ];
-  return { before, after };
+  return after;
 }
 
 function lineMarkup(line) {
@@ -96,7 +120,10 @@ export function readyChecklistMarkup(state) {
   const { before, after } = readyLines(state);
   const lines = [...before, ...after];
   const done = lines.filter((line) => line.status === "done").length;
-  const { submitted, offer } = state;
+  const { submitted } = state;
+  const states = state.colors ? state.colors.filter((color) => color.submitted).map((color) => color.offer) : [state.offer];
+  // The group was read when its last color was.
+  const offer = states.find((entry) => entry?.loading) || states.find((entry) => entry?.error) || states.at(-1);
   const checkedAt = offer?.offer?.checkedAt;
   return `<header><h3 id="ready-title">Ready to sell?</h3><span class="catalog-pill is-${done === lines.length ? "good" : "neutral"}">${done} of ${lines.length} done</span></header>
     <div class="ready-groups"><section aria-labelledby="ready-before"><h4 id="ready-before">Before you create the listing</h4><ul>${before.map(lineMarkup).join("")}</ul></section>

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 import { LISTING_ASSET_BUCKET, listingAssetPath, readBase64Raster, validateRasterBytes } from "./listing-assets.js";
 import { DEFAULT_LISTING_COPY_PROMPT } from "./listing-copy-prompt.js";
+import { MAX_COLORS } from "../../src/amazon-colors.js";
 import { BADGE_HOLDER, NUMBER_KEYS, TEXT_KEYS, isAttributeName, isBlank, isProductType, productTypeOf } from "../../src/amazon-product-details.js";
 
 const COPY_FIELDS = new Set(["title", "description", "bullets", "basePriceCents"]);
@@ -51,11 +52,28 @@ function normalizeAttributeAnswers(value) {
   }
   return attributes;
 }
+/** Colors can be saved unfinished. What is missing is checked before anything goes to Amazon. */
+function normalizeColors(value) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.items) || value.items.length > MAX_COLORS) throw listingError(400, `Use at most ${MAX_COLORS} colors.`);
+  const sku = (entry) => cleanText(entry, "SKU", { max: 40 });
+  return {
+    parentSku: sku(value.parentSku),
+    items: value.items.map((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw listingError(400, "The colors are invalid.");
+      const { priceCents = null, quantity = null, imageId = null } = item;
+      const name = cleanText(item.name, "color name", { max: 100 });
+      if (priceCents !== null && (!Number.isInteger(priceCents) || priceCents < 1 || priceCents > 1_000_000)) throw listingError(400, `Enter a valid price for ${name || "each color"}.`);
+      if (quantity !== null) draftQuantity({ quantity });
+      if (imageId !== null && typeof imageId !== "string") throw listingError(400, "The color photo is invalid.");
+      return { name, sku: sku(item.sku), imageId, priceCents, quantity };
+    }),
+  };
+}
 /** Badge reels need every fact. Other types can be saved unfinished, because each type needs different ones. */
 export function normalizeAmazonProductionDetails(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw listingError(400, "amazonProductionDetails is invalid.");
   const allowed = new Set([...NUMBER_KEYS, ...TEXT_KEYS]);
-  const { quantity: _quantity, productType = BADGE_HOLDER, attributes = {}, ...facts } = value;
+  const { quantity: _quantity, productType = BADGE_HOLDER, attributes = {}, colors = null, ...facts } = value;
   if (!isProductType(productType)) throw listingError(400, "The Amazon product type is invalid.");
   const allowEmpty = productType !== BADGE_HOLDER;
   if (Object.keys(facts).length !== allowed.size || Object.keys(facts).some((key) => !allowed.has(key))) throw listingError(400, "amazonProductionDetails is invalid.");
@@ -70,6 +88,7 @@ export function normalizeAmazonProductionDetails(value) {
   if (productType !== BADGE_HOLDER) details.productType = productType;
   const answers = normalizeAttributeAnswers(attributes);
   if (Object.keys(answers).length) details.attributes = answers;
+  if (colors) details.colors = normalizeColors(colors);
   return details;
 }
 export function normalizeListingChanges(changes, ownedImages = []) {
@@ -93,6 +112,15 @@ export function normalizeListingChanges(changes, ownedImages = []) {
   }
   return output;
 }
+/** What Amazon already has can't be renamed or dropped here, or the app would lose track of it. */
+function assertSentColorsKept(next, sent, current) {
+  if (!sent.length) return;
+  if (sent.some((entry) => !entry.role)) throw listingError(409, "This listing was already sent to Amazon by itself, so it can't become a color group.");
+  const nameOf = (colors, sku) => colors?.items.find((color) => color.sku === sku)?.name;
+  for (const { role, sku } of sent) {
+    if (role === "parent" ? next?.parentSku !== sku : nameOf(next, sku) === undefined || nameOf(next, sku) !== nameOf(current, sku)) throw listingError(409, `SKU ${sku} was already sent to Amazon, so it can't be renamed or removed here.`);
+  }
+}
 export function applyListingChanges(draft, changes) {
   const next = { ...draft, ...changes };
   if (Object.keys(changes).some((key) => COPY_FIELDS.has(key))) next.copyApproved = false;
@@ -104,7 +132,7 @@ export function applyListingChanges(draft, changes) {
   }
   return next;
 }
-function rowToDraft(row, assets = []) { if (!row) return null; const { customizationCheck = null, ...productionDetails } = row.amazon_production_details || {}; return { customizationCheck, id: row.id, revision: Number(row.revision), etsyListingId: row.etsy_listing_id, sourceUrl: row.source_url, sourceTitle: row.source_title, sourceDescription: row.source_description, title: row.title, description: row.description, bullets: row.bullets_json || ["", "", "", "", ""], basePriceCents: row.base_price_cents, facts: row.facts_json || {}, amazonProductionDetails: productionDetails, warnings: row.warnings_json || [], images: assets.map((asset) => ({ id: asset.id, url: asset.delivery_url || null, sourceUrl: asset.source_url || null, kind: asset.kind, alt: asset.alt || "", selected: asset.selected, main: asset.main, approved: asset.approved })), copyApproved: row.copy_approved, createdAt: row.created_at, updatedAt: row.updated_at }; }
+function rowToDraft(row, assets = []) { if (!row) return null; const { customizationCheck = null, colorChecks = {}, ...productionDetails } = row.amazon_production_details || {}; return { customizationCheck, colorChecks, id: row.id, revision: Number(row.revision), etsyListingId: row.etsy_listing_id, sourceUrl: row.source_url, sourceTitle: row.source_title, sourceDescription: row.source_description, title: row.title, description: row.description, bullets: row.bullets_json || ["", "", "", "", ""], basePriceCents: row.base_price_cents, facts: row.facts_json || {}, amazonProductionDetails: productionDetails, warnings: row.warnings_json || [], images: assets.map((asset) => ({ id: asset.id, url: asset.delivery_url || null, sourceUrl: asset.source_url || null, kind: asset.kind, alt: asset.alt || "", selected: asset.selected, main: asset.main, approved: asset.approved })), copyApproved: row.copy_approved, createdAt: row.created_at, updatedAt: row.updated_at }; }
 async function loadAssets(supabase, draftId) { const { data, error } = await supabase.from("listing_assets").select("*").eq("draft_id", draftId).order("source_rank", { ascending: true }); if (error) throw error; return Promise.all((data || []).map(async (asset) => { const { data: signed, error: signedError } = await supabase.storage.from(asset.storage_bucket).createSignedUrl(asset.storage_path, 3600); if (signedError) throw signedError; return { ...asset, delivery_url: signed?.signedUrl || null }; })); }
 export function createListingStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString(), randomUUID = crypto.randomUUID } = {}) {
   async function cleanupUnreferenced(paths) {
@@ -205,22 +233,29 @@ export function createListingStore({ supabase = createSupabaseAdminClient(), now
         throw error;
       }
     },
-    async updateDraft({ workspaceId, id, revision, changes, internalWarnings = null, isTypeLocked = async () => false }) { const current = await getDraft({ workspaceId, id }); if (!current) throw listingError(404, "Listing draft not found."); if (Number(revision) !== current.revision) throw listingError(409, "This draft changed. Reload it and try again."); const normalized = normalizeListingChanges(changes, current.images); if (normalized.amazonProductionDetails && productTypeOf(normalized.amazonProductionDetails) !== productTypeOf(current.amazonProductionDetails) && await isTypeLocked(current)) throw listingError(409, "This listing was already sent to Amazon, so its product type can't change here."); const next = applyListingChanges(current, normalized); const { data: applied, error } = await supabase.rpc("update_listing_draft_atomic_v2", { p_workspace_id: workspaceId, p_draft_id: id, p_revision: current.revision, p_title: next.title, p_description: next.description, p_bullets: next.bullets, p_base_price_cents: next.basePriceCents, p_copy_approved: next.copyApproved, p_amazon_production_details: { ...next.amazonProductionDetails, ...(current.customizationCheck ? { customizationCheck: current.customizationCheck } : {}) }, p_images: normalized.images ? next.images.map(({ id: imageId, selected, main, approved }) => ({ id: imageId, selected, main, approved })) : null, p_warnings: internalWarnings }); if (error) throw error; if (!applied) throw listingError(409, "This draft changed. Reload it and try again."); return getDraft({ workspaceId, id }); },
+    async updateDraft({ workspaceId, id, revision, changes, internalWarnings = null, isTypeLocked = async () => false, sentEntries = async () => [] }) { const current = await getDraft({ workspaceId, id }); if (!current) throw listingError(404, "Listing draft not found."); if (Number(revision) !== current.revision) throw listingError(409, "This draft changed. Reload it and try again."); const normalized = normalizeListingChanges(changes, current.images); if (normalized.amazonProductionDetails && productTypeOf(normalized.amazonProductionDetails) !== productTypeOf(current.amazonProductionDetails) && await isTypeLocked(current)) throw listingError(409, "This listing was already sent to Amazon, so its product type can't change here."); if (normalized.amazonProductionDetails && JSON.stringify(normalized.amazonProductionDetails.colors) !== JSON.stringify(current.amazonProductionDetails.colors)) assertSentColorsKept(normalized.amazonProductionDetails.colors, await sentEntries(current), current.amazonProductionDetails.colors); const next = applyListingChanges(current, normalized); const { data: applied, error } = await supabase.rpc("update_listing_draft_atomic_v2", { p_workspace_id: workspaceId, p_draft_id: id, p_revision: current.revision, p_title: next.title, p_description: next.description, p_bullets: next.bullets, p_base_price_cents: next.basePriceCents, p_copy_approved: next.copyApproved, p_amazon_production_details: { ...next.amazonProductionDetails, ...(current.customizationCheck ? { customizationCheck: current.customizationCheck } : {}), ...(Object.keys(current.colorChecks).length ? { colorChecks: current.colorChecks } : {}) }, p_images: normalized.images ? next.images.map(({ id: imageId, selected, main, approved }) => ({ id: imageId, selected, main, approved })) : null, p_warnings: internalWarnings }); if (error) throw error; if (!applied) throw listingError(409, "This draft changed. Reload it and try again."); return getDraft({ workspaceId, id }); },
     // The "Customization done in Seller Central" tick. It is kept with the Amazon details but is not part of
     // the listing, so it leaves the revision alone and a passed validation stays valid.
-    async setCustomizationCheck({ workspaceId, id, userId, checked }) {
+    async setCustomizationCheck({ workspaceId, id, userId, checked, sku = null }) {
       if (typeof checked !== "boolean") throw listingError(400, "Tick or clear the customization box.");
       const read = await supabase.from("listing_drafts").select("amazon_production_details, revision").eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
       if (read.error) throw read.error;
       if (!read.data) throw listingError(404, "Listing draft not found.");
-      const { customizationCheck: saved = null, ...details } = read.data.amazon_production_details || {};
+      // Each color has its own customization in Seller Central, so each has its own tick.
+      const { customizationCheck: single = null, colorChecks = {}, ...details } = read.data.amazon_production_details || {};
+      const saved = sku ? colorChecks[sku] || null : single;
       if (Boolean(saved) === checked) return saved;
+      const withChecks = (check) => {
+        const colors = Object.fromEntries(Object.entries({ ...colorChecks, ...(sku ? { [sku]: check } : {}) }).filter(([, entry]) => entry));
+        const one = sku ? single : check;
+        return { ...(one ? { customizationCheck: one } : {}), ...(Object.keys(colors).length ? { colorChecks: colors } : {}) };
+      };
       let customizationCheck = null;
       if (checked) {
         const { data } = await supabase.auth.admin.getUserById(userId);
         customizationCheck = { userId, by: data?.user?.email || "", at: now() };
       }
-      const { data, error } = await supabase.from("listing_drafts").update({ amazon_production_details: { ...details, ...(checked ? { customizationCheck } : {}) } })
+      const { data, error } = await supabase.from("listing_drafts").update({ amazon_production_details: { ...details, ...withChecks(customizationCheck) } })
         .eq("workspace_id", workspaceId).eq("id", id).eq("revision", read.data.revision).select("id").maybeSingle();
       // The database locks a draft while a request to Amazon is running.
       if (error?.code === "P0001") throw listingError(409, "A request to Amazon is still running for this draft. Wait a moment, then try again.");

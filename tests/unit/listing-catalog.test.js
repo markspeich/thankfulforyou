@@ -6,7 +6,7 @@ const MARKETPLACE = "ATVPDKIKX0DER";
 const etsy = (listingId, skus, title = `Etsy ${listingId}`) => ({ listingId, title, skus, imageUrl: null });
 const amazon = (sku, values = {}) => ({ sku, asin: null, title: `Amazon ${sku}`, buyable: true, regularPriceCents: 1999, salePriceCents: null, saleStartsAt: null, saleEndsAt: null, quantity: 5, fulfilledByAmazon: false, issues: [], ...values });
 const product = (sku, productId = `p-${sku}`) => ({ productId, sku, name: `Product ${sku}` });
-const draft = (id, etsyListingId, values = {}) => ({ id, etsyListingId, title: `Draft ${id}`, amazonSku: null, submitted: false, ...values });
+const draft = (id, etsyListingId, values = {}) => ({ id, etsyListingId, title: `Draft ${id}`, amazonSkus: [], submitted: false, ...values });
 const byKey = (rows) => Object.fromEntries(rows.map((row) => [row.key, row]));
 
 describe("catalog rows", () => {
@@ -63,7 +63,7 @@ describe("catalog rows", () => {
   });
   it("links app drafts to their Etsy listing and to the Amazon SKU they created", () => {
     const etsyListings = [etsy("1", ["E"]), etsy("2", [])];
-    const rows = byKey(buildCatalogRows({ etsyListings, amazonListings: [amazon("TFY-d1")], drafts: [draft("d1", "1", { amazonSku: "TFY-d1" }), draft("d2", "2", { submitted: true }), draft("d3", "999")] }));
+    const rows = byKey(buildCatalogRows({ etsyListings, amazonListings: [amazon("TFY-d1")], drafts: [draft("d1", "1", { amazonSkus: ["TFY-d1"] }), draft("d2", "2", { submitted: true }), draft("d3", "999")] }));
     expect(rows["amazon:TFY-d1"]).toMatchObject({ etsy: { listingId: "1" }, draft: { id: "d1" }, matchState: "automatic" });
     expect(rows["etsy:2"].draft).toEqual({ id: "d2", submitted: true });
     // The Etsy listing ended, but the draft must stay reachable.

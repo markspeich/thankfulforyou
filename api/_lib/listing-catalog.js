@@ -176,11 +176,13 @@ function createGroups() {
   return { find, join: (a, b) => { parents.set(find(a), find(b)); } };
 }
 
+const draftsByAmazonSku = (drafts) => new Map(drafts.flatMap((draft) => draft.amazonSkus.map((sku) => [sku, draft])));
+
 /** Finds the Etsy listing behind a SKU. The order of the checks is described at buildCatalogRows. */
 export function createEtsyLinker({ etsyListings = [], drafts = [], matches = [] }) {
   const etsyIds = new Set(etsyListings.map((listing) => listing.listingId));
   const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
-  const draftBySku = new Map(drafts.filter((draft) => draft.amazonSku).map((draft) => [draft.amazonSku, draft]));
+  const draftBySku = draftsByAmazonSku(drafts);
   const listingIdsBySku = new Map();
   for (const listing of etsyListings) for (const sku of listing.skus) listingIdsBySku.set(sku, [...(listingIdsBySku.get(sku) || []), listing.listingId]);
   return (sku) => {
@@ -204,7 +206,7 @@ export function createEtsyLinker({ etsyListings = [], drafts = [], matches = [] 
 export function buildCatalogRows({ products = [], etsyListings = [], amazonListings = [], drafts = [], matches = [], etsyComplete = true, now = new Date() }) {
   const etsyById = new Map(etsyListings.map((listing) => [listing.listingId, listing]));
   const matchBySku = new Map(matches.map((match) => [match.amazonSku, match]));
-  const draftBySku = new Map(drafts.filter((draft) => draft.amazonSku).map((draft) => [draft.amazonSku, draft]));
+  const draftBySku = draftsByAmazonSku(drafts);
   const draftByListing = new Map(drafts.map((draft) => [draft.etsyListingId, draft]));
 
   const groups = createGroups();
