@@ -30,7 +30,7 @@ export function claudeTurns(events, people) {
 /**
  * The Claude to alert about a saved change, or null. Whatever a person does to a Claude's
  * item counts. Another Claude only counts when it hands the item over, and only a few times
- * in a row, so the two can never keep each other busy.
+ * in a row, so Claudes can never keep each other busy.
  */
 export function whoToAlert({ me, ownerBefore, item, people }) {
   const owner = people.find((person) => person.id === item.ownerId);
