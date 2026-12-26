@@ -69,3 +69,13 @@ export function groupEntries(draft) {
     ...colors.items.map((color, index) => ({ role: "color", index, sku: color.sku, name: color.name || `Variation ${index + 1}`, imageId: color.imageId })),
   ];
 }
+
+/** Why a photo can't be deleted from the draft yet, or an empty text. */
+export function photoDeletionProblem(draft, imageId) {
+  const image = (draft.images || []).find((entry) => entry.id === imageId);
+  if (!image) return "That photo is not in this draft any more. Reload the draft.";
+  if (draft.images.length < 2) return "This is the last photo of the listing, so it can't be deleted.";
+  if (image.main) return "This is the main image. Choose another main image, approve it, and save the draft. Then delete this one.";
+  const names = (colorsOf(draft)?.items || []).flatMap((color, index) => (color.imageId === imageId ? [color.name || `Variation ${index + 1}`] : []));
+  return names.length ? `This is the main photo of ${names.join(", ")}. Choose another main photo there and save the draft. Then delete this one.` : "";
+}

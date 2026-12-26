@@ -73,6 +73,25 @@ describe("listing draft persistence", () => {
     await store.updateDraft({workspaceId,id:draft.id,revision:1,changes:{title:"Revised"}});
     await expect(attempts.claim({workspaceId,draftId:draft.id,revision:2,hash:"hash",action:"submit"})).rejects.toMatchObject({statusCode:409});
   });
+  it("deletes uploaded photos for good, and keeps deleted Etsy photos to put back", async () => {
+    const bytes = Buffer.from(png.dataBase64, "base64");
+    const { draft } = await store.importDraft({ workspaceId, etsyShopId: "shop", etsyListingId: randomUUID(), source: { title: "Photos", description: "", images: [{ bytes, mimeType: "image/png", main: true }, { bytes, mimeType: "image/png" }] } });
+    const [main, etsy] = draft.images;
+    const withUpload = await store.uploadAsset({ workspaceId, draftId: draft.id, revision: draft.revision, file: png });
+    const uploaded = withUpload.images.find((image) => image.kind === "uploaded");
+    const { storage_path: path } = must(await admin.from("listing_assets").select("storage_path").eq("id", uploaded.id).single());
+    const remove = (current, imageId) => store.deleteAsset({ workspaceId, draftId: draft.id, revision: current.revision, imageId, isOffAmazon: true });
+    await expect(remove(withUpload, main.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(remove(draft, uploaded.id)).rejects.toMatchObject({ statusCode: 409 });
+    const without = await remove(withUpload, uploaded.id);
+    expect(without.images.map((image) => image.id)).toEqual([main.id, etsy.id]);
+    expect((await admin.storage.from("listing-draft-assets").download(path)).error).not.toBeNull();
+    const removed = await remove(without, etsy.id);
+    expect(removed.images.map((image) => image.id)).toEqual([main.id]);
+    expect(removed.etsyPhotos).toEqual([expect.objectContaining({ id: main.id, removed: false }), expect.objectContaining({ id: etsy.id, removed: true })]);
+    const restored = await store.restoreAsset({ workspaceId, draftId: draft.id, revision: removed.revision, imageId: etsy.id });
+    expect(restored.images.find((image) => image.id === etsy.id)).toMatchObject({ selected: false, main: false, approved: false });
+  });
   it("preserves manual edits when the same Etsy listing is imported again", async () => {
     const draft = await createDraft();
     await store.updateDraft({ workspaceId, id: draft.id, revision: draft.revision, changes: { title: "Manually edited" } });

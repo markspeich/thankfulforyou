@@ -9,6 +9,7 @@ import {createProductionAttemptStore} from './listing-amazon-production-store.js
 import {createAmazonProductionClient,hasAmazonProductionConfig} from './amazon-production-client.js';
 import {applyRequirements,describeRequirements} from './amazon-product-requirements.js';
 import {colorProblems,colorsOf,groupEntries,photosFor} from '../../src/amazon-colors.js';
+import {createListingPhotoRemoval,pendingPhotos,shownPhotos} from './listing-photo-removal.js';
 import {requiredAttributes} from './amazon-schema-rules.js';
 import {BADGE_HOLDER,detailProblems,isProductType,productTypeLabel,productTypeOf} from '../../src/amazon-product-details.js';
 const MARKETPLACE='ATVPDKIKX0DER';
@@ -99,7 +100,7 @@ function usableProductDefinitions(definitions,payload){
  return Boolean(attributes&&typeof attributes==='object'&&!Array.isArray(attributes)&&Array.isArray(definitions.attributeNames)
   &&Object.entries(attributes).every(([name,value])=>Array.isArray(value)&&value.length&&definitions.attributeNames.includes(name)));
 }
-export function createListingAmazonProductionService({attempts=createProductionAttemptStore(),client=null,configured=()=>hasAmazonProductionConfig(process.env),sellerId=()=>process.env.AMAZON_PRODUCTION_SELLER_ID,imageDelivery=createAmazonImageDelivery(),getEtsySkus=context=>createListingCatalogStore().getEtsySkus(context)}={}){
+export function createListingAmazonProductionService({attempts=createProductionAttemptStore(),client=null,configured=()=>hasAmazonProductionConfig(process.env),sellerId=()=>process.env.AMAZON_PRODUCTION_SELLER_ID,imageDelivery=createAmazonImageDelivery(),getEtsySkus=context=>createListingCatalogStore().getEtsySkus(context),fetchPhoto=null}={}){
  const localIssues=draft=>buildProductionPayload(draft).issues.filter(issue=>!imageDelivery.configured()||!publicImageIssue(issue));
  const api=()=>client||createAmazonProductionClient({env:process.env});
  // The Etsy SKU, or the Etsy listing ID when the listing has none. Once sent, the SKU is fixed.
@@ -155,21 +156,25 @@ export function createListingAmazonProductionService({attempts=createProductionA
   let status='failed',remoteIssues=[],result={},imagePreview=null,sending=false;
   try{
    const amazon=api();
-   const live=normalizeAmazonDetail(await amazon.read({sku})||{});
+   const item=await amazon.read({sku})||{};const live=normalizeAmazonDetail(item);
    if(!live.sku||!live.productType)throw listingError(409,`Amazon did not return SKU ${sku}, so its photos cannot be changed. Check the listing in Seller Central.`);
    let staged;
    try{staged=await imageDelivery.prepare({workspaceId,draft});}catch{throw listingError(422,'Image delivery failed. Check the cloud delivery bucket configuration and selected approved images, then try again.');}
    const images=photos.map(photo=>staged.images.find(i=>i.id===photo.id)?.url);
    if(images.some(url=>!isPublicImageUrl(url)))throw listingError(422,'The selected images have no public download link, so Amazon cannot read them.');
    sending=action==='submit_images';
-   const response=await(sending?amazon.submitImages:amazon.previewImages)({sku,productType:live.productType,images});
+   // Deleting a photo leaves an empty position, so the ones after it are further back than their number.
+   const shown=shownPhotos(item,pendingPhotos(await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId(),limit:400}),sku).pending);
+   const clearedPositions=shown.slice(0,images.length).map(photo=>photo.position).filter(position=>position>=images.length);
+   const current=shown.length?shown.map(photo=>photo.url).filter(Boolean):live.images;
+   const response=await(sending?amazon.submitImages:amazon.previewImages)({sku,productType:live.productType,images,...(clearedPositions.length?{clearedPositions}:{})});
    remoteIssues=response.issues||[];
    result={status:response.status||null,sku,submissionId:response.submissionId||null,requestId:response.requestId||null,imageIds:photos.map(i=>i.id),previousImages:live.images};
    // Problems elsewhere on the listing do not stop a photo update.
    if(response.status==='INVALID'||remoteIssues.some(i=>i.severity==='ERROR'&&isImageIssue(i)))status='invalid';
    else if(['ACCEPTED','VALID'].includes(response.status))status=sending?'accepted':'checked';
    else {status=sending?'unknown':'failed';remoteIssues=[...remoteIssues,{code:'UNEXPECTED_STATUS',severity:'ERROR',message:'Unexpected Amazon response. Check the photos on Amazon before sending them again.'}];}
-   if(status==='checked')imagePreview={sku,current:live.images,next:photos.map((photo,index)=>({id:photo.id,url:images[index]}))};
+   if(status==='checked')imagePreview={sku,current,next:photos.map((photo,index)=>({id:photo.id,url:images[index]}))};
   }catch(error){status=sending&&error.uncertain!==false?'unknown':'failed';remoteIssues=[{code:status==='unknown'?'UNCERTAIN_SUBMISSION':'PRODUCTION_REQUEST_FAILED',severity:'ERROR',message:error.expose?error.message:'The Amazon photo request failed. Try again in a few minutes.'}];}
   await attempts.finish({workspaceId,id:claim.id,status,issues:remoteIssues,result});
   return {imagePreview};
@@ -193,7 +198,8 @@ export function createListingAmazonProductionService({attempts=createProductionA
   const requirements=describeRequirements(await api().definitions({productType}),{include:[...include,...refused],payload:buildProductionPayload(target).payload,details:target.amazonProductionDetails});
   return colors?withoutVariationFields(requirements):requirements;
  }
- return {configured,describe,runImages,submittedSku,sentEntries,suggestProductTypes,describeProductType,async run({workspaceId,draft:savedDraft,action,confirmed=false,sku:requestedSku=null}){
+ const photoRemoval=createListingPhotoRemoval({attempts,api,sellerId,imageDelivery,...(fetchPhoto?{fetchPhoto}:{})});
+ return {configured,describe,runImages,photoRemoval,submittedSku,sentEntries,suggestProductTypes,describeProductType,async run({workspaceId,draft:savedDraft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
   if(!['validate','submit','reconcile'].includes(action))throw listingError(400,'Unsupported production action.');
   if(action==='submit'&&confirmed!==true)throw listingError(400,'Confirm creation of a real Amazon product-only listing.');
@@ -240,7 +246,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
     remoteIssues=remoteIssues.map(issue=>isLinkError(issue)?{...issue,severity:'WARNING',message:`${issue.message} Amazon checks this again when the variation is sent, after the main entry exists.`}:issue);
     if(previewStatus==='INVALID'&&!remoteIssues.some(i=>i.severity==='ERROR'))previewStatus='VALID';
    }
-   result={productType:payload.productType,status:response?.status||null,sku:response?.sku||null,submissionId:response?.submissionId||null,requestId:response?.requestId||null};
+   result={productType:payload.productType,status:response?.status||null,sku:response?.sku||null,submissionId:response?.submissionId||null,requestId:response?.requestId||null,...(action==='submit'?{imageIds:selectAmazonPhotos(draft).photos.map(i=>i.id)}:{})};
    if(action==='reconcile'){
     const summary=response?.summaries?.find(s=>s.marketplaceId===MARKETPLACE);
     const states=summary?.status;

@@ -132,7 +132,9 @@ export function applyListingChanges(draft, changes) {
   }
   return next;
 }
-function rowToDraft(row, assets = []) { if (!row) return null; const { customizationCheck = null, colorChecks = {}, ...productionDetails } = row.amazon_production_details || {}; return { customizationCheck, colorChecks, id: row.id, revision: Number(row.revision), etsyListingId: row.etsy_listing_id, sourceUrl: row.source_url, sourceTitle: row.source_title, sourceDescription: row.source_description, title: row.title, description: row.description, bullets: row.bullets_json || ["", "", "", "", ""], basePriceCents: row.base_price_cents, facts: row.facts_json || {}, amazonProductionDetails: productionDetails, warnings: row.warnings_json || [], images: assets.map((asset) => ({ id: asset.id, url: asset.delivery_url || null, sourceUrl: asset.source_url || null, kind: asset.kind, alt: asset.alt || "", selected: asset.selected, main: asset.main, approved: asset.approved })), copyApproved: row.copy_approved, createdAt: row.created_at, updatedAt: row.updated_at }; }
+const assetToImage = (asset) => ({ id: asset.id, url: asset.delivery_url || null, sourceUrl: asset.source_url || null, kind: asset.kind, alt: asset.alt || "", selected: asset.selected, main: asset.main, approved: asset.approved });
+// `images` are the photos for Amazon. `etsyPhotos` also has the Etsy photos someone removed from them.
+function rowToDraft(row, assets = []) { if (!row) return null; const { customizationCheck = null, colorChecks = {}, ...productionDetails } = row.amazon_production_details || {}; return { customizationCheck, colorChecks, id: row.id, revision: Number(row.revision), etsyListingId: row.etsy_listing_id, sourceUrl: row.source_url, sourceTitle: row.source_title, sourceDescription: row.source_description, title: row.title, description: row.description, bullets: row.bullets_json || ["", "", "", "", ""], basePriceCents: row.base_price_cents, facts: row.facts_json || {}, amazonProductionDetails: productionDetails, warnings: row.warnings_json || [], images: assets.filter((asset) => !asset.removed_at).map(assetToImage), etsyPhotos: assets.filter((asset) => asset.kind === "original").map((asset) => ({ id: asset.id, url: asset.delivery_url || null, removed: Boolean(asset.removed_at) })), copyApproved: row.copy_approved, createdAt: row.created_at, updatedAt: row.updated_at }; }
 async function loadAssets(supabase, draftId) { const { data, error } = await supabase.from("listing_assets").select("*").eq("draft_id", draftId).order("source_rank", { ascending: true }); if (error) throw error; return Promise.all((data || []).map(async (asset) => { const { data: signed, error: signedError } = await supabase.storage.from(asset.storage_bucket).createSignedUrl(asset.storage_path, 3600); if (signedError) throw signedError; return { ...asset, delivery_url: signed?.signedUrl || null }; })); }
 export function createListingStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString(), randomUUID = crypto.randomUUID } = {}) {
   async function cleanupUnreferenced(paths) {
@@ -264,6 +266,40 @@ export function createListingStore({ supabase = createSupabaseAdminClient(), now
       return customizationCheck;
     },
     async prepareAsset({ workspaceId, draftId, revision, imageId, prepare }) { const draft = await getDraft({ workspaceId, id: draftId }); if (!draft) throw listingError(404, "Listing draft not found."); if (Number(revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again."); const { data: source, error: sourceError } = await supabase.from("listing_assets").select("*").eq("workspace_id", workspaceId).eq("draft_id", draftId).eq("id", imageId).maybeSingle(); if (sourceError) throw sourceError; if (!source) throw listingError(404, "Listing image not found."); const { data: downloaded, error: downloadError } = await supabase.storage.from(source.storage_bucket).download(source.storage_path); if (downloadError) throw downloadError; const prepared = await prepare({ bytes: Buffer.from(await downloaded.arrayBuffer()), mimeType: source.mime_type }); const image = validateRasterBytes({ bytes: prepared.bytes, mimeType: prepared.mimeType }); const id = randomUUID(), storagePath = listingAssetPath({ workspaceId, draftId, extension: image.extension, id }); const { error: uploadError } = await supabase.storage.from(LISTING_ASSET_BUCKET).upload(storagePath, image.bytes, { contentType: image.mimeType, cacheControl: "31536000", upsert: false }); if (uploadError) throw uploadError; const { data: added, error: assetError } = await supabase.rpc("add_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset: { id, kind: "prepared", sourceUrl: "", storageBucket: LISTING_ASSET_BUCKET, storagePath, mimeType: image.mimeType, byteSize: image.bytes.length, width: image.width, height: image.height, sourceRank: source.source_rank, alt: source.alt || "", selected: true, main: false } }); if (assetError || !added) { await cleanupUnreferenced([storagePath]); if (assetError) throw assetError; throw listingError(409, "This draft changed. Reload it and try again."); } return getDraft({ workspaceId, id: draftId }); },
+    /** Every photo file of a draft, each turned into what `read` returns, a few at a time because they are large. */
+    async readAssetFiles({ workspaceId, draftId, read }) {
+      const { data, error } = await supabase.from("listing_assets").select("*").eq("workspace_id", workspaceId).eq("draft_id", draftId).order("source_rank", { ascending: true });
+      if (error) throw error;
+      const results = [];
+      for (let start = 0; start < data.length; start += 4) {
+        results.push(...await Promise.all(data.slice(start, start + 4).map(async (asset) => {
+          const { data: file, error: fileError } = await supabase.storage.from(asset.storage_bucket).download(asset.storage_path);
+          if (fileError || !file) throw listingError(502, "Unable to read a photo of this draft. Nothing was changed. Try again.");
+          return read({ id: asset.id, createdAt: asset.created_at, bytes: Buffer.from(await file.arrayBuffer()) });
+        })));
+      }
+      return results;
+    },
+    /** Deletes an uploaded or prepared photo for good, or takes an Etsy photo out of the photos for Amazon. */
+    async deleteAsset({ workspaceId, draftId, revision, imageId, isOffAmazon }) {
+      const { data, error } = await supabase.rpc("delete_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset_id: imageId, p_off_amazon: isOffAmazon });
+      if (error?.code === "P0001") throw listingError(409, error.message);
+      if (error) throw error;
+      if (!data) throw listingError(409, "This draft changed. Reload it and try again.");
+      if (data.kind !== "original") {
+        // The photo is gone from the draft either way; a file left behind is not shown anywhere.
+        const { error: fileError } = await supabase.storage.from(data.storageBucket).remove([data.storagePath]);
+        if (fileError) console.error("Listing photo file was not deleted", fileError.name || "Error");
+      }
+      return getDraft({ workspaceId, id: draftId });
+    },
+    async restoreAsset({ workspaceId, draftId, revision, imageId }) {
+      const { data, error } = await supabase.rpc("restore_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset_id: imageId });
+      if (error?.code === "P0001") throw listingError(409, error.message);
+      if (error) throw error;
+      if (!data) throw listingError(409, "This draft changed. Reload it and try again.");
+      return getDraft({ workspaceId, id: draftId });
+    },
     async uploadAsset({ workspaceId, draftId, revision, file }) { const draft = await getDraft({ workspaceId, id: draftId }); if (!draft) throw listingError(404, "Listing draft not found."); if (Number(revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again."); const image = readBase64Raster(file); const id = randomUUID(); const storagePath = listingAssetPath({ workspaceId, draftId, extension: image.extension, id }); const { error: uploadError } = await supabase.storage.from(LISTING_ASSET_BUCKET).upload(storagePath, image.bytes, { contentType: image.mimeType, cacheControl: "31536000", upsert: false }); if (uploadError) throw uploadError; const { data: added, error: assetError } = await supabase.rpc("add_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset: { id, kind: "uploaded", sourceUrl: "", storageBucket: LISTING_ASSET_BUCKET, storagePath, mimeType: image.mimeType, byteSize: image.bytes.length, width: image.width, height: image.height, sourceRank: draft.images.length, alt: "", selected: true, main: !draft.images.some((item) => item.main) } }); if (assetError || !added) { await cleanupUnreferenced([storagePath]); if (assetError) throw assetError; throw listingError(409, "This draft changed. Reload it and try again."); } return getDraft({ workspaceId, id: draftId }); },
   };
 }

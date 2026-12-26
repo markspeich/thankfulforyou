@@ -30,6 +30,30 @@ describe("listing preparation API", () => {
     res = response(); await handler({ method: "PATCH", body: { id: "draft-1", revision: 3, changes: {} } }, res);
     expect(res.statusCode).toBe(200);
   });
+  it("deletes a photo only after Amazon is clear, and lets only confirmers take it off Amazon", async () => {
+    const [main, other] = ["1", "2"].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+    const photos = { ...draft, images: [{ id: main, main: true }, { id: other }] };
+    const photoRemoval = { describe: vi.fn(async () => [{ sku: "S", state: "check" }]), run: vi.fn(async () => ({ onAmazon: true })), assertOffAmazon: vi.fn() };
+    const store = { ...deps.store, getDraft: vi.fn(async () => photos), deleteAsset: vi.fn(async () => photos), restoreAsset: vi.fn(async () => photos), readAssetFiles: vi.fn() };
+    const changeService = { requireConfirmer: vi.fn() };
+    const handler = createListingsHandler({ ...deps, store, changeService, productionService: { configured: () => true, describe: vi.fn(), photoRemoval } });
+    const post = async (body) => { const res = response(); await handler({ method: "POST", body: { id: "draft-1", revision: 3, imageId: other, ...body } }, res); return res; };
+    expect((await post({ action: "checkPhotoRemoval" })).body.listings).toHaveLength(1);
+    expect((await post({ action: "checkPhotoRemoval", sku: "S" })).body.removal.onAmazon).toBe(true);
+    expect(changeService.requireConfirmer).not.toHaveBeenCalled();
+    changeService.requireConfirmer.mockRejectedValueOnce(Object.assign(new Error("Not allowed."), { statusCode: 403, expose: true }));
+    expect((await post({ action: "sendPhotoRemoval", sku: "S", confirmRemoval: true })).statusCode).toBe(403);
+    expect(photoRemoval.run).toHaveBeenCalledTimes(1);
+    expect((await post({ action: "deleteImage" })).statusCode).toBe(400);
+    expect((await post({ action: "deleteImage", imageId: main, confirmDelete: true })).statusCode).toBe(409);
+    expect((await post({ action: "deleteImage", revision: 2, confirmDelete: true })).statusCode).toBe(409);
+    photoRemoval.assertOffAmazon.mockRejectedValueOnce(Object.assign(new Error("Still on Amazon."), { statusCode: 409, expose: true }));
+    expect((await post({ action: "deleteImage", confirmDelete: true })).statusCode).toBe(409);
+    expect(store.deleteAsset).not.toHaveBeenCalled();
+    expect((await post({ action: "deleteImage", confirmDelete: true })).statusCode).toBe(200);
+    expect(store.deleteAsset).toHaveBeenCalledWith({ workspaceId: "workspace-1", draftId: "draft-1", revision: 3, imageId: other, isOffAmazon: true });
+    expect((await post({ action: "restoreImage" })).statusCode).toBe(200);
+  });
   it("does not expose draft data before authenticating", async () => {
     deps.resolveAuth.mockRejectedValue(Object.assign(new Error("Authentication required."), { statusCode: 401, expose: true }));
     const res = response();

@@ -6582,6 +6582,17 @@ img.database-order-row-thumbnail {
   .color-fields :is(label, .photo-picker-field), .color-fields label:nth-child(-n + 2) { grid-column: span 6; }
 }
 .amazon-photo-dialog { width: min(760px, calc(100vw - 32px)); }
+.listings-image .listings-image-delete { border: 1px solid #b42318; background: #fff; color: #b42318; box-shadow: none; }
+.listings-image .listings-image-delete:hover:not(:disabled) { background: #fef3f2; color: #b42318; }
+.listings-source-photo { display: grid; align-content: start; gap: 6px; }
+.listings-source-photo.is-removed img { opacity: 0.5; }
+.listings-source-photo span { color: var(--muted); font-size: 0.8rem; }
+.photo-delete-target { display: flex; align-items: flex-start; gap: 16px; }
+.photo-delete-target img { display: block; width: 110px; aspect-ratio: 1; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; background: #fff; object-fit: contain; }
+.photo-delete-target p { margin: 0 0 8px; color: #34454f; line-height: 1.45; }
+.photo-delete-dialog .amazon-photo-sets h3:not(:first-child) { margin-top: 14px; }
+.photo-delete-dialog { max-height: calc(100dvh - 24px); }
+@media (max-width: 620px) { .photo-delete-target { gap: 12px; } .photo-delete-target img { width: 72px; } .photo-delete-dialog .amazon-photo-sets { max-height: 32dvh; } }
 .amazon-photo-sets { display: grid; gap: 16px; max-height: min(56vh, 520px); overflow-y: auto; }
 .amazon-photo-sets h3 { margin: 0 0 8px; font-size: 0.95rem; }
 .amazon-photo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }

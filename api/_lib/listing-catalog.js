@@ -124,10 +124,18 @@ function attributeText(value) {
   return fields.map(([key, entry]) => { const shown = attributeText(entry); return shown ? `${key.replace(/_/g, " ")}: ${shown}` : ""; }).filter(Boolean).join(", ");
 }
 
+/** Each photo with its place on Amazon: 0 is the main photo. Places can be empty in between. A link the app can't use is null. */
+export function amazonPhotoPositions(item) {
+  return Object.entries(item?.attributes || {}).flatMap(([key, value]) => {
+    const position = key === "main_product_image_locator" ? 0 : Number(/^other_product_image_locator_(\d+)$/.exec(key)?.[1] ?? NaN);
+    const location = forMarketplace(value)[0]?.media_location;
+    return Number.isInteger(position) && location ? [{ position, url: httpsUrl(location) }] : [];
+  }).sort((a, b) => a.position - b.position);
+}
+
 export function normalizeAmazonDetail(item) {
   const attributes = item.attributes && typeof item.attributes === "object" ? item.attributes : {};
-  const images = ["main_product_image_locator", ...Object.keys(attributes).filter((key) => /^other_product_image_locator_\d+$/.test(key)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }))]
-    .map((key) => httpsUrl(forMarketplace(attributes[key])[0]?.media_location)).filter(Boolean);
+  const images = amazonPhotoPositions({ attributes }).map(({ url }) => url).filter(Boolean);
   const listing = normalizeAmazonListing(item);
   return {
     ...listing,

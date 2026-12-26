@@ -143,11 +143,29 @@ function assertRequest({ sku, payload, method }) {
   }
 }
 
+const clearPosition = (position) => ({ op: "delete", path: `/attributes/other_product_image_locator_${position}`, value: [{ marketplace_id: US_MARKETPLACE_ID }] });
+
 // Replaces the photos of an existing listing. listingPatch makes every other update.
-function imagePatch({ productType, images }) {
+// Without the positions in `clearedPositions`, a photo that moved up would show twice.
+function imagePatch({ productType, images, clearedPositions = [] }) {
   if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(images) || !images.length || images.length > 9
+    || clearedPositions.some((position) => !Number.isInteger(position) || position < images.length || position > 8)
     || images.some((url) => typeof url !== "string" || !/^https:\/\//.test(url))) throw new AmazonProductionError({ statusCode: 422 });
-  return { productType, patches: images.map((url, index) => ({ op: "replace", path: `/attributes/${index ? `other_product_image_locator_${index}` : "main_product_image_locator"}`, value: [{ media_location: url, marketplace_id: US_MARKETPLACE_ID }] })) };
+  return { productType, patches: [
+    ...images.map((url, index) => ({ op: "replace", path: `/attributes/${index ? `other_product_image_locator_${index}` : "main_product_image_locator"}`, value: [{ media_location: url, marketplace_id: US_MARKETPLACE_ID }] })),
+    ...clearedPositions.map(clearPosition),
+  ] };
+}
+
+// Empties photo positions of an existing listing, and replaces its main photo when that is one of them.
+function photoRemovalPatch({ productType, mainUrl = null, clearedPositions }) {
+  if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(clearedPositions) || (!mainUrl && !clearedPositions.length)
+    || clearedPositions.some((position) => !Number.isInteger(position) || position < 1 || position > 8) || new Set(clearedPositions).size !== clearedPositions.length
+    || (mainUrl !== null && !/^https:\/\//.test(mainUrl))) throw new AmazonProductionError({ statusCode: 422 });
+  return { productType, patches: [
+    ...(mainUrl ? [{ op: "replace", path: "/attributes/main_product_image_locator", value: [{ media_location: mainUrl, marketplace_id: US_MARKETPLACE_ID }] }] : []),
+    ...clearedPositions.map(clearPosition),
+  ] };
 }
 
 // Attributes a reviewed change may touch, and the only operations it may use on each.
@@ -406,8 +424,10 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     read,
     preview: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", preview: true }),
     submit: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", submission: true }),
-    previewImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", preview: true }),
-    submitImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", submission: true }),
+    previewImages: ({ sku, ...photos }) => listingsRequest({ sku, payload: imagePatch(photos), method: "PATCH", preview: true }),
+    submitImages: ({ sku, ...photos }) => listingsRequest({ sku, payload: imagePatch(photos), method: "PATCH", submission: true }),
+    previewPhotoRemoval: ({ sku, ...removal }) => listingsRequest({ sku, payload: photoRemovalPatch(removal), method: "PATCH", preview: true }),
+    submitPhotoRemoval: ({ sku, ...removal }) => listingsRequest({ sku, payload: photoRemovalPatch(removal), method: "PATCH", submission: true }),
     previewPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }, PREVIEW_PATCH_OPS), method: "PATCH", preview: true }),
     submitPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", submission: true }),
     get: ({ sku }) => listingsRequest({ sku, method: "GET", get: true }),

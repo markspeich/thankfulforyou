@@ -18,6 +18,14 @@ export function createAmazonImageDelivery({ env = process.env, source = null, de
   const configured = () => Boolean(destination) || hasAmazonImageDeliveryConfig(env);
   return {
     configured,
+    // A photo staged earlier, for when Amazon still shows the app's own link. That link expires; the file stays.
+    async read({ workspaceId, draft, url }) {
+      const path = decodeURIComponent(new URL(url).pathname.split(`/${AMAZON_IMAGE_BUCKET}/`)[1] || "");
+      if (!configured() || !path.startsWith(`${workspaceId}/${draft.id}/`) || path.includes("..")) return null;
+      const cloud = destination || createClient(env.AMAZON_IMAGE_STORAGE_URL, env.AMAZON_IMAGE_STORAGE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+      const { data, error } = await cloud.storage.from(AMAZON_IMAGE_BUCKET).download(path);
+      return error || !data ? null : Buffer.from(await data.arrayBuffer());
+    },
     async prepare({ workspaceId, draft }) {
       if (!configured()) throw fail("Configure cloud image storage before production validation. Local image URLs cannot be fetched by Amazon.");
       const deadline = AbortSignal.timeout(60000);

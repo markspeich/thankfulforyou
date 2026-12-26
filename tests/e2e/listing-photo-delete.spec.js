@@ -1,0 +1,150 @@
+import { expect, test } from "playwright/test";
+
+const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+const picture = (color) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="${color}"/></svg>`)}`;
+const photo = (n, kind, color, flags = {}) => ({ id: id(n), kind, url: picture(color), selected: false, main: false, approved: false, ...flags });
+const details = { packageLengthInches: 3, packageWidthInches: 2, packageHeightInches: 1, packageWeightOunces: 1.1, manufacturer: "T", partNumber: "P", specialFeature: "S", closureType: "Clip" };
+const PHOTOS = [photo(1, "original", "teal", { selected: true, main: true, approved: true }), photo(2, "prepared", "plum"), photo(3, "original", "gold"), photo(4, "uploaded", "tomato", { selected: true, approved: true })];
+function draftWith({ images = PHOTOS, removed = [], revision = 1, attempts = [], ...values } = {}) {
+  const etsyPhotos = PHOTOS.filter((image) => image.kind === "original").map(({ id: photoId, url }) => ({ id: photoId, url, removed: removed.includes(photoId) }));
+  return { id: "draft-1", revision, sourceTitle: "Badge", title: "Badge", description: "Description", bullets: ["1", "2", "3", "4", "5"], copyApproved: true, images, etsyPhotos, amazonProductionDetails: details, amazonProduction: { sku: "SKU-1", attempts, localIssues: [] }, ...values };
+}
+async function mount(page, first, respond, capabilities = {}) {
+  const state = { draft: first, posts: [] };
+  await page.route("**/api/listings**", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: route.request().url().includes("?id=") ? { draft: state.draft } : route.request().url().includes("?view") ? {} : { drafts: [state.draft], capabilities: { amazonProduction: true, amazonConfirm: true, ...capabilities } } });
+    const body = route.request().postDataJSON(); state.posts.push(body);
+    return respond(route, body, state);
+  });
+  await page.goto("/index.html");
+  await page.evaluate(async () => {
+    const { createListingsWorkspace } = await import("/src/listings-workspace.js");
+    document.body.innerHTML = "<div><main></main></div>";
+    window.workspace = createListingsWorkspace({ root: document.querySelector("main"), getAccessToken: () => "test-token" });
+    await window.workspace.open();
+  });
+  return state;
+}
+const card = (page, n) => page.locator(`.listings-image:has([data-delete-image="${id(n)}"])`);
+
+test("an uploaded photo that was never sent is deleted from the draft after one Confirm", async ({ page }, testInfo) => {
+  const state = await mount(page, draftWith(), (route, body, current) => {
+    if (body.action === "checkPhotoRemoval") return route.fulfill({ json: { listings: [] } });
+    current.draft = draftWith({ images: PHOTOS.filter((image) => image.id !== body.imageId), revision: 2 });
+    return route.fulfill({ json: { draft: current.draft } });
+  });
+  await page.locator(".listings-gallery").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("gallery.png"), fullPage: true });
+  const button = page.getByRole("button", { name: "Delete photo 4" });
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Delete this photo?" });
+  await expect(dialog).toContainText("It can't be brought back.");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(button).toBeFocused();
+  expect(state.posts.map((body) => body.action)).toEqual(["checkPhotoRemoval"]);
+  await button.click();
+  await dialog.getByRole("button", { name: "Delete photo", exact: true }).click();
+  await expect(card(page, 4)).toHaveCount(0);
+  await expect(page.locator(".listings-image")).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "Delete photo 3" })).toBeFocused();
+  expect(state.posts.at(-1)).toMatchObject({ action: "deleteImage", imageId: id(4), confirmDelete: true, revision: 1 });
+});
+
+test("a deleted Etsy photo stays in the Etsy details and can be put back, not included", async ({ page }, testInfo) => {
+  await mount(page, draftWith(), (route, body, current) => {
+    if (body.action === "checkPhotoRemoval") return route.fulfill({ json: { listings: [] } });
+    current.draft = body.action === "deleteImage" ? draftWith({ images: PHOTOS.filter((image) => image.id !== id(3)), removed: [id(3)], revision: 2 }) : draftWith({ revision: 3 });
+    return route.fulfill({ json: { draft: current.draft } });
+  });
+  await page.getByRole("button", { name: "Delete photo 3" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Your Etsy listing does not change.");
+  await page.getByRole("button", { name: "Delete photo", exact: true }).click();
+  await expect(card(page, 3)).toHaveCount(0);
+  const etsy = page.locator(".listings-source-gallery");
+  await expect(etsy).toContainText("Not in the Amazon photos");
+  await page.screenshot({ path: testInfo.outputPath("etsy.png"), fullPage: true });
+  await etsy.getByRole("button", { name: "Add Etsy photo 2 to Amazon photos" }).click();
+  await expect(card(page, 3).getByRole("checkbox", { name: "Include" })).not.toBeChecked();
+  await expect(etsy.getByRole("button", { name: /Add Etsy photo/ })).toHaveCount(0);
+});
+
+test("the main image, a variation's main photo, and unsaved drafts are stopped before any request", async ({ page }) => {
+  const colors = { parentSku: "P", items: [{ name: "Gold", sku: "G", imageId: id(4) }, { name: "Pink", sku: "K", imageId: null }] };
+  const state = await mount(page, draftWith({ amazonProductionDetails: { ...details, colors } }), (route) => route.abort());
+  const ok = page.getByRole("button", { name: "OK", exact: true });
+  await page.getByRole("button", { name: "Delete photo 1" }).click();
+  await expect(page.getByRole("dialog", { name: "This photo can't be deleted yet" })).toContainText("Choose another main image");
+  await ok.click();
+  await expect(page.getByRole("button", { name: "Delete photo 1" })).toBeFocused();
+  await page.getByRole("button", { name: "Delete photo 4" }).click();
+  await expect(page.getByRole("dialog")).toContainText("main photo of Gold");
+  await ok.click();
+  await page.locator('[data-field="title"]').fill("Changed");
+  await page.getByRole("button", { name: "Delete photo 2" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Save the draft before deleting a photo.");
+  await ok.click();
+  await expect(page.locator('[data-field="title"]')).toHaveValue("Changed");
+  expect(state.posts).toEqual([]);
+});
+
+const LISTINGS = [{ sku: "G", name: "Gold", state: "check" }, { sku: "K", name: "Pink", state: "check" }, { sku: "P", name: "Main entry", state: "check" }];
+const answer = (sku) => ({ sku, name: LISTINGS.find((entry) => entry.sku === sku).name, onAmazon: sku !== "P", replacesMain: false, current: [picture("teal"), picture("tomato"), picture("gold")], next: [picture("teal"), picture("gold")] });
+
+test("a photo on Amazon is taken off every variation first, and a refused one can be tried again", async ({ page }, testInfo) => {
+  let refuse = true; const taken = new Set();
+  const state = await mount(page, draftWith(), (route, body, current) => {
+    if (body.action === "checkPhotoRemoval") return route.fulfill({ json: body.sku ? { removal: answer(body.sku) } : { listings: LISTINGS.map((entry) => (taken.has(entry.sku) ? { ...entry, state: "removed" } : entry)) } });
+    if (body.action === "sendPhotoRemoval") {
+      if (body.sku === "K" && refuse) return route.fulfill({ status: 422, json: { error: "Amazon says no." } });
+      taken.add(body.sku); return route.fulfill({ json: { removal: answer(body.sku) } });
+    }
+    current.draft = draftWith({ images: PHOTOS.slice(0, 3), revision: 2 });
+    return route.fulfill({ json: { draft: current.draft } });
+  });
+  const button = page.getByRole("button", { name: "Delete photo 4" });
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Delete this photo from the draft and from Amazon?" });
+  await expect(dialog).toContainText("2 live Amazon listings: Gold, Pink");
+  await expect(dialog.getByRole("heading", { name: "Gold: on Amazon now" })).toBeVisible();
+  await expect(dialog).not.toContainText("Main entry");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: testInfo.outputPath("amazon.png") });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect(dialog.getByRole("button", { name: "Delete photo", exact: true })).toBeInViewport();
+  expect(await page.evaluate(() => document.querySelector(".photo-delete-dialog").scrollWidth <= document.querySelector(".photo-delete-dialog").clientWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("amazon-phone.png") });
+  expect(state.posts.some((body) => body.action === "sendPhotoRemoval")).toBe(false);
+  await dialog.getByRole("button", { name: "Delete photo", exact: true }).click();
+  const failed = page.locator("[data-listings-error-dialog]");
+  await expect(failed).toContainText("Taken off: Gold. Not taken off: Pink: Amazon says no.");
+  expect(state.posts.some((body) => body.action === "deleteImage")).toBe(false);
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(button).toBeFocused();
+  refuse = false;
+  await button.click();
+  await expect(page.getByRole("dialog")).toContainText("Already taken off: Gold.");
+  await page.getByRole("button", { name: "Delete photo", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Photo deleted" })).toContainText("It can take an hour or more to show.");
+  expect(state.posts.slice(-2).map((body) => [body.action, body.sku])).toEqual([["sendPhotoRemoval", "K"], ["deleteImage", undefined]]);
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  await page.locator(".listings-gallery").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("gallery-phone.png") });
+});
+
+test("a failed check changes nothing, and someone who can't confirm can't delete from Amazon", async ({ page }) => {
+  let fail = true;
+  const state = await mount(page, draftWith(), (route, body) => {
+    if (!body.sku) return route.fulfill({ json: { listings: [LISTINGS[0]] } });
+    return fail ? route.fulfill({ status: 409, json: { error: "The app can't tell for sure." } }) : route.fulfill({ json: { removal: answer("G") } });
+  }, { amazonConfirm: false });
+  const button = page.getByRole("button", { name: "Delete photo 4" });
+  await button.click();
+  await expect(page.locator("[data-listings-error-dialog]")).toContainText("The app can't tell for sure.");
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(button).toBeEnabled();
+  fail = false;
+  await button.click();
+  await expect(page.getByRole("dialog")).toContainText("your sign-in can't change Amazon listings");
+  expect(state.posts.every((body) => body.action === "checkPhotoRemoval")).toBe(true);
+});

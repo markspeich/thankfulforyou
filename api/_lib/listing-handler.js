@@ -12,7 +12,7 @@ import { createListingCatalogService } from "./listing-catalog-service.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
-import { colorsOf } from "../../src/amazon-colors.js";
+import { colorsOf, photoDeletionProblem } from "../../src/amazon-colors.js";
 import { isAttributeName } from "../../src/amazon-product-details.js";
 
 function readBody(req) {
@@ -175,6 +175,28 @@ export function createListingsHandler({
         if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
         const { imagePreview } = await production.runImages({ workspaceId, draft, action: imageAction, confirmed: payload.confirmImages === true, sku: typeof payload.sku === "string" ? payload.sku : null });
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({ workspaceId, id: draft.id })), imagePreview });
+      }
+      if (["checkPhotoRemoval", "sendPhotoRemoval", "deleteImage", "restoreImage"].includes(payload.action)) {
+        const { action, imageId, sku = null } = payload;
+        if (typeof imageId !== "string" || !/^[0-9a-f-]{36}$/i.test(imageId)) throw listingError(400, "imageId is required.");
+        const draft = await store.getDraft({ workspaceId, id: payload.id });
+        if (!draft) throw listingError(404, "Listing draft not found.");
+        if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
+        const context = { workspaceId, draftId: draft.id, revision: draft.revision, imageId };
+        if (action === "restoreImage") return res.status(200).json({ draft: await withSandbox(await store.restoreAsset(context)) });
+        const problem = photoDeletionProblem(draft, imageId);
+        if (problem) throw listingError(409, problem);
+        if (action === "deleteImage") {
+          if (payload.confirmDelete !== true) throw listingError(400, "Confirm deleting this photo.");
+          if (production) await production.photoRemoval.assertOffAmazon({ workspaceId, draft, imageId });
+          return res.status(200).json({ draft: await withSandbox(await store.deleteAsset({ ...context, isOffAmazon: Boolean(production) })) });
+        }
+        // Without a SKU this only says which Amazon listings have to be checked.
+        if (action === "checkPhotoRemoval" && sku === null) return res.status(200).json({ listings: production ? await production.photoRemoval.describe({ workspaceId, draft, imageId }) : [] });
+        if (!production) throw listingError(409, "Amazon production credentials are not configured.");
+        const isSending = action === "sendPhotoRemoval";
+        if (isSending) await changes().requireConfirmer({ workspaceId, userId });
+        return res.status(200).json({ removal: await production.photoRemoval.run({ workspaceId, draft, imageId, sku, readPhotos: store.readAssetFiles, isSending, confirmed: payload.confirmRemoval === true }) });
       }
       const sandboxAction = { validateAmazonSandbox: "validate", submitAmazonSandbox: "submit", reconcileAmazonSandbox: "reconcile" }[payload.action];
       if (sandboxAction) {

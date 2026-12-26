@@ -23,6 +23,18 @@ describe("production listing client", () => {
       {op:"replace",path:"/attributes/main_product_image_locator",value:[{media_location:images[0],marketplace_id:"ATVPDKIKX0DER"}]},
       {op:"replace",path:"/attributes/other_product_image_locator_1",value:[{media_location:images[1],marketplace_id:"ATVPDKIKX0DER"}]}]});
   });
+  it("empties only the photo positions it is given, and replaces the main photo when asked",async()=>{
+    const {client,fetchImpl}=setup(response({sku:"S",status:"VALID",issues:[]}));
+    await client.previewPhotoRemoval({sku:"S",productType:"BADGE_HOLDER",mainUrl:"https://x.com/new.jpg",clearedPositions:[2]});
+    const [url,request]=fetchImpl.mock.calls[1];
+    expect(url).toContain("mode=VALIDATION_PREVIEW");
+    expect(JSON.parse(request.body).patches).toEqual([
+      {op:"replace",path:"/attributes/main_product_image_locator",value:[{media_location:"https://x.com/new.jpg",marketplace_id:"ATVPDKIKX0DER"}]},
+      {op:"delete",path:"/attributes/other_product_image_locator_2",value:[{marketplace_id:"ATVPDKIKX0DER"}]}]);
+    for(const bad of [{clearedPositions:[]},{clearedPositions:[0]},{clearedPositions:[9]},{clearedPositions:[1,1]}])await expect((async()=>client.submitPhotoRemoval({sku:"S",productType:"BADGE_HOLDER",...bad}))()).rejects.toThrow();
+    await expect((async()=>client.submitImages({sku:"S",productType:"BADGE_HOLDER",images:["https://x.com/a.jpg"],clearedPositions:[0]}))()).rejects.toThrow();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
   it.each([{images:[]},{images:["http://x.com/a.jpg"]},{images:Array(10).fill("https://x.com/a.jpg")},{productType:"bad type"}])("rejects an unusable photo update before network %#",async change=>{
     const {client,fetchImpl}=setup();
     await expect((async()=>client.submitImages({sku:"TFY-1",productType:"BADGE_HOLDER",images:["https://x.com/a.jpg"],...change}))()).rejects.toMatchObject({statusCode:422});
