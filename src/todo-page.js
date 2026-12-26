@@ -474,6 +474,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}${data ? " What you see below may be out of date." : ""}</p><p>${button("reload", "Try again", "", `id="todoReload"${refreshing ? " disabled" : ""}`)}</p></div>` : ""}
       ${!data ? (error ? "" : '<p class="catalog-empty" role="status">Loading the To-Do list...</p>') : `${draft ? addForm() : ""}
       <div class="todo-toolbar"><div class="catalog-filters">${filters.map(([id, label, count]) => `<button type="button" id="todoFilter-${id}" data-todo-filter="${id}" aria-pressed="${filter === id}">${label} ${count}</button>`).join("")}</div>
+        <select id="todoFilterChoice" class="todo-filter-choice" data-todo-filter-choice aria-label="Show">${options(filters.map(([id, label, count]) => [id, `${label} ${count}`]), filter)}</select>
         <label><span class="catalog-visually-hidden">Search the list</span><input id="todoSearch" type="search" placeholder="Search" data-todo-search value="${escapeHtml(search)}"></label>
         <div class="catalog-filters todo-views" role="group" aria-label="View">${[["list", "List"], ["board", "Board"]].map(([id, label]) => `<button type="button" id="todoView-${id}" data-todo-view="${id}" aria-pressed="${view === id}">${label}</button>`).join("")}</div></div>
       <div class="todo-layout"><div class="todo-list">${listMarkup()}</div>${selected != null ? detailMarkup() : ""}</div>`}</div>`;
@@ -538,6 +539,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   root.addEventListener("change", (event) => {
     const { target } = event;
     if (target.dataset.attachFiles !== undefined) attach(target.form.dataset.todoForm, [...target.files]);
+    else if (target.dataset.todoFilterChoice !== undefined) { filter = target.value; render(); }
     else if (target.dataset.todoFiles !== undefined) addFiles([...target.files]);
     else if (target.dataset.todoChange) {
       const { id } = current();

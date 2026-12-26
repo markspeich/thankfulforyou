@@ -208,6 +208,48 @@ test("shows one thing at a time on a phone", async ({ page }) => {
   await expect(page).toHaveURL(/\/to-do$/);
 });
 
+test("fits the top into three rows on a phone, with the filters in one dropdown", async ({ page }) => {
+  const choice = page.getByLabel("Show", { exact: true });
+  const allButton = page.getByRole("button", { name: "All 3" });
+  for (const width of [320, 390, 820]) {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 320) await openApp(page, "/to-do");
+    await expect(choice).toBeVisible();
+    await expect(allButton).toBeHidden();
+    await expect(page.getByText("in one list.")).toBeHidden();
+    const middle = async (locator) => { const box = await locator.boundingBox(); return box.y + box.height / 2; };
+    const rows = [
+      [page.getByRole("heading", { name: "To-Do", exact: true }), page.getByRole("button", { name: "Refresh the list" }), page.getByRole("button", { name: "Add item" })],
+      [choice, page.getByRole("button", { name: "List", exact: true }), page.getByRole("button", { name: "Board", exact: true })],
+      [page.getByLabel("Search the list")],
+    ];
+    const middles = [];
+    for (const row of rows) {
+      const found = [];
+      for (const locator of row) found.push(await middle(locator));
+      expect(Math.max(...found) - Math.min(...found)).toBeLessThan(4);
+      middles.push(found[0]);
+    }
+    expect(middles[1] - middles[0]).toBeGreaterThan(30);
+    expect(middles[2] - middles[1]).toBeGreaterThan(30);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "New designs 1", "App changes 1", "Other 1"]);
+  await choice.focus();
+  await choice.selectOption("mine");
+  await expect(page.locator(".todo-row")).toHaveCount(2);
+  await expect(choice).toHaveValue("mine");
+  await expect(choice).toBeFocused();
+  await page.getByLabel("Search the list").fill("sunflower");
+  await expect(page.locator(".todo-row")).toHaveCount(1);
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await expect(choice).toHaveValue("mine");
+  await expect(page.locator(".todo-board-card")).toHaveCount(1);
+  await page.setViewportSize({ width: 1100, height: 844 });
+  await expect(choice).toBeHidden();
+  await expect(page.getByRole("button", { name: "Needs me 2" })).toHaveAttribute("aria-pressed", "true");
+});
+
 test("says so when the list cannot load, and tries again", async ({ page }) => {
   let failing = true;
   await openApp(page, "/to-do");
