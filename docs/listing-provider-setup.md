@@ -29,7 +29,7 @@ The request format follows the official [Gemini structured output guide](https:/
 
 ## Image preparation
 
-With the key present, the server sends a JPEG, PNG, or WebP source image inline to `generateContent` on Nano Banana 3 and asks for one square 2K JPEG. The edit prompt requests a pure white background while preserving the product's original lettering, contours, and clear hardware. Interim "thought" images are ignored; only the final image is used.
+With the key present, the server sends a JPEG, PNG, or WebP source image inline to `generateContent` on Nano Banana 3 and asks for one square 2K JPEG. The edit prompt requests a flat white background with no shadow while preserving the product's original lettering, contours, and clear hardware. `api/_lib/listing-image-finish.js` then makes the background exactly white, sizes and centers the product, and adds the approved shadow. A photo it can't finish gives `listing_image_unfinished` and is not saved. Interim "thought" images are ignored; only the final image is used.
 
 The adapter permits source uploads up to 20 MiB, uses a 150-second timeout, caps decoded output at 25 MiB, and caps the base64 JSON response at 35 MiB. It sends no source URLs, so provider processing cannot fetch an arbitrary URL supplied by a browser request. The returned JPEG is a separate derivative: image generation can alter product details. Review lettering and clear hardware before approving it; use the original or a replacement upload if it is unsuitable.
 

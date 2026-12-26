@@ -962,6 +962,12 @@ For batch Etsy order sessions, the preferred workflow is:
 - Excluded gallery images disable Main image and Approved controls. After a sandbox preview attempt, invalid copy fields, missing approvals, and invalid image selections receive red error borders and aria-invalid; highlights update as the operator corrects each issue.
 
 - Label original-image background preparation buttons Remove background.
+- Remove background makes a finished Amazon main photo (operator, December 26, 2026). Gemini only cuts out the product on white; the app then finishes the photo the same way every time (`api/_lib/listing-image-finish.js`):
+  - Everything outside the product and its shadow is exactly RGB 255, 255, 255.
+  - The product's longer side fills 85% of a 2048 px square, and the product is centered.
+  - The operator's approved shadow is added in the product's outline. On a 1550 px square it is two black layers, scaled to the picture size: blur 26 px, 10 px left, 24 px down, 30% strength; and blur 8 px, 5 px left, 9 px down, 34% strength. Blur is the Gaussian standard deviation, checked against the approved magnetic name tag photo.
+  - Clear parts keep the look they have in the photo. A part that is cut off in the photo stays cut off: the app sends Gemini a squared photo with white bands, and empties those bands afterward. If the product was moved, so that this can't be done, nothing is saved.
+  - If the outline can't be found or the background isn't pure white, the app says so and saves nothing.
 
 ### Production Amazon listing integration
 

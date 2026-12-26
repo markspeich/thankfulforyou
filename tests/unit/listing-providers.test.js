@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { ListingImageFinishError } from "../../api/_lib/listing-image-finish.js";
 import {
   DEFAULT_LISTING_COPY_PROMPT,
   ListingProviderError,
   generateListingCopy,
   getListingCapabilities,
-  prepareListingImage,
+  prepareListingImage as prepareWithSharp,
 } from "../../api/_lib/listing-providers.js";
+
+// Most cases here send stand-in bytes, not a real photo.
+const prepareListingImage = (options) => prepareWithSharp({ squareImage: async (bytes) => ({ bytes, mimeType: options.mimeType }), ...options });
 
 const configuredEnv = {
   LISTING_GEMINI_API_KEY: "gemini-secret",
@@ -232,8 +236,10 @@ describe("listing providers", () => {
     const interim = Buffer.from([255, 216, 255, 224, 0, 9, 255, 217]);
     const fetchImpl = vi.fn().mockResolvedValue(imageResponse(inlineImage(interim, { thought: true }), { text: "Done" }, inlineImage(jpeg, { thoughtSignature: "sig" })));
     const createTimeoutSignal = vi.fn(() => new AbortController().signal);
-    const result = await prepareListingImage({ bytes: Buffer.from([9, 8, 7]), mimeType: "image/png", env: configuredEnv, fetchImpl, createTimeoutSignal });
-    expect(result).toEqual({ bytes: jpeg, mimeType: "image/jpeg" });
+    const finishImage = vi.fn().mockResolvedValue({ bytes: Buffer.from("finished"), mimeType: "image/jpeg" });
+    const result = await prepareListingImage({ bytes: Buffer.from([9, 8, 7]), mimeType: "image/png", env: configuredEnv, fetchImpl, createTimeoutSignal, finishImage });
+    expect(finishImage).toHaveBeenCalledExactlyOnceWith(jpeg, { photo: { bytes: Buffer.from([9, 8, 7]), mimeType: "image/png" } });
+    expect(result).toEqual({ bytes: Buffer.from("finished"), mimeType: "image/jpeg" });
     expect(fetchImpl).toHaveBeenCalledWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent", expect.objectContaining({
       method: "POST",
       redirect: "error",
@@ -246,6 +252,23 @@ describe("listing providers", () => {
     expect(photo).toEqual({ inlineData: { mimeType: "image/png", data: "CQgH" } });
     expect(body.generationConfig).toEqual({ responseModalities: ["IMAGE"], responseFormat: { image: { aspectRatio: "ASPECT_RATIO_ONE_BY_ONE", imageSize: "IMAGE_SIZE_TWO_K", mimeType: "IMAGE_JPEG" } } });
     expect(createTimeoutSignal).toHaveBeenCalledWith(150_000);
+  });
+
+  it("says why nothing was saved when the photo can't be finished", async () => {
+    const answer = () => vi.fn().mockResolvedValue(imageResponse(inlineImage(Buffer.from([255, 216, 255, 224]))));
+    for (const [reason, message] of [["background_not_plain", /outline could not be found/], ["product_moved", /not in the photo/], ["background_not_white", /pure white/]]) {
+      const finishImage = vi.fn().mockRejectedValue(new ListingImageFinishError(reason));
+      await expect(prepareListingImage({ bytes: Buffer.from([1]), mimeType: "image/png", env: configuredEnv, fetchImpl: answer(), finishImage }))
+        .rejects.toMatchObject({ code: "listing_image_unfinished", retryable: true, message: expect.stringMatching(message) });
+    }
+    await expect(prepareListingImage({ bytes: Buffer.from([1]), mimeType: "image/png", env: configuredEnv, fetchImpl: answer() }))
+      .rejects.toMatchObject({ code: "listing_image_invalid_response" });
+  });
+
+  it("refuses a file that is not a photo before asking Gemini", async () => {
+    const fetchImpl = vi.fn();
+    await expect(prepareWithSharp({ bytes: Buffer.from("not a photo"), mimeType: "image/png", env: configuredEnv, fetchImpl })).rejects.toMatchObject({ code: "listing_image_invalid_response" });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("uses optional model overrides", async () => {
