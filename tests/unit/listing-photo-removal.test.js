@@ -38,6 +38,13 @@ describe("recognizing a photo on Amazon", () => {
     expect(await compare("a", "twin", [twins[0], { ...twins[1], wasSent: false }])).toBe("no");
     expect(comparePhoto({ shown: null, id: "a", photos: twins })).toBe("unclear");
   });
+  it("knows a detailed WebP photo again after it became a JPEG", async () => {
+    // Break caught: a color chart was "unclear" because WebP and JPEG were made smaller in different ways.
+    const cells = Array.from({ length: 108 }, (_, n) => { const x = 100 + (n % 12) * 150; const y = 100 + Math.floor(n / 12) * 150; return `<rect x="${x}" y="${y}" width="135" height="70" fill="hsl(${n * 47},80%,45%)" stroke="#000" stroke-width="2"/><path d="M${x} ${y + 85}h120M${x} ${y + 92}h120M${x} ${y + 99}h120" stroke="#000" stroke-width="3"/>`; }).join("");
+    const webp = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1500"><rect width="2000" height="1500" fill="#fff"/>${cells}</svg>`)).webp({ quality: 80 }).toBuffer();
+    const shown = await readPhotoPrint(await sharp(webp).jpeg({ quality: 85, progressive: true }).toBuffer());
+    expect(comparePhoto({ shown, id: "chart", photos: [{ id: "chart", print: await readPhotoPrint(webp), wasSent: true }] })).toBe("yes");
+  });
   it("downloads only from Amazon's image hosts", async () => {
     const fetchImpl = vi.fn(async () => new Response(live.a));
     for (const url of ["https://example.com/a.jpg", "http://m.media-amazon.com/a.jpg", "https://media-amazon.com.evil.net/a.jpg", "https://169.254.169.254/", "nonsense"]) await expect(fetchAmazonPhoto(url, { fetchImpl })).rejects.toThrow("link");

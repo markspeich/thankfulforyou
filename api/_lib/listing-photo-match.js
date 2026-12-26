@@ -15,8 +15,9 @@ const TIMEOUT_MS = 15_000;
 /** A small version of a photo to compare with. sharp is loaded only when needed, because few requests use it. */
 export async function readPhotoPrint(bytes) {
   const { default: sharp } = await import("sharp");
+  // fastShrinkOnLoad shrinks WebP and JPEG in different ways, which makes copies of a detailed photo look different.
   const { data } = await sharp(bytes).rotate().flatten({ background: "#ffffff" }).toColourspace("srgb")
-    .resize(SIZE, SIZE, { fit: "fill" }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    .resize(SIZE, SIZE, { fit: "fill", fastShrinkOnLoad: false }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   return data;
 }
 
