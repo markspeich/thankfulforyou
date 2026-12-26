@@ -95,7 +95,7 @@ export async function initializeAppData(supabase, options = {}) {
     supabase,
     "todo_people",
     [
-      { workspace_id: PRIMARY_WORKSPACE_ID, name: "Assistant", kind: "claude", handles_type: "new_design" },
+      { workspace_id: PRIMARY_WORKSPACE_ID, name: "Graphic Designer", kind: "claude", handles_type: "new_design" },
       { workspace_id: PRIMARY_WORKSPACE_ID, name: "Developer", kind: "claude", handles_type: "app_change" },
     ],
     { onConflict: "workspace_id,handles_type" },

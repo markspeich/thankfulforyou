@@ -87,7 +87,7 @@ describe("initialize app tool", () => {
       {
         table: "todo_people",
         payload: [
-          { workspace_id: PRIMARY_WORKSPACE_ID, name: "Assistant", kind: "claude", handles_type: "new_design" },
+          { workspace_id: PRIMARY_WORKSPACE_ID, name: "Graphic Designer", kind: "claude", handles_type: "new_design" },
           { workspace_id: PRIMARY_WORKSPACE_ID, name: "Developer", kind: "claude", handles_type: "app_change" },
         ],
         options: { onConflict: "workspace_id,handles_type" },

@@ -1231,7 +1231,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 ### To-Do List (Added December 24, 2026)
 
 - `To-Do` (`/to-do`, one item at `/to-do/<number>`) sits below `Alerts` in the left navigation, with a count of the open items the signed-in person has. It is one shared list for the people who use the app and for the Claude projects that work on the business.
-- An item has a title, details, a type (`New design`, `App change`, `Other`), a priority (`High`, `Normal`, `Low`), a status, someone who has it, files, notes, and a history of every change. A new design goes to the Assistant project, an app change goes to the Developer project, and anything else stays with whoever added it.
+- An item has a title, details, a type (`New design`, `App change`, `Other`), a priority (`High`, `Normal`, `Low`), a status, someone who has it, files, notes, and a history of every change. A new design goes to the Graphic Designer project (it went to the Assistant project until the operator added Graphic Designer on December 26, 2026), an app change goes to the Developer project, and anything else stays with whoever added it.
 - Statuses: `New` (nobody has looked at it yet), `Needs your OK` (a plan is written and waits for approval; others see `Needs <name>'s OK`), `Approved`, `In progress`, `Ready to check`, `Done`.
 - A plan says what will be done, what is not a good idea, and the risks. Only a person marked `can_approve` in `todo_people` can approve or send a plan back. A Claude can never be marked that way, and the database refuses it too.
 - An app change, or anything that has a plan, cannot move to `In progress` or `Ready to check` without that approval. After approval, only the approver may change the title, details, or type; anyone else sends a new plan, which clears the approval.
@@ -1252,10 +1252,10 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
   - `GET /api/todo` lists items, `?id=<item id>` gives one with files and notes, and `?content=<file id>` gives a file's content.
   - `POST /api/todo` takes `action`: `create`, `update` (`changes`), `sendPlan` (`plan` with `what`, `notAdvised`, `risks`), `addNote` (`note`, with optional `files`, each like the one below), and `uploadFile` (`file` with `name`, `type`, `dataBase64`, up to 3 MB). Changes to an item send its `id` and `revision`.
 - The app starts a Claude's check of the list as soon as an item needs it (operator, December 25, 2026). The hourly checks stay as a backup.
-  - Anything a person does to an item that a Claude then has counts, except a new priority or a removed file. A Claude alerts the other one only by handing an item over or adding one for it, and never itself. After the two have passed an item back and forth 4 times with no person involved, it waits for the hourly check.
+  - Anything a person does to an item that a Claude then has counts, except a new priority or a removed file. A Claude alerts another one only by handing an item over or adding one for it, and never itself. After Claudes have passed an item back and forth 4 times with no person involved, it waits for the hourly check.
   - The alert goes out 60 seconds after the first edit and covers every edit saved before then. `todo_people.alert_due_at` holds the time of a waiting alert.
   - The alert carries no item text. It only starts that Claude's scheduled task, which reads the list itself.
-  - Each task's own token is in the Vercel production settings: `TODO_ALERT_TOKEN_DEVELOPER` and `TODO_ALERT_TOKEN_ASSISTANT`. Without its token a Claude gets no alerts. Task ids are in `api/_lib/todo-alerts.js`; a replaced task needs its new id there and a new token.
+  - Each task's own token is in the Vercel production settings: `TODO_ALERT_TOKEN_DEVELOPER` and `TODO_ALERT_TOKEN_ASSISTANT`. Graphic Designer has no task or token yet. Without its token a Claude gets no alerts. Task ids are in `api/_lib/todo-alerts.js`; a replaced task needs its new id there and a new token.
   - Alerts are sent after the save, in the background. One that fails is only written to the server log and never stops or slows a save. Claude allows 30 alerts an hour for each task.
 
 ### Combined Listings Page (Added December 23, 2026)
