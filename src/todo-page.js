@@ -62,6 +62,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let epoch = 0;
   let version = 0;
   let loading = null;
+  let refreshing = false; // the Refresh button is working
   let selected = null; // item number, as in the address
   let details = new Map();
   let filter = "all";
@@ -102,7 +103,8 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   }
 
   // Runs in the background on every page, so a failure shows here and never interrupts other work.
-  async function refresh({ maxAgeMs = 0 } = {}) {
+  // Returns false when something was saved meanwhile, because the list it read is then already old.
+  async function refresh({ maxAgeMs = 0, withDetail = true } = {}) {
     if (loading) return loading;
     if (maxAgeMs && Date.now() - loadedAt < maxAgeMs) return undefined;
     const requestEpoch = epoch;
@@ -110,25 +112,48 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     loading = (async () => {
       try {
         const next = await send((accessToken) => fetchTodo({ accessToken }));
-        if (requestEpoch !== epoch || requestVersion !== version) return;
+        if (requestEpoch !== epoch) return true;
+        if (requestVersion !== version) return false;
         const before = current();
         applyList(next);
         const after = current();
         if (before && after && before.revision !== after.revision) details.delete(after.id);
         render();
-        if (!root.hidden) void loadDetail({ again: true });
+        if (withDetail && !root.hidden) void loadDetail({ again: true });
+        return true;
       } catch (failure) {
-        if (requestEpoch !== epoch) return;
-        if (isAuthenticationError(failure) && !root.hidden) { onAuthenticationRequired(failure.message); return; }
+        if (requestEpoch !== epoch) return true;
+        if (isAuthenticationError(failure) && !root.hidden) { onAuthenticationRequired(failure.message); return true; }
         error = failure.message;
         render();
+        return true;
       } finally {
         if (requestEpoch === epoch) loading = null;
       }
     })();
     return loading;
   }
-  async function loadDetail({ again = false } = {}) {
+  /** The Refresh button: reads the list, then the open item. Forms and attached files are kept apart from both. */
+  async function refreshAll() {
+    if (refreshing) return;
+    const requestEpoch = epoch;
+    const focused = document.activeElement?.id;
+    refreshing = true;
+    render();
+    try {
+      await loading;
+      if (!await refresh({ withDetail: false })) await refresh({ withDetail: false });
+      if (requestEpoch === epoch && !error) await loadDetail({ again: true, report: true });
+    } finally {
+      if (requestEpoch === epoch) {
+        refreshing = false;
+        render();
+        // A button that is turned off loses the focus.
+        if (["todoRefresh", "todoReload"].includes(focused) && document.activeElement === document.body) root.querySelector("#todoRefresh")?.focus({ preventScroll: true });
+      }
+    }
+  }
+  async function loadDetail({ again = false, report = false } = {}) {
     const item = current();
     if (!item || (!again && details.has(item.id))) return;
     const requestEpoch = epoch;
@@ -142,6 +167,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     } catch (failure) {
       if (requestEpoch !== epoch) return;
       if (isAuthenticationError(failure)) { onAuthenticationRequired(failure.message); return; }
+      if (report) { error = failure.message; return; }
       if (details.has(item.id) || current()?.id !== item.id) return;
       detailError = failure.message;
       render();
@@ -436,14 +462,16 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     return LIST_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return items.length ? `<section class="todo-group">${heading(status, items.length)}${entries(status, items, row)}</section>` : ""; }).join("");
   }
 
+  const refreshButton = () => `<button type="button" id="todoRefresh" class="orders-refresh-button" data-todo-action="reload" aria-label="Refresh the list" title="Refresh the list" aria-busy="${refreshing}"${refreshing ? " disabled" : ""}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg></button>`;
+
   function render() {
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
     const focusId = focused?.id;
     const range = focused && "selectionStart" in focused && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
     const scrolls = [".todo-view", ".todo-board"].map((name) => { const node = root.querySelector(name); return [name, node?.scrollTop || 0, node?.scrollLeft || 0]; });
     const filters = data ? [["all", "All", data.items.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries({ new_design: "New designs", app_change: "App changes", other: "Other" }).map(([id, label]) => [id, label, data.items.filter((item) => item.type === id).length])] : [];
-    root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><h1 tabindex="-1">To-Do</h1><p>New designs, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
-      ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}</p><p>${button("reload", "Try again")}</p></div>` : ""}
+    root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><div class="todo-title"><h1 tabindex="-1">To-Do</h1>${refreshButton()}</div><p>New designs, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
+      ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}${data ? " What you see below may be out of date." : ""}</p><p>${button("reload", "Try again", "", `id="todoReload"${refreshing ? " disabled" : ""}`)}</p></div>` : ""}
       ${!data ? (error ? "" : '<p class="catalog-empty" role="status">Loading the To-Do list...</p>') : `${draft ? addForm() : ""}
       <div class="todo-toolbar"><div class="catalog-filters">${filters.map(([id, label, count]) => `<button type="button" id="todoFilter-${id}" data-todo-filter="${id}" aria-pressed="${filter === id}">${label} ${count}</button>`).join("")}</div>
         <label><span class="catalog-visually-hidden">Search the list</span><input id="todoSearch" type="search" placeholder="Search" data-todo-search value="${escapeHtml(search)}"></label>
@@ -455,7 +483,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   }
 
   const actions = {
-    reload() { void refresh(); },
+    reload() { void refreshAll(); },
     "toggle-done"() { showDone = !showDone; render(); },
     "reload-detail"() { detailError = ""; render(); void loadDetail(); },
     new() { draft = blankDraft(); render(); root.querySelector("#todoNewTitle")?.focus(); },
@@ -577,7 +605,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     },
     reset() {
       epoch += 1;
-      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; selected = null; draft = null; edit = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
+      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; refreshing = false; selected = null; draft = null; edit = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
       details = new Map(); comments = new Map(); commentError = ""; historyOpen = false; showDone = false;
       root.innerHTML = "";
       onChange(0);
