@@ -163,11 +163,10 @@ export function createListingAmazonProductionService({attempts=createProductionA
    const images=photos.map(photo=>staged.images.find(i=>i.id===photo.id)?.url);
    if(images.some(url=>!isPublicImageUrl(url)))throw listingError(422,'The selected images have no public download link, so Amazon cannot read them.');
    sending=action==='submit_images';
-   // Deleting a photo leaves an empty position, so the ones after it are further back than their number.
+   // Amazon can still return photos it already agreed to take off.
    const shown=shownPhotos(item,pendingPhotos(await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId(),limit:400}),sku).pending);
-   const clearedPositions=shown.slice(0,images.length).map(photo=>photo.position).filter(position=>position>=images.length);
    const current=shown.length?shown.map(photo=>photo.url).filter(Boolean):live.images;
-   const response=await(sending?amazon.submitImages:amazon.previewImages)({sku,productType:live.productType,images,...(clearedPositions.length?{clearedPositions}:{})});
+   const response=await(sending?amazon.submitImages:amazon.previewImages)({sku,productType:live.productType,images});
    remoteIssues=response.issues||[];
    result={status:response.status||null,sku,submissionId:response.submissionId||null,requestId:response.requestId||null,imageIds:photos.map(i=>i.id),previousImages:live.images};
    // Problems elsewhere on the listing do not stop a photo update.

@@ -110,13 +110,12 @@ describe('replacing the photos of a listing on Amazon',()=>{
   expect(api.previewImages).toHaveBeenCalledWith({sku:'TFY-abc',productType:'BADGE_HOLDER',images:['https://x.example.com/a.jpg','https://x.example.com/b.jpg']});
   expect(api.submitImages).not.toHaveBeenCalled();expect(attempts.finish.mock.calls[0][0].status).toBe('checked');
  });
- it('empties a photo left behind an empty position, so it does not show twice',async()=>{
-  // Break caught: after a delete, Amazon has photos at 0 and 2; sending two photos fills 0 and 1 and leaves the old one at 2.
+ it('leaves out photos Amazon already agreed to take off',async()=>{
   const at=id=>[{media_location:`https://m.media-amazon.com/${id}.jpg`,marketplace_id:'ATVPDKIKX0DER'}];
-  const {service,api}=setupPhotos({read:vi.fn(async()=>({...live,attributes:{main_product_image_locator:at('a'),other_product_image_locator_2:at('b'),other_product_image_locator_3:at('z')}}))});
+  const {service,attempts}=setupPhotos({read:vi.fn(async()=>({...live,attributes:{main_product_image_locator:at('a'),other_product_image_locator_1:at('gone'),other_product_image_locator_2:at('b')}}))});
+  attempts.list.mockResolvedValue([{action:'submit_images',sku:'TFY-abc',status:'accepted',createdAt:new Date().toISOString(),result:{removal:{imageId:'x',plan:{mainId:null,cleared:[1]}}}}]);
   const {imagePreview}=await service.runImages({workspaceId:'w',draft:photos,action:'validate_images'});
-  expect(api.previewImages).toHaveBeenCalledWith(expect.objectContaining({clearedPositions:[2]}));
-  expect(imagePreview.current).toHaveLength(3);
+  expect(imagePreview.current).toEqual(['https://m.media-amazon.com/a.jpg','https://m.media-amazon.com/b.jpg']);
  });
  it('sends only after confirmation and records the photos it replaced',async()=>{
   const {service,api,attempts}=setupPhotos();

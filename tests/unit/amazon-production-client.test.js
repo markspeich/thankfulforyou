@@ -21,7 +21,8 @@ describe("production listing client", () => {
     expect(send[1]).toMatchObject({method:"PATCH",headers:{"Content-Type":"application/json"}});
     expect(JSON.parse(send[1].body)).toEqual({productType:"BADGE_HOLDER",patches:[
       {op:"replace",path:"/attributes/main_product_image_locator",value:[{media_location:images[0],marketplace_id:"ATVPDKIKX0DER"}]},
-      {op:"replace",path:"/attributes/other_product_image_locator_1",value:[{media_location:images[1],marketplace_id:"ATVPDKIKX0DER"}]}]});
+      {op:"replace",path:"/attributes/other_product_image_locator_1",value:[{media_location:images[1],marketplace_id:"ATVPDKIKX0DER"}]},
+      ...[2,3,4,5,6,7,8].map(position=>({op:"delete",path:`/attributes/other_product_image_locator_${position}`,value:[{marketplace_id:"ATVPDKIKX0DER"}]}))]});
   });
   it("empties only the photo positions it is given, and replaces the main photo when asked",async()=>{
     const {client,fetchImpl}=setup(response({sku:"S",status:"VALID",issues:[]}));
@@ -32,7 +33,6 @@ describe("production listing client", () => {
       {op:"replace",path:"/attributes/main_product_image_locator",value:[{media_location:"https://x.com/new.jpg",marketplace_id:"ATVPDKIKX0DER"}]},
       {op:"delete",path:"/attributes/other_product_image_locator_2",value:[{marketplace_id:"ATVPDKIKX0DER"}]}]);
     for(const bad of [{clearedPositions:[]},{clearedPositions:[0]},{clearedPositions:[9]},{clearedPositions:[1,1]}])await expect((async()=>client.submitPhotoRemoval({sku:"S",productType:"BADGE_HOLDER",...bad}))()).rejects.toThrow();
-    await expect((async()=>client.submitImages({sku:"S",productType:"BADGE_HOLDER",images:["https://x.com/a.jpg"],clearedPositions:[0]}))()).rejects.toThrow();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
   it.each([{images:[]},{images:["http://x.com/a.jpg"]},{images:Array(10).fill("https://x.com/a.jpg")},{productType:"bad type"}])("rejects an unusable photo update before network %#",async change=>{
