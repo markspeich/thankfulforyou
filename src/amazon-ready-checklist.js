@@ -43,9 +43,9 @@ export function readyLines({ draft, dirty = false, submitted = false, photoIssue
     copyLine(draft),
     { id: "approved", label: "Copy approved", status: draft.copyApproved ? "done" : "missing", reason: draft.copyApproved ? "" : "Read the text, then approve it.", fix: "Go to the approval" },
     photoLine(draft, photoIssues, tooManyPhotos),
-    ...(colors ? [{ id: "colors", label: "Colors with their SKUs and photos", status: colorIssues.length ? "missing" : "done", reason: colorIssues.length ? `${colorIssues.slice(0, 3).join(" ")}${colorIssues.length > 3 ? ` And ${colorIssues.length - 3} more.` : ""}` : plural(colors.length, "color") + ".", fix: "Go to the colors" }] : []),
+    ...(colors ? [{ id: "colors", label: "Variations with their SKUs and photos", status: colorIssues.length ? "missing" : "done", reason: colorIssues.length ? `${colorIssues.slice(0, 3).join(" ")}${colorIssues.length > 3 ? ` And ${colorIssues.length - 3} more.` : ""}` : plural(colors.length, "variation") + ".", fix: "Go to the variations" }] : []),
     { id: "details", label: "Details Amazon requires", status: details.unknown ? "unchecked" : details.issues.length ? "missing" : "done", reason: details.unknown || details.issues.slice(0, 3).join(" ") + (details.issues.length > 3 ? ` And ${details.issues.length - 3} more.` : ""), fix: "Go to the details" },
-    { id: "validated", label: "Validate with Amazon passed", ...(submitted && !(colors && colors.some((color) => !color.submitted)) ? { status: "done", reason: colors ? "Every color was sent to Amazon." : "The listing was sent to Amazon." }
+    { id: "validated", label: "Validate with Amazon passed", ...(submitted && !(colors && colors.some((color) => !color.submitted)) ? { status: "done", reason: colors ? "Every variation was sent to Amazon." : "The listing was sent to Amazon." }
       : dirty ? { status: "unchecked", reason: "Save the draft, then validate it." }
         : validation?.status === "checked" ? { status: "done", reason: `Passed on ${formatTime(validation.createdAt)}.` }
           : validation && validation.status !== "running" ? { status: "missing", reason: "The last check did not pass. The attempt history shows why." }
@@ -67,9 +67,9 @@ function groupAfterLines(colors, customizationType) {
     const status = own.reduce((worst, entry) => (WORST.indexOf(entry.status) > WORST.indexOf(worst) ? entry.status : worst), own.length ? "done" : "unchecked");
     const open = own.filter((entry) => entry.status === status && status !== "done");
     const isSame = open.length === own.length && new Set(open.map((entry) => entry.reason)).size <= 1 && !open.some((entry) => entry.problems?.length);
-    const reason = status === "done" ? line.reason.startsWith("Not needed") ? line.reason : "Every color." : isSame ? open[0]?.reason || line.reason : "";
+    const reason = status === "done" ? line.reason.startsWith("Not needed") ? line.reason : "Every variation." : isSame ? open[0]?.reason || line.reason : "";
     const isRow = ["customization", "problems", "buyable"].includes(line.id);
-    return { ...line, status, reason, tick: false, route: null, href: "", problems: status === "done" || isSame ? [] : open.map((entry) => `${entry.name}: ${entry.problems?.length ? entry.problems.join(" ") : entry.reason}`), fix: status === "missing" ? isRow ? "Go to the colors on Amazon" : line.fix || open[0]?.fix : "" };
+    return { ...line, status, reason, tick: false, route: null, href: "", problems: status === "done" || isSame ? [] : open.map((entry) => `${entry.name}: ${entry.problems?.length ? entry.problems.join(" ") : entry.reason}`), fix: status === "missing" ? isRow ? "Go to the variations on Amazon" : line.fix || open[0]?.fix : "" };
   });
 }
 

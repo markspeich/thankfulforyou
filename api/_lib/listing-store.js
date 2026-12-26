@@ -54,17 +54,17 @@ function normalizeAttributeAnswers(value) {
 }
 /** Colors can be saved unfinished. What is missing is checked before anything goes to Amazon. */
 function normalizeColors(value) {
-  if (!value || typeof value !== "object" || !Array.isArray(value.items) || value.items.length > MAX_COLORS) throw listingError(400, `Use at most ${MAX_COLORS} colors.`);
+  if (!value || typeof value !== "object" || !Array.isArray(value.items) || value.items.length > MAX_COLORS) throw listingError(400, `Use at most ${MAX_COLORS} variations.`);
   const sku = (entry) => cleanText(entry, "SKU", { max: 40 });
   return {
     parentSku: sku(value.parentSku),
     items: value.items.map((item) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) throw listingError(400, "The colors are invalid.");
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw listingError(400, "The variations are invalid.");
       const { priceCents = null, quantity = null, imageId = null } = item;
-      const name = cleanText(item.name, "color name", { max: 100 });
-      if (priceCents !== null && (!Number.isInteger(priceCents) || priceCents < 1 || priceCents > 1_000_000)) throw listingError(400, `Enter a valid price for ${name || "each color"}.`);
+      const name = cleanText(item.name, "variation name", { max: 100 });
+      if (priceCents !== null && (!Number.isInteger(priceCents) || priceCents < 1 || priceCents > 1_000_000)) throw listingError(400, `Enter a valid price for ${name || "each variation"}.`);
       if (quantity !== null) draftQuantity({ quantity });
-      if (imageId !== null && typeof imageId !== "string") throw listingError(400, "The color photo is invalid.");
+      if (imageId !== null && typeof imageId !== "string") throw listingError(400, "The variation photo is invalid.");
       return { name, sku: sku(item.sku), imageId, priceCents, quantity };
     }),
   };
@@ -115,7 +115,7 @@ export function normalizeListingChanges(changes, ownedImages = []) {
 /** What Amazon already has can't be renamed or dropped here, or the app would lose track of it. */
 function assertSentColorsKept(next, sent, current) {
   if (!sent.length) return;
-  if (sent.some((entry) => !entry.role)) throw listingError(409, "This listing was already sent to Amazon by itself, so it can't become a color group.");
+  if (sent.some((entry) => !entry.role)) throw listingError(409, "This listing was already sent to Amazon by itself, so it can't get variations.");
   const nameOf = (colors, sku) => colors?.items.find((color) => color.sku === sku)?.name;
   for (const { role, sku } of sent) {
     if (role === "parent" ? next?.parentSku !== sku : nameOf(next, sku) === undefined || nameOf(next, sku) !== nameOf(current, sku)) throw listingError(409, `SKU ${sku} was already sent to Amazon, so it can't be renamed or removed here.`);

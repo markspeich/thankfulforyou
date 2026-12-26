@@ -237,7 +237,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
    let previewStatus=response?.status;
    // Amazon can't check the link to a main entry that does not exist yet. Everything else still counts.
    if(action==='validate'&&entry?.role==='color'&&!parentSent&&remoteIssues.some(isLinkError)){
-    remoteIssues=remoteIssues.map(issue=>isLinkError(issue)?{...issue,severity:'WARNING',message:`${issue.message} Amazon checks this again when the color is sent, after the main entry exists.`}:issue);
+    remoteIssues=remoteIssues.map(issue=>isLinkError(issue)?{...issue,severity:'WARNING',message:`${issue.message} Amazon checks this again when the variation is sent, after the main entry exists.`}:issue);
     if(previewStatus==='INVALID'&&!remoteIssues.some(i=>i.severity==='ERROR'))previewStatus='VALID';
    }
    result={productType:payload.productType,status:response?.status||null,sku:response?.sku||null,submissionId:response?.submissionId||null,requestId:response?.requestId||null};

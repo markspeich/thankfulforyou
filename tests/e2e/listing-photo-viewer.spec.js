@@ -110,3 +110,51 @@ test("draft photos show their size and open full screen without losing edits", a
   await expect(page.locator("[data-field=title]")).toHaveValue("Edited title");
   await expect(page.locator("[data-image-main=second]")).toBeChecked();
 });
+
+test("small pictures on the list open the full-size file, or the small one when that is missing", async ({ page }, testInfo) => {
+  const etsy = "https://i.etsystatic.com/1/r/il/a/2"; const sku = row.sku;
+  const rows = [{ ...row, imageUrl: `${etsy}/il_170x135.2_x.jpg` }, { ...row, key: "amazon:OTHER", title: "Other Reel", sku: "OTHER", imageUrl: `${etsy}/il_170x135.3_x.jpg`, amazon: { ...row.amazon, sku: "OTHER" } }];
+  await openListing(page, {}, { id: "draft-1", images: [] });
+  await page.route("**/api/listings**", (route) => route.fulfill({ json: { rows, etsyListings: [{ listingId: "9", title: "Teacher Etsy", url: "https://www.etsy.com/listing/9", skus: [sku], priceCents: 1999, imageUrl: `${etsy}/il_170x135.2_x.jpg` }], sources: [], warnings: [] } }));
+  await page.route("https://i.etsystatic.com/**", async (route) => {
+    const large = route.request().url().includes("fullxfull");
+    if (large && route.request().url().includes(".3_x")) return route.abort();
+    return route.fulfill({ contentType: "image/png", body: await sharp({ create: { width: large ? 2000 : 170, height: large ? 1600 : 135, channels: 3, background: "#4a90a4" } }).png().toBuffer() });
+  });
+  await page.goto("/listings");
+  const thumbnail = page.getByRole("button", { name: "View photo of Teacher Badge Reel full screen" });
+  await thumbnail.click();
+  const viewer = page.getByRole("dialog", { name: "Listing photo" });
+  await expect(viewer.getByRole("status")).toHaveText("Photo of Teacher Badge Reel · 2000 × 1600 px");
+  await expect(viewer.getByRole("button", { name: "Next photo" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(thumbnail).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath("list.png") });
+  await page.getByRole("button", { name: "View photo of Other Reel full screen" }).click();
+  await expect(viewer.getByRole("status")).toHaveText("Photo of Other Reel · 170 × 135 px");
+});
+
+test("photos of the variations and in their review open full screen", async ({ page }, testInfo) => {
+  const image = (id, main) => ({ id, url: `${HOST}/${id}.png`, kind: "original", selected: true, main, approved: true });
+  const item = (name, imageId) => ({ name, sku: `T-${name}`, imageId, priceCents: null, quantity: null });
+  const entry = (role, index, name) => ({ role, index, name, sku: index === null ? "T-PARENT" : `T-${name}`, sent: false, canSend: true, checked: true, onAmazon: false, answer: { id: name, sku: name, action: "validate", status: "checked", revision: 1, issues: [], createdAt: "2026-12-24T18:00:00Z" } });
+  const draft = { id: "draft-1", etsyListingId: "9", revision: 1, sourceTitle: "Reel", title: "Reel", description: "Text", bullets: ["1", "2", "3", "4", "5"], copyApproved: true, basePriceCents: 1999, images: [image("first", true), image("second", false)], warnings: [], facts: {},
+    amazonProductionDetails: { packageLengthInches: 2, packageWidthInches: 3, packageHeightInches: 1, packageWeightOunces: 1.1, manufacturer: "T", partNumber: "T", specialFeature: "P", closureType: "Clip", quantity: 5, colors: { parentSku: "T-PARENT", items: [item("Silver", "first"), item("Gold", "second")] } },
+    amazonProduction: { sku: "T", attempts: [], localIssues: [], group: { entries: [entry("parent", null, "Main entry"), entry("color", 0, "Silver"), entry("color", 1, "Gold")] } } };
+  await openListing(page, { "first.png": [2400, 1800, "#4a90a4"], "second.png": [300, 200, "#c98b3f"] }, draft);
+  const viewer = page.getByRole("dialog", { name: "Listing photo" });
+  await page.getByRole("button", { name: "View etsy photo 2 full screen" }).click();
+  await expect(viewer.getByRole("status")).toHaveText("Etsy photo 2 · 2 of 2 · 300 × 200 px");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "View main photo of Gold full screen" }).click();
+  await expect(viewer.getByRole("status")).toHaveText("Main photo of Gold · 300 × 200 px");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Review and create on Amazon" }).click();
+  const review = page.getByRole("dialog", { name: "Create 3 Amazon listings?" });
+  await review.getByRole("button", { name: "View main photo of Silver full screen" }).click();
+  await expect(viewer.getByRole("status")).toHaveText("Main photo of Silver · 2400 × 1800 px");
+  await page.screenshot({ path: testInfo.outputPath("over-review.png") });
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0); await expect(review).toBeVisible();
+  await expect(review.getByRole("button", { name: "View main photo of Silver full screen" })).toBeFocused();
+});

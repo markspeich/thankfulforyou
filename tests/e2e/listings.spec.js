@@ -208,7 +208,7 @@ test("source stays read-only and the Amazon part shows before any copy is genera
   const source = page.getByRole("region", { name: "Etsy listing details" });
   const amazon = page.getByRole("region", { name: "Amazon listing details" });
   await expect(source).toContainText("Original Etsy description");
-  await expect(source.locator("input, textarea, button, [contenteditable=true]")).toHaveCount(0);
+  await expect(source.locator("input, textarea, button:not(.photo-open), [contenteditable=true]")).toHaveCount(0);
   await expect(amazon).toBeVisible();
   const order = await page.locator(".listings-editor-body").evaluate(el => Array.from(el.children).map(child => child.className));
   expect(order[0]).toBe("listings-etsy-card");

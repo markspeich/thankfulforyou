@@ -38,9 +38,10 @@ export function createColorActions({ root, host }) {
 
   function review(markup) {
     return new Promise((resolve) => {
-      // On the page itself, because the workspace replaces its own markup whenever it renders.
-      document.body.insertAdjacentHTML("beforeend", markup);
-      const dialog = document.body.lastElementChild;
+      // Next to the workspace, which replaces its own markup whenever it renders.
+      const page = root.parentElement;
+      page.insertAdjacentHTML("beforeend", markup);
+      const dialog = page.lastElementChild;
       const finish = (accepted) => { if (openDialog !== finish) return; openDialog = null; dialog.remove(); resolve(accepted); };
       openDialog = finish;
       dialog.querySelectorAll("[data-dialog-cancel]").forEach((button) => button.addEventListener("click", () => finish(false)));
@@ -65,7 +66,7 @@ export function createColorActions({ root, host }) {
     etsyOptions.delete(draft.id);
     updateColors(draft, (colors) => ({ ...colors, items: [...colors.items, ...added.map((value) => newColor(draft, value))].slice(0, MAX_COLORS) }));
     host.render();
-    root.querySelector('[data-color-field="imageId"]')?.focus({ preventScroll: true });
+    root.querySelector('[data-action="color-photo"]')?.focus({ preventScroll: true });
   }
 
   /** Marks what is wrong next to the field it is about. */
@@ -75,7 +76,7 @@ export function createColorActions({ root, host }) {
     root.querySelectorAll("[data-color-error]").forEach((node) => {
       const message = active ? problems.get(node.dataset.colorError) : "";
       node.hidden = !message; node.textContent = message || "";
-      const control = node.closest("label")?.querySelector("input, select");
+      const control = node.closest("label, .photo-picker-field")?.querySelector('input, [data-action="color-photo"]');
       control?.classList.toggle("listing-invalid", Boolean(message));
       if (message) control?.setAttribute("aria-invalid", "true"); else control?.removeAttribute("aria-invalid");
     });
@@ -94,7 +95,7 @@ export function createColorActions({ root, host }) {
           failure = `${items[position].name}: ${error.message}`; break;
         }
         const entry = latest.amazonProduction.group.entries.find((candidate) => candidate.sku === items[position].sku);
-        if (!isDone(entry)) { failure = `${entry.name}: ${problemText(entry) || "Amazon gave no clear answer. Check the list of colors."}`; break; }
+        if (!isDone(entry)) { failure = `${entry.name}: ${problemText(entry) || "Amazon gave no clear answer. Check the list of variations."}`; break; }
       }
     }, () => { if (latest) host.replace(latest); }, `${label} ${items[0].name}...`);
     if (failure && host.selected()?.id === draft.id) { host.showError(failure, focus); host.render(); }
@@ -105,7 +106,7 @@ export function createColorActions({ root, host }) {
     const problems = colorProblems(draft);
     if (problems.length) {
       const { index, field } = problems[0];
-      host.showError(`Finish the colors before validation. ${problems.slice(0, 4).map((problem) => problem.message).join(" ")}`, index === null ? field === "parentSku" ? "[data-color-parent]" : '[data-action="color-add"]' : `[data-color-index="${index}"][data-color-field="${field}"]`);
+      host.showError(`Finish the variations before validation. ${problems.slice(0, 4).map((problem) => problem.message).join(" ")}`, index === null ? field === "parentSku" ? "[data-color-parent]" : '[data-action="color-add"]' : `[data-color-index="${index}"][data-color-field="${field}"]`);
       host.render(); return;
     }
     const focus = '[data-action="production-validate"]'; const epoch = host.epoch();
@@ -116,7 +117,7 @@ export function createColorActions({ root, host }) {
     if (failure || !latest || epoch !== host.epoch()) return;
     const refused = latest.amazonProduction.group.entries.filter((entry) => entry.canSend && !entry.checked);
     if (refused.length) { host.showError(refused.map((entry) => `${entry.name}: ${problemText(entry) || "Amazon did not accept it."}`).join(" "), focus); host.render(); return; }
-    host.showResult("The main entry and every color passed. Nothing was created. You can now review and create them.", focus);
+    host.showResult("The main entry and every variation passed. Nothing was created. You can now review and create them.", focus);
   }
 
   async function create(draft) {
@@ -126,7 +127,7 @@ export function createColorActions({ root, host }) {
     const { latest, failure } = await runEach(draft, pending, { action: "submitAmazonProduction", extra: { confirmProduction: true }, label: "Creating", focus, isDone: (entry) => entry.answer?.action === "submit" && entry.answer.status === "accepted" });
     offers.delete(draft.id);
     if (failure || !latest || epoch !== host.epoch()) return;
-    host.showResult("Amazon accepted the main entry and every color for processing. Use Check Amazon status in a few minutes. Once Amazon has them, you can offer them for sale.", '[data-action="production-status"]');
+    host.showResult("Amazon accepted the main entry and every variation for processing. Use Check Amazon status in a few minutes. Once Amazon has them, you can offer them for sale.", '[data-action="production-status"]');
   }
 
   async function checkStatus(draft) {
@@ -185,16 +186,50 @@ export function createColorActions({ root, host }) {
     });
     if (epoch !== host.epoch()) return;
     if (failure) { host.showError(`${failure}${sent.length ? ` Already sent: ${sent.join(", ")}.` : ""}`, focus); host.render(); }
-    else if (sent.length === prepared.length) host.showResult(`Amazon accepted ${step === "raise" ? "the quantities" : "the prices and quantities"}. They can take a while to show. Use Check price and stock to see them.${step === "first" && needsTick(draft) ? " Then set up the customization of each color in Seller Central." : ""}`, focus);
+    else if (sent.length === prepared.length) host.showResult(`Amazon accepted ${step === "raise" ? "the quantities" : "the prices and quantities"}. They can take a while to show. Use Check price and stock to see them.${step === "first" && needsTick(draft) ? " Then set up the customization of each variation in Seller Central." : ""}`, focus);
     const current = host.selected();
     if (current?.id === draft.id) void loadOffers(current);
   }
 
   const openGroup = () => { const draft = host.selected(); return draft && !host.isBusy() ? draft : null; };
+  /** Opens or closes the photos to choose from. Only one list is open at a time. */
+  function togglePhotos(picker, isOpen, { focus = false } = {}) {
+    if (!picker) return;
+    const button = picker.querySelector('[data-action="color-photo"]'); const list = picker.querySelector("[data-photo-options]");
+    if (isOpen) root.querySelectorAll(".photo-picker").forEach((other) => { if (other !== picker) togglePhotos(other, false); });
+    list.hidden = !isOpen; button.setAttribute("aria-expanded", String(isOpen));
+    if (focus) (isOpen ? list.querySelector('[aria-pressed="true"]') || list.querySelector("button") : button)?.focus();
+  }
+  const openPicker = () => root.querySelector("[data-photo-options]:not([hidden])")?.closest(".photo-picker");
+  function choosePhoto(draft, index, imageId) {
+    const next = updateColor(draft, index, { imageId });
+    if (!next.images.find((image) => image.id === imageId).selected) host.change(next, { imageId, selected: true });
+    host.render();
+    root.querySelector(`[data-action="color-photo"][data-color-index="${index}"]`)?.focus({ preventScroll: true });
+  }
+  root.addEventListener("keydown", (event) => {
+    const picker = openPicker();
+    if (!picker?.contains(event.target)) return;
+    if (event.key === "Escape") { event.preventDefault(); togglePhotos(picker, false, { focus: true }); return; }
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key]; const photos = [...picker.querySelectorAll("[data-photo-options] button")];
+    if (!step || !photos.length) return;
+    event.preventDefault();
+    const current = photos.indexOf(event.target);
+    photos[current < 0 ? 0 : (current + step + photos.length) % photos.length].focus();
+  });
+  root.addEventListener("focusout", (event) => {
+    const picker = event.target.closest(".photo-picker");
+    if (event.relatedTarget && picker && !picker.contains(event.relatedTarget)) togglePhotos(picker, false);
+  });
+
   root.addEventListener("click", (event) => {
+    const picker = openPicker();
+    if (picker && !picker.contains(event.target)) togglePhotos(picker, false);
     const button = event.target.closest("[data-action]"); const draft = openGroup();
     if (!button || !draft || !colorsOf(draft)) return;
     const { action } = button.dataset;
+    if (action === "color-photo") { const own = button.closest(".photo-picker"); togglePhotos(own, own !== picker, { focus: true }); }
+    if (action === "color-photo-choose") choosePhoto(draft, Number(button.dataset.colorIndex), button.dataset.colorPhoto);
     if (action === "color-add") {
       updateColors(draft, (colors) => ({ ...colors, items: [...colors.items, newColor(draft)] })); host.render();
       root.querySelector(`[data-color-index="${colorsOf(host.selected()).items.length - 1}"][data-color-field="name"]`)?.focus();
@@ -219,13 +254,6 @@ export function createColorActions({ root, host }) {
       updateColors(draft, () => (target.checked ? { parentSku: suggestSku(skuBase(draft), "Parent"), items: [] } : null)); host.render();
       root.querySelector('[data-action="color-toggle"]')?.focus({ preventScroll: true });
     }
-    if (target.dataset.colorField === "imageId") {
-      const index = Number(target.dataset.colorIndex); const imageId = target.value || null;
-      const next = updateColor(draft, index, { imageId });
-      if (imageId && !next.images.find((image) => image.id === imageId).selected) host.change(next, { imageId, selected: true });
-      host.render();
-      root.querySelector(`[data-color-index="${index}"][data-color-field="imageId"]`)?.focus({ preventScroll: true });
-    }
     if (target.dataset.action === "color-check") {
       const sku = target.dataset.colorCheck; const { checked } = target;
       void host.request(() => runCatalogAction({ action: "saveCustomizationCheck", id: draft.id, sku, checked, accessToken: host.token() }), ({ customizationCheck }) => host.setColorCheck(draft.id, sku, customizationCheck), "Saving the customization tick...");
@@ -243,7 +271,7 @@ export function createColorActions({ root, host }) {
     input(draft, target) {
       if (target.dataset.colorParent !== undefined) { updateColors(draft, (colors) => ({ ...colors, parentSku: target.value.trim() })); return true; }
       const { colorField: field, colorIndex } = target.dataset;
-      if (!field || field === "imageId") return false;
+      if (!field) return false;
       const index = Number(colorIndex); const color = colorsOf(draft).items[index]; const value = target.value;
       if (field === "name") {
         // The suggested SKU follows the name until someone changes it.

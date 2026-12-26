@@ -52,7 +52,7 @@ export function createListingImportService({ getConnection, createClient, downlo
   if (typeof getConnection !== "function" || typeof createClient !== "function") throw new TypeError("getConnection and createClient are required");
   return { async readOptions({ workspaceId, etsyListingId, signal }) {
     const connection = await getConnection({ workspaceId });
-    if (!connection || connection.status !== "connected" || !connection.accessToken) throw listingError(409, "Connect Etsy before loading its options, or type the colors.");
+    if (!connection || connection.status !== "connected" || !connection.accessToken) throw listingError(409, "Connect Etsy before loading its options, or type the variations.");
     const budget = AbortSignal.timeout(30_000);
     try {
       const token = Date.parse(connection.accessTokenExpiresAt) <= clock().getTime() + 300_000
@@ -61,7 +61,7 @@ export function createListingImportService({ getConnection, createClient, downlo
     } catch (error) {
       // Order imports use the same connection and may still work, so it is not marked as broken here.
       console.error("Etsy options unavailable", error?.code || error?.name || "Error", error?.detail || "");
-      throw listingError(502, "Etsy did not share this listing's options. Try again, or type the colors.");
+      throw listingError(502, "Etsy did not share this listing's options. Try again, or type the variations.");
     }
   }, async importOwnedListing({ workspaceId, source, signal }) {
     const etsyListingId = parseEtsyListingSource(source);

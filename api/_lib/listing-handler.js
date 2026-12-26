@@ -78,7 +78,7 @@ export function createListingsHandler({
         if (colorsOf(draft)) {
           const color = colorsOf(draft).items.find((item) => item.sku && item.sku === requestedSku);
           const isSent = color && (await production.sentEntries({ workspaceId, draft })).some((entry) => entry.role === "color" && entry.sku === color.sku);
-          if (!isSent) throw listingError(409, "This color has not been sent to Amazon yet. Create it first.");
+          if (!isSent) throw listingError(409, "This variation has not been sent to Amazon yet. Create it first.");
           return { draft, sku: color.sku, checkSku: color.sku, priceCents: color.priceCents ?? draft.basePriceCents, quantity: color.quantity ?? draftQuantity(draft.amazonProductionDetails), customizationCheck: draft.colorChecks?.[color.sku] || null };
         }
         const sku = await production.submittedSku({ workspaceId, draft });

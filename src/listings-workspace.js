@@ -6,7 +6,7 @@ import { MAX_PHOTOS, colorProblems, colorsOf, hasTooManyPhotos, photosFor } from
 import { BADGE_HOLDER, DETAIL_KEYS_BY_ATTRIBUTE, NUMBER_KEYS, TEXT_KEYS, answerKey, changeProductType, detailIssues, detailProblems, isBlank, productTypeOf } from "./amazon-product-details.js";
 import { productPanelMarkup } from "./amazon-product-panel.js";
 import { readyChecklistMarkup } from "./amazon-ready-checklist.js";
-import { photoThumbnailMarkup } from "./photo-viewer.js";
+import { photoButtonMarkup, photoThumbnailMarkup } from "./photo-viewer.js";
 
 const EMPTY_BULLETS = Object.freeze(["", "", "", "", ""]);
 const editableKeys = ["title", "description", "bullets", "basePriceCents", "copyApproved", "images", "amazonProductionDetails"];
@@ -230,7 +230,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     const isSent = draft.amazonProduction.group ? !draft.amazonProduction.group.entries.some(entry => entry.canSend) : submitted;
     return { attempts, submitted, canSubmit: capabilities.amazonConfirm !== false && latest?.status === "checked" && !isSent && !issues.length, issues: [...new Set(issues)] };
   };
-  const TOO_MANY_PHOTOS = draft => colorsOf(draft) ? "Select no more than nine photos for each color, counting the shared ones." : "Select no more than nine images.";
+  const TOO_MANY_PHOTOS = draft => colorsOf(draft) ? "Select no more than nine photos for each variation, counting the shared ones." : "Select no more than nine images.";
   const ATTEMPT_LABELS = { validate_images: "photo check", submit_images: "photos sent" };
   const renderPhotoUpdate = (dirty, submitted) => submitted ? `<section class="amazon-photo-update"><h4>Photos on Amazon</h4><p>Replace the photos of this Amazon listing with the ones selected above. Nothing else on the listing changes, and you see both sets before anything is sent.</p><button type="button" data-action="production-photos" ${dirty ? "disabled" : ""}>Preview new photos</button></section>` : "";
   // Shows the photos on Amazon next to the ones that would replace them; resolves true only on Send.
@@ -238,7 +238,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
   const finishPhotoReview = accepted => { const pending = photoReview; if (!pending) return; photoReview = null; render(); root.querySelector('[data-action="production-photos"]')?.focus({ preventScroll: true }); pending.resolve(accepted); };
   const photoReviewMarkup = ({ sku, current, next }) => {
     const kept = Math.max(0, current.length - next.length);
-    const photos = (urls, label) => urls.length ? `<ol class="amazon-photo-list">${urls.map((url, index) => `<li><img src="${escapeHtml(url)}" alt="${label} ${index + 1}" /><span>${index ? index + 1 : "Main photo"}</span></li>`).join("")}</ol>` : "<p>No photos</p>";
+    const photos = (urls, label) => urls.length ? `<ol class="amazon-photo-list" data-photo-gallery>${urls.map((url, index) => `<li>${photoButtonMarkup(url, `${label} ${index + 1}`)}<span>${index ? index + 1 : "Main photo"}</span></li>`).join("")}</ol>` : "<p>No photos</p>";
     return `<dialog class="listings-error-dialog listings-confirm-dialog amazon-photo-dialog" aria-labelledby="amazon-photo-title"><div class="listings-error-dialog-card"><header><h2 id="amazon-photo-title">Replace the photos on Amazon?</h2><button type="button" class="listings-error-dialog-close" data-photo-cancel aria-label="Close photo preview">&#215;</button></header><p>SKU ${escapeHtml(sku)}. This changes the live listing. Amazon can take a while to show the new photos.${kept ? ` The last ${kept === 1 ? "photo" : `${kept} photos`} on Amazon stay${kept === 1 ? "s" : ""} in place, because you are sending fewer.` : ""}</p><div class="amazon-photo-sets"><section><h3>After sending</h3>${photos(next.map(image => image.url), "New photo")}</section><section><h3>On Amazon now</h3>${photos(current, "Current photo")}</section></div><div class="listings-error-dialog-actions"><button type="button" data-photo-cancel autofocus>Cancel</button><button type="button" class="batch-primary-action" data-photo-send>Send photos to Amazon</button></div></div></dialog>`;
   };
   // Price and stock on Amazon, read in the background so the draft can be used meanwhile.
@@ -370,7 +370,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       const etsy = document.createElement("section");
       etsy.className = "listings-etsy-card";
       etsy.setAttribute("aria-label", "Etsy listing details");
-      etsy.innerHTML = `<header><p class="eyebrow">Read-only source</p><h2>Etsy listing details</h2></header><h3>${escapeHtml(draft.sourceTitle)}</h3><p class="listings-source-description">${escapeHtml(draft.sourceDescription || "No source description available.")}</p><div class="listings-source-gallery">${draft.images.filter(image => image.kind === "original").map(image => `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(image.alt)}"/>`).join("")}</div>`;
+      etsy.innerHTML = `<header><p class="eyebrow">Read-only source</p><h2>Etsy listing details</h2></header><h3>${escapeHtml(draft.sourceTitle)}</h3><p class="listings-source-description">${escapeHtml(draft.sourceDescription || "No source description available.")}</p><div class="listings-source-gallery" data-photo-gallery>${draft.images.filter(image => image.kind === "original").map((image, index) => photoButtonMarkup(image.url, `Etsy photo ${index + 1}`)).join("")}</div>`;
       etsy.append(sourceFacts);
       generateButton.classList.add("batch-primary-action", "listings-generate-button");
       const generationActions = document.createElement("div");

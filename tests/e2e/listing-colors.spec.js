@@ -54,31 +54,33 @@ async function mount(page, current, { sent = [], onAmazon = [], answers = {}, li
   });
   return state;
 }
-const colorsCard = (page) => page.getByRole("region", { name: "Colors" });
+const colorsCard = (page) => page.getByRole("region", { name: "Variations" });
 const statusOf = (page, name) => page.locator("[class~=amazon-production-card] .color-statuses").first().locator("li").filter({ has: page.getByText(name, { exact: true }) });
 const ok = async (page) => { await page.getByRole("button", { name: "OK", exact: true }).click(); await expect(page.getByRole("dialog")).toHaveCount(0); };
 const sentTo = (state, action) => state.posts.filter((post) => post.action === action).map((post) => post.sku);
+const pickerOf = (card) => card.getByRole("button", { name: /^(Choose|Change) the main photo/ });
+const choosePhoto = async (page, card, number) => { await pickerOf(card).click(); await card.getByRole("button", { name: new RegExp(`^Photo ${number}\\b`) }).click(); };
 const fits = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
 test("a draft becomes a color group with the options from Etsy", async ({ page }, testInfo) => {
   const state = await mount(page, single(), { options: [{ name: "Reel Type", values: [{ name: "Clip", sku: "" }] }, { name: "Color", values: [{ name: "Mirror Silver", sku: "" }, { name: "Mirror Gold", sku: "COW-GOLD" }] }] });
-  const toggle = page.getByRole("checkbox", { name: "This product comes in colors" });
+  const toggle = page.getByRole("checkbox", { name: "This product has variations" });
   await expect(page.getByLabel("Main entry SKU")).toHaveCount(0);
   await toggle.check();
-  await expect(page.getByRole("checkbox", { name: "This product comes in colors" })).toBeFocused();
+  await expect(page.getByRole("checkbox", { name: "This product has variations" })).toBeFocused();
   await expect(page.getByLabel("Main entry SKU")).toHaveValue("4648-PARENT");
-  await page.getByRole("button", { name: "Load colors from Etsy" }).click();
+  await page.getByRole("button", { name: "Load variations from Etsy" }).click();
   const silver = page.getByRole("group", { name: "Mirror Silver" }); const gold = page.getByRole("group", { name: "Mirror Gold" });
   await expect(silver.getByLabel("SKU")).toHaveValue("4648-MIRROR-SILVER");
   await expect(gold.getByLabel("SKU")).toHaveValue("COW-GOLD");
-  await silver.getByLabel("Main photo").selectOption("silver"); await gold.getByLabel("Main photo").selectOption("gold");
-  await expect(gold.getByRole("img")).toBeVisible();
+  await choosePhoto(page, silver, 1); await choosePhoto(page, gold, 2);
+  await expect(gold.getByRole("button", { name: "View main photo of Mirror Gold full screen" })).toBeVisible();
   await gold.getByLabel("Price (USD)").fill("21.5"); await gold.getByLabel("Quantity").fill("40");
-  await page.getByRole("button", { name: "Add a color" }).click();
+  await page.getByRole("button", { name: "Add a variation" }).click();
   await page.keyboard.type("Pink");
   const pink = colorsCard(page).getByRole("listitem").nth(2);
   await expect(pink.getByLabel("SKU")).toHaveValue("4648-PINK");
-  await pink.getByLabel("SKU").fill("COW-PINK"); await pink.getByLabel("Color", { exact: true }).fill("Rose");
+  await pink.getByLabel("SKU").fill("COW-PINK"); await pink.getByLabel("Variation", { exact: true }).fill("Rose");
   await expect(pink.getByLabel("SKU")).toHaveValue("COW-PINK");
   await pink.getByRole("button", { name: /^Remove/ }).click();
   await page.getByRole("button", { name: "Save draft" }).click();
@@ -94,9 +96,9 @@ test("a draft becomes a color group with the options from Etsy", async ({ page }
 
 test("another Etsy option can be chosen when none is called color", async ({ page }) => {
   await mount(page, single(), { options: [{ name: "Finish", values: [{ name: "Matte", sku: "" }] }, { name: "Size", values: [{ name: "L", sku: "" }] }] });
-  await page.getByRole("checkbox", { name: "This product comes in colors" }).check();
-  await page.getByRole("button", { name: "Load colors from Etsy" }).click();
-  await expect(colorsCard(page)).toContainText("Which Etsy option is the color?");
+  await page.getByRole("checkbox", { name: "This product has variations" }).check();
+  await page.getByRole("button", { name: "Load variations from Etsy" }).click();
+  await expect(colorsCard(page)).toContainText("Which Etsy option has the variations?");
   await page.getByRole("button", { name: "Finish (1)" }).click();
   await expect(page.getByRole("group", { name: "Matte" })).toBeVisible();
 });
@@ -107,8 +109,9 @@ test("validation points at an unfinished color before it asks Amazon", async ({ 
   await expect(page.getByRole("dialog")).toContainText("Gold: choose its main photo.");
   await ok(page);
   const gold = page.getByRole("group", { name: "Gold" });
-  await expect(gold.getByLabel("Main photo")).toBeFocused();
-  await expect(gold.getByLabel("Main photo")).toHaveAttribute("aria-invalid", "true");
+  const picker = gold.getByRole("button", { name: "Choose the main photo of Gold" });
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveAttribute("aria-invalid", "true");
   await expect(gold).toContainText("valid price");
   expect(state.posts).toEqual([]);
   await colorsCard(page).screenshot({ path: testInfo.outputPath("problems.png") });
@@ -140,9 +143,9 @@ test("one check covers every color, and one Confirm creates them in order", asyn
   await expect(page.getByRole("button", { name: "Review and create on Amazon" })).toBeFocused();
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "Confirm and create" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Amazon accepted the main entry and every color"); await ok(page);
+  await expect(page.getByRole("dialog")).toContainText("Amazon accepted the main entry and every variation"); await ok(page);
   expect(sentTo(state, "submitAmazonProduction")).toEqual(["4648-PARENT", "4648-SILVER", "4648-GOLD"]);
-  await expect(page.getByRole("checkbox", { name: "This product comes in colors" })).toBeDisabled();
+  await expect(page.getByRole("checkbox", { name: "This product has variations" })).toBeDisabled();
   await expect(page.getByLabel("Main entry SKU")).toBeDisabled();
 });
 
@@ -155,7 +158,7 @@ test("a refused color stops the rest, and only the missing ones are sent later",
   await ok(page);
   expect(sentTo(state, "submitAmazonProduction")).toEqual(["4648-PARENT", "4648-SILVER"]);
   await expect(statusOf(page, "Main entry")).toContainText("Sent"); await expect(statusOf(page, "Silver")).toContainText("Not created"); await expect(statusOf(page, "Gold")).toContainText("Check passed");
-  await page.locator(".amazon-production-card").screenshot({ path: testInfo.outputPath("partial.png") });
+  await page.screenshot({ path: testInfo.outputPath("partial.png"), fullPage: true });
   state.answers = {}; state.posts.length = 0;
   await run("Validate with Amazon"); await ok(page);
   expect(sentTo(state, "validateAmazonProduction")).toEqual(["4648-SILVER", "4648-GOLD"]);
@@ -170,8 +173,8 @@ test("a refused color stops the rest, and only the missing ones are sent later",
 test("colors are offered with one unit, ticked one by one, and raised together", async ({ page }, testInfo) => {
   const skus = ["4648-PARENT", "4648-SILVER", "4648-GOLD"];
   const state = await mount(page, draft(), { sent: skus, onAmazon: skus });
-  await page.getByRole("button", { name: "Offer 2 colors for sale" }).click();
-  const review = page.getByRole("dialog", { name: "Offer these colors for sale?" });
+  await page.getByRole("button", { name: "Offer 2 variations for sale" }).click();
+  const review = page.getByRole("dialog", { name: "Offer these variations for sale?" });
   await expect(review.getByRole("heading", { level: 3 })).toHaveText(["Silver", "Gold"]);
   await page.screenshot({ path: testInfo.outputPath("offer-review.png") });
   expect(sentTo(state, "confirmAmazonChange")).toEqual([]);
@@ -182,13 +185,13 @@ test("colors are offered with one unit, ticked one by one, and raised together",
   await page.getByRole("checkbox", { name: /Customization of Silver done/ }).click();
   await expect(page.getByRole("checkbox", { name: /Customization of Silver done/ })).toBeChecked();
   await expect(page.locator('[data-ready-line="customization"]')).toContainText("Gold");
-  await expect(page.getByRole("button", { name: "Raise the quantity of 1 color" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Raise the quantity of 1 variation" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("selling.png"), fullPage: true });
   await page.setViewportSize({ width: 390, height: 780 });
   expect(await fits(page)).toBe(true);
   await page.locator(".amazon-production-card").screenshot({ path: testInfo.outputPath("selling-phone.png") });
-  await page.getByRole("button", { name: "Raise the quantity of 1 color" }).click();
-  await page.getByRole("dialog", { name: "Raise the quantity of these colors?" }).getByRole("button", { name: "Confirm and send" }).click(); await ok(page);
+  await page.getByRole("button", { name: "Raise the quantity of 1 variation" }).click();
+  await page.getByRole("dialog", { name: "Raise the quantity of these variations?" }).getByRole("button", { name: "Confirm and send" }).click(); await ok(page);
   expect(sentTo(state, "confirmAmazonChange")).toEqual(["4648-SILVER", "4648-GOLD", "4648-SILVER"]);
 });
 
@@ -196,11 +199,38 @@ test("a color can join a group that is already on Amazon", async ({ page }) => {
   const skus = ["4648-PARENT", "4648-SILVER", "4648-GOLD"];
   const state = await mount(page, draft(), { sent: skus, onAmazon: skus });
   await expect(page.getByRole("group", { name: "Silver" }).getByLabel("SKU")).toBeDisabled();
-  await page.getByRole("button", { name: "Add a color" }).click(); await page.keyboard.type("Pink");
-  await colorsCard(page).getByRole("listitem").nth(2).getByLabel("Main photo").selectOption("pink");
+  await page.getByRole("button", { name: "Add a variation" }).click(); await page.keyboard.type("Pink");
+  await choosePhoto(page, colorsCard(page).getByRole("listitem").nth(2), 3);
   await page.getByRole("button", { name: "Save draft" }).click();
   await page.getByRole("button", { name: "Validate with Amazon" }).click(); await ok(page);
   await page.getByRole("button", { name: "Send the rest" }).click();
   await page.getByRole("dialog", { name: "Create 1 Amazon listing?" }).getByRole("button", { name: "Confirm and create" }).click(); await ok(page);
   expect(sentTo(state, "submitAmazonProduction")).toEqual(["4648-PINK"]);
+});
+
+test("the main photo is chosen from the photos themselves", async ({ page }, testInfo) => {
+  const state = await mount(page, draft({ images: [photo("silver", { main: true }), photo("gold"), photo("pink", { selected: false, approved: false }), photo("chart")] }));
+  const gold = page.getByRole("group", { name: "Gold", exact: true }); const options = page.getByRole("group", { name: "Photos for Gold" });
+  await expect(options).toBeHidden();
+  await pickerOf(gold).click();
+  await expect(options.getByRole("button")).toHaveCount(4);
+  await expect(options.getByRole("button", { name: "Photo 1, the draft's main photo, used by Silver" })).toBeVisible();
+  await expect(options.getByRole("button", { name: "Photo 2" })).toBeFocused();
+  await expect(options.getByRole("button", { name: "Photo 2" })).toHaveAttribute("aria-pressed", "true");
+  await page.screenshot({ path: testInfo.outputPath("picker.png") });
+  await page.keyboard.press("Escape");
+  await expect(options).toBeHidden(); await expect(pickerOf(gold)).toBeFocused();
+  await page.keyboard.press("Enter"); await page.keyboard.press("ArrowRight"); await page.keyboard.press("Enter");
+  await expect(options).toBeHidden(); await expect(pickerOf(gold)).toBeFocused();
+  await expect(page.locator('[data-image-select="pink"]')).toBeChecked();
+  await pickerOf(gold).click(); await pickerOf(page.getByRole("group", { name: "Silver", exact: true })).click();
+  await expect(options).toBeHidden(); await expect(page.getByRole("group", { name: "Photos for Silver" })).toBeVisible();
+  await page.getByRole("heading", { name: "Variations", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Photos for Silver" })).toBeHidden();
+  expect(state.posts).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await pickerOf(gold).click();
+  expect(await fits(page)).toBe(true);
+  const box = await options.boundingBox(); expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: testInfo.outputPath("picker-phone.png") });
 });

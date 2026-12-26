@@ -180,7 +180,7 @@ describe("Etsy options", () => {
   it("does not mark the Etsy connection as broken when Etsy refuses", async () => {
     const markReconnect = vi.fn(); const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const service = createListingImportService({ getConnection: async () => ({ status: "connected", accessToken: "t", accessTokenExpiresAt: "2099-01-01" }), createClient: () => ({ getListingInventory: async () => { throw Object.assign(new Error("secret"), { code: "reauthorize" }); } }), markReconnect });
-    await expect(service.readOptions({ workspaceId: "w", etsyListingId: "1" })).rejects.toThrow(/type the colors/);
+    await expect(service.readOptions({ workspaceId: "w", etsyListingId: "1" })).rejects.toThrow(/type the variations/);
     expect(markReconnect).not.toHaveBeenCalled(); log.mockRestore();
   });
 });

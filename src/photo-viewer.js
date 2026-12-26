@@ -10,6 +10,11 @@ export function photoThumbnailMarkup(url, name) {
   return `<button type="button" class="photo-thumbnail" data-photo-name="${escapeHtml(name)}" aria-label="View ${escapeHtml(name.charAt(0).toLowerCase() + name.slice(1))} full screen"><img src="${escapeHtml(url)}" alt="" /></button><span class="photo-size" data-photo-size>${knownSizes.get(url) || "Loading..."}</span>`;
 }
 
+// A picture anywhere else that opens the same view. `large` is a bigger file of the same photo, when `url` is a small one.
+export function photoButtonMarkup(url, name, { large = "", className = "" } = {}) {
+  return `<button type="button" class="photo-open" data-photo-name="${escapeHtml(name)}" ${large && large !== url ? `data-photo-large="${escapeHtml(large)}"` : ""} aria-label="View ${escapeHtml(name.charAt(0).toLowerCase() + name.slice(1))} full screen"><img ${className ? `class="${className}"` : ""} src="${escapeHtml(url)}" alt="" loading="lazy" /></button>`;
+}
+
 export function photoGalleryMarkup(urls) {
   return `<ul class="photo-gallery" data-photo-gallery>${urls.map((url, index) => `<li data-photo>${photoThumbnailMarkup(url, photoName(index))}</li>`).join("")}</ul>`;
 }
@@ -18,10 +23,10 @@ export function photoGalleryMarkup(urls) {
 export function createPhotoViewer({ root }) {
   let dialog = null;
   // Only one view shows at a time; the others keep their last gallery, hidden.
-  const thumbnails = () => [...root.querySelectorAll("[data-photo-gallery] .photo-thumbnail")].filter((node) => node.offsetParent);
+  const thumbnails = () => [...root.querySelectorAll(".photo-thumbnail, .photo-open")].filter((node) => node.offsetParent);
 
   function showSize(event) {
-    const label = event.target.matches?.(".photo-thumbnail img") && event.target.closest("[data-photo]").querySelector("[data-photo-size]");
+    const label = event.target.matches?.(".photo-thumbnail img") && event.target.closest("[data-photo]")?.querySelector("[data-photo-size]");
     if (!label) return;
     if (event.type === "load") knownSizes.set(event.target.getAttribute("src"), dimensions(event.target));
     label.textContent = event.type === "load" ? dimensions(event.target) : "Photo did not load";
@@ -29,16 +34,19 @@ export function createPhotoViewer({ root }) {
 
   function close() {
     if (!dialog) return;
-    const index = Number(dialog.dataset.index);
+    const position = Number(dialog.dataset.position);
     dialog.close();
     dialog.remove();
     dialog = null;
-    thumbnails()[index]?.focus();
+    thumbnails()[position]?.focus();
   }
 
-  function open(startIndex) {
-    const photos = thumbnails().map((node) => ({ url: node.querySelector("img").getAttribute("src"), name: node.dataset.photoName }));
-    if (dialog || !photos[startIndex]) return;
+  // The arrows go through the photos of one gallery. A picture outside a gallery is shown by itself.
+  function open(thumbnail) {
+    if (dialog) return;
+    const gallery = thumbnail.closest("[data-photo-gallery]");
+    const photos = thumbnails().map((node, position) => ({ node, position, url: node.querySelector("img").getAttribute("src"), large: node.dataset.photoLarge, name: node.dataset.photoName }))
+      .filter(({ node }) => (gallery ? node.closest("[data-photo-gallery]") === gallery : node === thumbnail));
     root.insertAdjacentHTML("beforeend", `<dialog class="photo-viewer" aria-label="Listing photo">
       <header><p role="status" data-viewer-status></p><button type="button" class="photo-viewer-button" data-viewer-close aria-label="Close" autofocus>&#215;</button></header>
       <div class="photo-viewer-stage"><img data-viewer-image alt="" /><p class="photo-viewer-error" role="alert" hidden>This photo did not load. Check your internet connection, then close this and open the photo again.</p></div>
@@ -49,18 +57,23 @@ export function createPhotoViewer({ root }) {
     const status = dialog.querySelector("[data-viewer-status]");
     const failure = dialog.querySelector(".photo-viewer-error");
     const describe = (detail) => { status.textContent = [photos[index].name, photos.length > 1 ? `${index + 1} of ${photos.length}` : "", detail].filter(Boolean).join(" · "); };
-    let index = startIndex;
+    let index = photos.findIndex(({ node }) => node === thumbnail);
     const show = (next) => {
       index = (next + photos.length) % photos.length;
-      dialog.dataset.index = index;
+      dialog.dataset.position = photos[index].position;
       failure.hidden = true;
       image.hidden = false;
       image.alt = photos[index].name;
       describe("Loading...");
-      image.src = photos[index].url;
+      image.src = photos[index].large || photos[index].url;
     };
     image.addEventListener("load", () => describe(dimensions(image)));
-    image.addEventListener("error", () => { image.hidden = true; failure.hidden = false; describe(""); });
+    image.addEventListener("error", () => {
+      const { url, large } = photos[index];
+      // The small picture is better than none.
+      if (large && image.getAttribute("src") === large) { image.src = url; return; }
+      image.hidden = true; failure.hidden = false; describe("");
+    });
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
     dialog.addEventListener("keydown", (event) => {
       const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -71,7 +84,7 @@ export function createPhotoViewer({ root }) {
       if (step) show(index + Number(step.dataset.viewerStep));
       else if (event.target !== image && !event.target.closest(".photo-viewer-error, [data-viewer-status]")) close();
     });
-    show(startIndex);
+    show(index);
     dialog.showModal();
   }
 
@@ -79,8 +92,8 @@ export function createPhotoViewer({ root }) {
   root.addEventListener("load", showSize, true);
   root.addEventListener("error", showSize, true);
   root.addEventListener("click", (event) => {
-    const thumbnail = event.target.closest("[data-photo-gallery] .photo-thumbnail");
-    if (thumbnail) open(thumbnails().indexOf(thumbnail));
+    const thumbnail = event.target.closest(".photo-thumbnail, .photo-open");
+    if (thumbnail) open(thumbnail);
   });
 
   return { close };

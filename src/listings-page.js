@@ -3,7 +3,7 @@ import { CUSTOMIZATION_TYPES } from "./customization-types.js";
 import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
-import { createPhotoViewer, photoGalleryMarkup } from "./photo-viewer.js";
+import { createPhotoViewer, photoButtonMarkup, photoGalleryMarkup } from "./photo-viewer.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const AMAZON_ROUTE_PREFIX = "amazon:";
@@ -96,7 +96,9 @@ function formatSaleDate(value) {
 }
 
 const pill = (label, tone) => `<span class="catalog-pill is-${tone}">${escapeHtml(label)}</span>`;
-const photo = (url) => (url ? `<img class="catalog-photo" src="${escapeHtml(url)}" alt="" loading="lazy" />` : '<span class="catalog-photo is-empty" aria-hidden="true"></span>');
+// Etsy's list has small pictures. The same address with this name is the full-size file.
+const largePhoto = (url) => url.replace(/^(https:\/\/i\.etsystatic\.com\/.*\/il)_\d+x[\dN]+\./, "$1_fullxfull.");
+const photo = (url, title) => (url ? photoButtonMarkup(url, `Photo of ${title}`, { large: largePhoto(url), className: "catalog-photo" }) : '<span class="catalog-photo is-empty" aria-hidden="true"></span>');
 
 export function createListingsPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onSelect = () => {}, onAlerts = () => {}, onRefreshed = () => {}, dialogs = {}, createEditor = createListingsWorkspace }) {
   root.innerHTML = `
@@ -249,7 +251,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     if (!body) return;
     const rows = sortCatalogRows(filterCatalogRows(catalog.rows, { filter, search }), sort);
     body.innerHTML = rows.map((row) => `<tr role="row">
-      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span>${row.amazon?.color ? `<span class="catalog-sku">Amazon color: <strong>${escapeHtml(row.amazon.color)}</strong></span>` : ""}</div></div></th>
+      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl, row.title)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span>${row.amazon?.color ? `<span class="catalog-sku">Amazon color: <strong>${escapeHtml(row.amazon.color)}</strong></span>` : ""}</div></div></th>
       <td role="cell" data-label="Etsy">${etsyCell(row)}</td><td role="cell" data-label="Etsy sold, 90 days" class="is-num">${row.etsyUnitsSold == null ? "" : row.etsyUnitsSold.toLocaleString("en-US")}</td><td role="cell" data-label="Amazon">${amazonCell(row)}</td>
       <td role="cell" data-label="Amazon price" class="is-num">${row.amazon?.priceCents != null ? `<strong>${money(row.amazon.priceCents)}</strong>` : ""}${row.amazon?.regularPriceCents != null ? `<s><span class="catalog-visually-hidden">Regular price </span>${money(row.amazon.regularPriceCents)}</s>` : ""}</td>
       <td role="cell" data-label="Quantity" class="is-num${row.amazon?.quantity === 0 ? " is-bad" : ""}">${row.amazon && !row.amazon.isVariationParent ? quantityText(row.amazon) : ""}</td><td role="cell" data-label="Problems">${problemsCell(row)}</td></tr>`).join("");
@@ -409,7 +411,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const update = () => { dialog.querySelector("[data-save]").disabled = !chosen; };
     const renderResults = () => {
       const ranked = rankEtsyListings(catalog.etsyListings, row.title, dialog.querySelector("[data-match-search]").value);
-      results.innerHTML = ranked.map((entry) => `<div class="catalog-match-row"><label><input type="radio" name="match" value="${escapeHtml(entry.listingId)}" ${entry.listingId === chosen ? "checked" : ""} />${photo(entry.imageUrl)}<span>${escapeHtml(entry.title)}<span class="catalog-sku">${escapeHtml([`Etsy ${entry.listingId}`, money(entry.priceCents), entry.skus.length ? `SKU ${entry.skus.join(", ")}` : ""].filter(Boolean).join(", "))}</span></span></label><a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" aria-label="View Etsy listing ${escapeHtml(entry.listingId)} in a new tab">View</a></div>`).join("") || '<p class="catalog-muted">No Etsy listings match that search.</p>';
+      results.innerHTML = ranked.map((entry) => `<div class="catalog-match-row"><label><input type="radio" name="match" aria-label="${escapeHtml(entry.title)}" value="${escapeHtml(entry.listingId)}" ${entry.listingId === chosen ? "checked" : ""} />${photo(entry.imageUrl, entry.title)}<span>${escapeHtml(entry.title)}<span class="catalog-sku">${escapeHtml([`Etsy ${entry.listingId}`, money(entry.priceCents), entry.skus.length ? `SKU ${entry.skus.join(", ")}` : ""].filter(Boolean).join(", "))}</span></span></label><a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" aria-label="View Etsy listing ${escapeHtml(entry.listingId)} in a new tab">View</a></div>`).join("") || '<p class="catalog-muted">No Etsy listings match that search.</p>';
     };
     const close = () => { dialog.close(); dialog.remove(); views.catalog.querySelector(`[data-match="${CSS.escape(sku)}"]`)?.focus({ preventScroll: true }); };
     dialog.addEventListener("input", (event) => { event.stopPropagation(); if (event.target.matches("[data-match-search]")) renderResults(); });
