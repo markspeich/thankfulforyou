@@ -14,7 +14,7 @@ import {BADGE_HOLDER,detailProblems,isProductType,productTypeLabel,productTypeOf
 const MARKETPLACE='ATVPDKIKX0DER';
 const SKU_UNKNOWN='The app has not read this listing\'s Etsy SKU yet. Press Refresh on the Listings page, then reload this draft.';
 export const PRODUCTION_NOTICE='Production creates a real product-only listing without price or inventory. Acceptance does not confirm the listing is inactive; check its Amazon status.';
-const GROUP_NOTICE='Creates a main entry that nobody can buy, and one listing per color, without price or inventory. Amazon needs a while to process them; check their status afterward.';
+const GROUP_NOTICE='Creates a main entry that nobody can buy, and one listing per variation, without price or inventory. Amazon needs a while to process them; check their status afterward.';
 const RESEND_AFTER_MS=30*60_000;
 const isLinkError=issue=>issue.severity==='ERROR'&&(issue.attributeNames||[]).length>0&&issue.attributeNames.every(name=>VARIATION_LINK.includes(name));
 export function isPublicImageUrl(value){try {const u=new URL(value);const host=u.hostname.replace(/^\[|\]$/g,'');return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&!isIP(host)&&host.includes('.')&&!/(^|\.)(localhost|local|internal|test|ts\.net)$/.test(host);}catch{return false;}}
@@ -137,7 +137,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
  // The entry a request is about, as a draft of its own.
  function findEntry({draft,sku}){
   const entry=groupEntries(draft).find(candidate=>candidate.sku&&candidate.sku===sku);
-  if(!entry)throw listingError(409,'That color is not on this draft any more. Reload the draft and try again.');
+  if(!entry)throw listingError(409,'That variation is not on this draft any more. Reload the draft and try again.');
   return entry;
  }
  // Replaces only the photos of a listing this draft created. The preview is checked by Amazon but changes nothing.
