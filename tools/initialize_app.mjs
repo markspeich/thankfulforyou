@@ -84,6 +84,23 @@ export async function initializeAppData(supabase, options = {}) {
     { onConflict: "id" },
   );
 
+  // The To-Do list: the test operator approves, and new items go to the matching Claude.
+  await upsertOrThrow(
+    supabase,
+    "todo_people",
+    { workspace_id: PRIMARY_WORKSPACE_ID, user_id: user.id, name: "Test Operator", kind: "person", can_approve: true },
+    { onConflict: "workspace_id,user_id" },
+  );
+  await upsertOrThrow(
+    supabase,
+    "todo_people",
+    [
+      { workspace_id: PRIMARY_WORKSPACE_ID, name: "Assistant", kind: "claude", handles_type: "new_design" },
+      { workspace_id: PRIMARY_WORKSPACE_ID, name: "Developer", kind: "claude", handles_type: "app_change" },
+    ],
+    { onConflict: "workspace_id,handles_type" },
+  );
+
   return {
     operator: {
       id: user.id,

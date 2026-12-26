@@ -57,6 +57,11 @@ test("lists products with marketplace status, filters, and search", async ({ pag
   await page.screenshot({ path: testInfo.outputPath("listings.png"), fullPage: true });
   await page.getByRole("button", { name: "Needs matching 1" }).click();
   await expect(page.getByText("Showing 1 of 6 products")).toBeVisible();
+  await page.getByRole("button", { name: "On Amazon 3", exact: true }).click();
+  await expect(page.getByText("Showing 3 of 6 products")).toBeVisible();
+  await expect(row(page, "LVN Badge Reel")).toContainText("Not buyable");
+  await expect(row(page, "Doctor Reel")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("on-amazon.png") });
   await page.getByRole("button", { name: "All 5" }).click();
   const search = page.getByRole("searchbox", { name: "Search product or SKU" });
   await search.pressSequentially("reel teach");
@@ -113,7 +118,7 @@ test("opens the live Amazon listing at its own address", async ({ page }, testIn
   for (const text of ["Main image is missing.", "December 31, 2026", "Clips on", "Live description", "Seller Central"]) await expect(view).toContainText(text);
   // Until Edit is pressed, the only control is the app's own setting.
   await expect(view.locator("input, textarea, select")).toHaveCount(1);
-  await expect(view.getByLabel("Needs personalization")).toBeVisible();
+  await expect(view.getByLabel("Customization type")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("amazon.png"), fullPage: true });
   await page.reload();
   await expect(page.getByRole("heading", { name: "LVN live title" })).toBeVisible();
@@ -225,6 +230,93 @@ test("reconnecting Etsy returns to Listings and refreshes once", async ({ page }
   await expect(page).toHaveURL(/\/listings$/);
 });
 
+const reload = (page) => page.getByRole("button", { name: "Reload from the database" });
+const longCatalog = () => { const next = catalog(); next.rows = Array.from({ length: 60 }, (_, index) => ({ ...next.rows[3], key: `etsy:${index}`, title: `Reel ${index}`, etsyUnitsSold: index })); return next; };
+
+for (const [name, viewport] of [["computer", { width: 1300, height: 800 }], ["phone", { width: 390, height: 780 }]]) {
+  test(`the round arrow reloads from the database and keeps the operator's place on a ${name}`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    let held = null;
+    let title = "Reel";
+    let reads = 0;
+    const posts = await openApp(page, "/listings", { catalog: async (route) => {
+      reads += 1;
+      await held;
+      const next = longCatalog();
+      next.rows.forEach((entry) => { entry.title = entry.title.replace("Reel", title); });
+      return route.fulfill({ json: next });
+    } });
+    await expect(page.getByText("Showing 60 of 60 products")).toBeAttached();
+    await expect(reload(page)).toHaveAttribute("title", "Reload from the database");
+    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveAttribute("title", "Check ShipStation, Etsy and Amazon again");
+    await page.screenshot({ path: testInfo.outputPath("arrow.png") });
+    await page.getByRole("button", { name: "Not on Amazon 60" }).click();
+    await page.getByLabel("Sort by").selectOption({ label: "Most sold on Etsy" });
+    const search = page.getByLabel("Search product or SKU");
+    await search.fill("reel");
+    let release;
+    held = new Promise((resolve) => { release = resolve; });
+    title = "New reel";
+    const before = reads;
+    await reload(page).click();
+    await expect(reload(page)).toBeDisabled();
+    await expect(reload(page)).toHaveAttribute("aria-busy", "true");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await search.focus();
+    await search.evaluate((node) => node.setSelectionRange(2, 2));
+    await page.locator(".catalog-title").nth(30).scrollIntoViewIfNeeded();
+    const top = () => page.locator(".catalog-title").nth(30).evaluate((node) => Math.round(node.getBoundingClientRect().top));
+    const place = await top();
+    release();
+    await expect(reload(page)).toBeEnabled();
+    await expect(page.locator(".catalog-title").first()).toHaveText("New reel 59");
+    expect(Math.abs(await top() - place)).toBeLessThanOrEqual(1);
+    await expect(search).toHaveValue("reel");
+    await expect(search).toBeFocused();
+    expect(await search.evaluate((node) => node.selectionStart)).toBe(2);
+    await expect(page.getByRole("button", { name: "Not on Amazon 60" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByLabel("Sort by")).toHaveValue("etsySold");
+    expect(reads).toBe(before + 1);
+    expect(posts).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
+  });
+}
+
+test("a failed reload says so, keeps the list, and works the next time", async ({ page }, testInfo) => {
+  let fail = false;
+  const posts = await openApp(page, "/listings", { catalog: (route) => (fail ? route.fulfill({ status: 500, json: { error: "Unable to manage listing drafts." } }) : route.fulfill({ json: catalog() })) });
+  await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+  fail = true;
+  await reload(page).click();
+  await expect(page.getByRole("alert")).toContainText("Unable to manage listing drafts. What you see below may be out of date.");
+  await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+  await expect(reload(page)).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath("reload-failed.png") });
+  fail = false;
+  await reload(page).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("a match saved during a reload is not replaced by the older list", async ({ page }) => {
+  let held = null;
+  let release;
+  await openApp(page, "/listings", {
+    catalog: async (route) => { await held; return route.fulfill({ json: catalog() }); },
+    saveMatch: (route) => { const next = catalog(); Object.assign(next.rows[2], { etsy: etsy("8"), matchState: "saved" }); return route.fulfill({ json: next }); },
+  });
+  await expect(row(page, "Teacher Reel")).toBeVisible();
+  held = new Promise((resolve) => { release = resolve; });
+  await reload(page).click();
+  await page.getByRole("button", { name: "Match to Etsy" }).click();
+  await page.getByRole("dialog").getByLabel(/Teacher Badge Reel/).check();
+  await page.getByRole("button", { name: "Save match" }).click();
+  await expect(row(page, "Teacher Reel").getByRole("button", { name: "Change match" })).toBeVisible();
+  release();
+  await expect(reload(page)).toBeEnabled();
+  await expect(row(page, "Teacher Reel").getByRole("button", { name: "Change match" })).toBeVisible();
+});
+
 test("a failed refresh shows a dismissible error and returns focus", async ({ page }) => {
   await openApp(page, "/listings", { refreshCatalog: (route) => route.fulfill({ status: 500, json: { error: "Unable to manage listing drafts." } }) });
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -286,7 +378,7 @@ for (const [name, viewport] of [["desktop", { width: 1300, height: 800 }], ["pho
     await page.goto("/listings/draft-4");
     const editor = page.locator("[data-editor] .listings-editor");
     await expect(editor).toBeVisible();
-    await page.locator("[data-editor]").hover({ position: { x: 20, y: 40 } });
+    await editor.getByRole("heading", { name: "Etsy listing details" }).hover();
     await page.mouse.wheel(0, 20_000);
     await expect.poll(() => editor.evaluate((node) => node.getBoundingClientRect().bottom <= window.innerHeight + 1)).toBe(true);
   });
@@ -316,4 +408,15 @@ test("a draft that cannot be loaded says why", async ({ page }) => {
   await page.getByRole("button", { name: "OK", exact: true }).click();
   await expect(page.getByRole("heading", { name: "No draft open" })).toBeVisible();
   await expect(page.locator(".listings-empty").getByRole("alert")).toHaveText("Listing draft not found.");
+});
+
+test("white buttons stay readable under the mouse", async ({ page }) => {
+  await openApp(page, "/listings");
+  await expect(row(page, "Nurse Badge Reel")).toBeVisible();
+  const buttons = page.locator(".catalog-button:not(.is-primary):enabled, .catalog-filters button:not([aria-pressed='true'])");
+  expect(await buttons.count()).toBeGreaterThan(3);
+  for (const button of await buttons.all()) {
+    await button.hover();
+    await expect(button).toHaveCSS("background-color", "rgb(245, 250, 250)");
+  }
 });

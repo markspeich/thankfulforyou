@@ -1,4 +1,6 @@
 import { isIP } from "node:net";
+import { BADGE_HOLDER, isProductType } from "../../src/amazon-product-details.js";
+import { isOfferAttribute } from "./amazon-product-requirements.js";
 
 const LWA_TOKEN_URL = "https://api.amazon.com/auth/o2/token";
 const PRODUCTION_NA_URL = "https://sellingpartnerapi-na.amazon.com";
@@ -78,6 +80,14 @@ async function boundedJson(response, maximumBytes = MAX_RESPONSE_BYTES) {
   }
 }
 
+// Why Amazon refused a request, in its words. Only for rejected input: other failures can be about credentials.
+function rejectionReasons(body, env) {
+  const secrets = CONFIG_KEYS.map((key) => configuredValue(env, key)).filter(Boolean);
+  const reasons = (Array.isArray(body?.errors) ? body.errors : []).flatMap((error) => [error?.message, error?.details]).filter((value) => typeof value === "string" && value.trim())
+    .map((value) => secrets.reduce((text, secret) => text.replaceAll(secret, "[hidden]"), value).replace(/Atz[a-z]\|\S+/g, "[hidden]").replace(/\s+/g, " ").trim().slice(0, 300));
+  return [...new Set(reasons)].slice(0, 3);
+}
+
 function normalizedIssues(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_ISSUES) return null;
@@ -124,10 +134,10 @@ function assertRequest({ sku, payload, method }) {
     throw new AmazonProductionError({ statusCode: 422 });
   }
   if (method === "PUT" && (!payload || typeof payload !== "object" || Array.isArray(payload)
-    || payload.productType !== "BADGE_HOLDER" || payload.requirements !== "LISTING_PRODUCT_ONLY"
+    || !isProductType(payload.productType) || payload.requirements !== "LISTING_PRODUCT_ONLY"
     || !payload.attributes || typeof payload.attributes !== "object" || Array.isArray(payload.attributes)
     || Object.keys(payload).some((key) => !["productType", "requirements", "attributes"].includes(key))
-    || Object.keys(payload.attributes).some((key) => /offer|fulfillment|inventory|quantity|price|availability|condition_type|merchant_shipping_group|list_price/i.test(key))
+    || Object.keys(payload.attributes).some(isOfferAttribute)
     || Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_RESPONSE_BYTES)) {
     throw new AmazonProductionError({ statusCode: 422 });
   }
@@ -150,16 +160,18 @@ function imagePatch({ productType, images }) {
 // Attributes a reviewed change may touch, and the only operations it may use on each.
 const TEXT_PATCH_OPS = ["replace", "delete"];
 const PATCH_OPS = new Map(Object.entries({
-  ...Object.fromEntries(["item_name", "bullet_point", "product_description", "material", "color", "style", "pattern", "theme", "special_feature", "occasion_type", "target_audience_keyword", "generic_keyword", "manufacturer", "model_name", "part_number"].map((name) => [name, TEXT_PATCH_OPS])),
+  ...Object.fromEntries(["item_name", "bullet_point", "product_description", "material", "color", "style", "pattern", "theme", "special_feature", "occasion_type", "target_audience_keyword", "recommended_uses_for_product", "subject_character", "generic_keyword", "manufacturer", "model_name", "part_number"].map((name) => [name, TEXT_PATCH_OPS])),
   condition_type: ["replace"],
   // A merge leaves the parts that are not sent as they are: sale price, business price, handling time.
   purchasable_offer: ["merge"],
   fulfillment_availability: ["merge"],
 }));
-function listingPatch({ productType, patches }) {
+// Amazon's check-only mode refuses a merge, so a check sends the whole attribute instead.
+const PREVIEW_PATCH_OPS = new Map([...PATCH_OPS].map(([name, ops]) => [name, ops.map((op) => (op === "merge" ? "replace" : op))]));
+function listingPatch({ productType, patches }, allowedOps = PATCH_OPS) {
   if (typeof productType !== "string" || !/^[A-Z][A-Z0-9_]{0,99}$/.test(productType) || !Array.isArray(patches) || !patches.length
     || new Set(patches.map((patch) => patch?.path)).size !== patches.length
-    || patches.some((patch) => !PATCH_OPS.get(/^\/attributes\/([a-z_]+)$/.exec(patch?.path || "")?.[1])?.includes(patch.op) || !Array.isArray(patch.value) || !patch.value.length)) throw new AmazonProductionError({ statusCode: 422 });
+    || patches.some((patch) => !allowedOps.get(/^\/attributes\/([a-z_]+)$/.exec(patch?.path || "")?.[1])?.includes(patch.op) || !Array.isArray(patch.value) || !patch.value.length)) throw new AmazonProductionError({ statusCode: 422 });
   return { productType, patches: patches.map(({ op, path, value }) => ({ op, path, value })) };
 }
 
@@ -209,7 +221,7 @@ function definitionSchemaUrl(value) {
 
 function definitionAttributeNames(schema) {
   const names = schema?.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties) ? Object.keys(schema.properties) : null;
-  if (!names || names.length > 500 || names.some(name => !/^[a-z][a-z0-9_]{0,127}$/.test(name))) return null;
+  if (!names || names.length > 2000 || names.some(name => !/^[a-z][a-z0-9_]{0,127}$/.test(name))) return null;
   return names;
 }
 
@@ -282,10 +294,11 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
       const body = await boundedJson(response);
       if (!response.ok) {
         const codes = (Array.isArray(body?.errors) ? body.errors : []).map(error => error?.code).filter(code => typeof code === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(code)).slice(0,5);
+        const reasons = [400, 413, 415, 422].includes(response.status) ? rejectionReasons(body, env).map((reason) => (/[.!?]$/.test(reason) ? reason : `${reason}.`)) : [];
         const operation = get ? 'SKU lookup' : preview ? 'validation' : 'submission';
         const uncertain = submission && response.status >= 500;
         const nextStep = uncertain ? 'Check listing status before submitting again.' : response.status === 403 || response.status === 401 ? 'Check the production app authorization and Product Listing role.' : response.status === 429 ? 'Wait briefly before trying again.' : 'Review the request and Amazon requirements before trying again.';
-        throw new AmazonProductionError({ statusCode: response.status === 429 ? 429 : response.status >= 500 ? 502 : response.status, uncertain, message: `Amazon ${operation} failed (HTTP ${response.status}${codes.length ? '; '+codes.join(', ') : ''}). ${nextStep}` });
+        throw new AmazonProductionError({ statusCode: response.status === 429 ? 429 : response.status >= 500 ? 502 : response.status, uncertain, message: `Amazon ${operation} failed (HTTP ${response.status}${codes.length ? '; '+codes.join(', ') : ''}). ${reasons.length ? `Amazon says: ${reasons.join(' ')} ` : ''}${nextStep}` });
       }
       const result = get ? normalizeGet(body, response, sku) : normalizePut(body, response, sku);
       if (!result) throw new AmazonProductionError({ statusCode: 502, uncertain: submission });
@@ -353,38 +366,56 @@ export function createAmazonProductionClient({ env = process.env, fetchImpl = fe
     return readListings(`/${encodeURIComponent(sku)}`, {}, { allowMissing: true });
   }
 
-  async function definitions() {
+  /** Product types whose items look like this title, best match first. */
+  async function searchProductTypes({ itemName }) {
+    const query = new URLSearchParams({ marketplaceIds: US_MARKETPLACE_ID, itemName, locale: "en_US", searchLocale: "en_US" });
+    const currentToken = await accessToken();
+    let response;
+    try {
+      response = await fetchImpl(`${PRODUCTION_NA_URL}/definitions/2020-09-01/productTypes?${query}`, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { "x-amz-access-token": currentToken, Accept: "application/json" },
+      });
+    } catch { throw new AmazonProductionError({ message: "Unable to reach Amazon. Check the connection and try again." }); }
+    const body = await boundedJson(response);
+    if (!response?.ok || !Array.isArray(body?.productTypes)) throw new AmazonProductionError({ statusCode: response?.status === 429 ? 429 : 502, message: `Amazon could not suggest product types (HTTP ${response.status}). Try again in a few minutes.` });
+    return body.productTypes.filter((type) => isProductType(type?.name)).slice(0, 20).map(({ name, displayName }) => ({ name, label: safeText(displayName) || null }));
+  }
+
+  async function definitions({ productType = BADGE_HOLDER } = {}) {
+    if (!isProductType(productType)) throw new AmazonProductionError({ statusCode: 400, message: "Choose an Amazon product type." });
     const query = new URLSearchParams({ marketplaceIds: US_MARKETPLACE_ID, sellerId: configuredValue(env, "AMAZON_PRODUCTION_SELLER_ID"), requirements: "LISTING_PRODUCT_ONLY", requirementsEnforced: "ENFORCED", productTypeVersion: "LATEST", locale: "en_US" });
     const currentToken = await accessToken();
     let response;
     try {
-      response = await fetchImpl(`${PRODUCTION_NA_URL}/definitions/2020-09-01/productTypes/BADGE_HOLDER?${query}`, {
+      response = await fetchImpl(`${PRODUCTION_NA_URL}/definitions/2020-09-01/productTypes/${productType}?${query}`, {
         method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         headers: { "x-amz-access-token": currentToken, Accept: "application/json" },
       });
     } catch { throw new AmazonProductionError(); }
     const body = await boundedJson(response);
     const schemaUrl = definitionSchemaUrl(body?.schema?.link?.resource);
-    if (!response?.ok || !body || body.productType !== "BADGE_HOLDER" || body.requirements !== "LISTING_PRODUCT_ONLY" || !schemaUrl) throw new AmazonProductionError({ statusCode: response?.status === 429 ? 429 : 502 });
+    if (!response?.ok || !body || body.productType !== productType || body.requirements !== "LISTING_PRODUCT_ONLY" || !schemaUrl) throw new AmazonProductionError({ statusCode: response?.status === 429 ? 429 : 502 });
     let schemaResponse;
     try {
       schemaResponse = await fetchImpl(schemaUrl, { method: "GET", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), headers: { Accept: "application/json" } });
     } catch { throw new AmazonProductionError(); }
-    const schema = await boundedJson(schemaResponse);
+    const schema = await boundedJson(schemaResponse, MAX_READ_RESPONSE_BYTES);
     const attributeNames = definitionAttributeNames(schema);
     if (!schemaResponse?.ok || !attributeNames) throw new AmazonProductionError({ statusCode: schemaResponse?.status === 429 ? 429 : 502 });
-    return { productType: body.productType, requirements: body.requirements, attributeNames };
+    return { productType: body.productType, requirements: body.requirements, attributeNames, schema };
   }
 
   return Object.freeze({
     definitions,
+    searchProductTypes,
     searchAll,
     read,
     preview: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", preview: true }),
     submit: ({ sku, payload }) => listingsRequest({ sku, payload, method: "PUT", submission: true }),
     previewImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", preview: true }),
     submitImages: ({ sku, productType, images }) => listingsRequest({ sku, payload: imagePatch({ productType, images }), method: "PATCH", submission: true }),
-    previewPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", preview: true }),
+    previewPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }, PREVIEW_PATCH_OPS), method: "PATCH", preview: true }),
     submitPatches: ({ sku, productType, patches }) => listingsRequest({ sku, payload: listingPatch({ productType, patches }), method: "PATCH", submission: true }),
     get: ({ sku }) => listingsRequest({ sku, method: "GET", get: true }),
   });

@@ -35,8 +35,10 @@ export function createListingCatalogStore({ supabase = createSupabaseAdminClient
         supabase.from("listing_drafts").select("id, etsy_listing_id, title, source_title").eq("workspace_id", workspaceId).order("updated_at", { ascending: true }),
         supabase.from("listing_amazon_production_attempts").select("draft_id, sku").eq("workspace_id", workspaceId).eq("action", "submit").in("status", ["accepted", "unknown"]),
       ]).then((results) => results.map(check));
-      const submittedSkus = new Map((submissions || []).map((row) => [row.draft_id, row.sku]));
-      return (drafts || []).map((row) => ({ id: row.id, etsyListingId: row.etsy_listing_id, title: row.source_title || row.title || "", amazonSku: submittedSkus.get(row.id) || null, submitted: submittedSkus.has(row.id) }));
+      // A color group has one SKU per color, plus its main entry.
+      const submittedSkus = new Map();
+      for (const row of submissions || []) submittedSkus.set(row.draft_id, [...new Set([...(submittedSkus.get(row.draft_id) || []), row.sku])]);
+      return (drafts || []).map((row) => ({ id: row.id, etsyListingId: row.etsy_listing_id, title: row.source_title || row.title || "", amazonSkus: submittedSkus.get(row.id) || [], submitted: submittedSkus.has(row.id) }));
     },
     // The SKUs a draft's Etsy listing has now, or null when Etsy has not been asked yet.
     async getEtsySkus({ workspaceId, draft }) {

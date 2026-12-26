@@ -14,6 +14,10 @@
       "destination": "/api/etsy-connection?resource=listings"
     },
     {
+      "source": "/api/todo",
+      "destination": "/api/etsy-connection?resource=todo"
+    },
+    {
       "source": "/api/amazon-ads",
       "destination": "/api/etsy-connection?resource=amazon-ads"
     },
@@ -34,7 +38,7 @@
       "destination": "/api/layout_analyze"
     },
     {
-      "source": "/(orders|dashboard|alerts|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings|amazon-ads)(/.*)?",
+      "source": "/(orders|dashboard|alerts|to-do|production-batch|3d-printed-batch|presets|fonts|fixed-designs|size-guides|listings|amazon-ads)(/.*)?",
       "destination": "/index.html"
     }
   ],

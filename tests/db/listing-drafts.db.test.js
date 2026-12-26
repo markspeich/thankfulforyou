@@ -243,6 +243,23 @@ it("production claims bind seller, revision, validation, and uncertain outcomes"
  expect((await member.from("listing_amazon_production_attempts").select("*")).error).not.toBeNull();
 });
 
+it("sends a color group one listing at a time, main entry first, and nothing twice", async () => {
+  const draft = await createDraft(); const attempts = createProductionAttemptStore({ supabase: admin });
+  const context = { workspaceId, draftId: draft.id, revision: draft.revision, hash: "group-test", sellerId: "TEST-GROUP" };
+  const finish = async (claim, status) => attempts.finish({ workspaceId, id: (await claim).id, status });
+  const claim = (sku, role, action) => attempts.claim({ ...context, sku, role, action });
+  for (const [sku, role] of [["G-PARENT", "parent"], ["G-GOLD", "color"], ["G-PINK", "color"]]) await finish(claim(sku, role, "validate"), "checked");
+  await expect(claim("G-GOLD", "color", "submit")).rejects.toMatchObject({ statusCode: 409 });
+  await finish(claim("G-PARENT", "parent", "submit"), "accepted");
+  await finish(claim("G-GOLD", "color", "submit"), "invalid");
+  await finish(claim("G-GOLD", "color", "submit"), "accepted");
+  await expect(claim("G-GOLD", "color", "submit")).rejects.toMatchObject({ statusCode: 409 });
+  await finish(claim("G-GOLD", "color", "reconcile"), "unconfirmed");
+  await expect(claim("G-GOLD", "color", "submit")).rejects.toMatchObject({ statusCode: 409 });
+  await finish(claim("G-PINK", "color", "submit"), "unknown");
+  expect((await attempts.sent({ workspaceId, draftId: draft.id, sellerId: "TEST-GROUP" })).map(({ sku, role }) => `${role}:${sku}`).sort()).toEqual(["color:G-GOLD", "color:G-PINK", "parent:G-PARENT"]);
+});
+
 it("freezes reviewed draft and assets while production operation is running", async () => {
  let draft=await createDraft();
  draft=await store.uploadAsset({workspaceId,draftId:draft.id,revision:draft.revision,file:png});

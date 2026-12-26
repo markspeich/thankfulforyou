@@ -48,7 +48,17 @@ export async function fetchAlerts({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=alerts", { headers: headers(accessToken) }), "Unable to load alerts.");
 }
 export async function fetchDraftCustomization({ draftId, accessToken = null }) {
-  return responseJson(await fetch(`/api/listings?view=customization&draftId=${encodeURIComponent(draftId)}`, { headers: headers(accessToken) }), "Unable to load the personalization setting.");
+  return responseJson(await fetch(`/api/listings?view=customization&draftId=${encodeURIComponent(draftId)}`, { headers: headers(accessToken) }), "Unable to load the customization type.");
+}
+export async function fetchAmazonOffer({ draftId, sku = null, accessToken = null }) {
+  return responseJson(await fetch(`/api/listings?view=amazonOffer&draftId=${encodeURIComponent(draftId)}${sku ? `&sku=${encodeURIComponent(sku)}` : ""}`, { headers: headers(accessToken) }), "Unable to read the price and stock from Amazon.");
+}
+export async function fetchAmazonProductTypes({ title, accessToken = null }) {
+  return responseJson(await fetch(`/api/listings?view=amazonProductTypes&title=${encodeURIComponent(title)}`, { headers: headers(accessToken) }), "Unable to read product types from Amazon.");
+}
+export async function fetchAmazonProductFields({ draftId, productType, fields = [], accessToken = null }) {
+  const query = new URLSearchParams({ view: "amazonProductFields", draftId, productType, ...(fields.length ? { fields: fields.join(",") } : {}) });
+  return responseJson(await fetch(`/api/listings?${query}`, { headers: headers(accessToken) }), "Unable to read the fields Amazon requires.");
 }
 export async function runCatalogAction({ accessToken = null, ...payload }) {
   return responseJson(await fetch("/api/listings", { method: "POST", headers: headers(accessToken, { "Content-Type": "application/json" }), body: JSON.stringify(payload) }), "Unable to update listings.");

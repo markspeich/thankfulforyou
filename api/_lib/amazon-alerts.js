@@ -5,6 +5,7 @@ import { amazonProblemEntries, createEtsyLinker } from "./listing-catalog.js";
 import { createAmazonAlertStore } from "./amazon-alert-store.js";
 import { createListingCatalogStore } from "./listing-catalog-store.js";
 import { listingError } from "./listing-store.js";
+import { isCustomizationType } from "../../src/customization-types.js";
 
 const ORDER_KIND = "order_personalization";
 const LISTING_PREFIX = "listing:";
@@ -60,11 +61,22 @@ export function compareAmazonListings({ previous = [], current = [], complete = 
   return { raised, cleared };
 }
 
-/** Resolves whether products need personalization: true, false, or null when nobody has said. */
+/** What an order lacks for its product's type. A product nobody has marked counts as color and text. */
+export function missingFromOrder({ hasText, hasColor, hasChoice }, { type, skuColor }) {
+  if (type === "none") return [];
+  // This type means the buyer picks something, so a color fixed by the SKU does not stand in for it.
+  if (type === "choices") return hasChoice ? [] : ["choice"];
+  // When each color is its own Amazon SKU, the order carries no color of its own.
+  return [...(hasText ? [] : ["text"]), ...(hasColor || skuColor ? [] : ["color"])];
+}
+const MISSING_MESSAGES = { text: "The personalization text is missing.", color: "The color is missing.", choice: "The color or other choice is missing." };
+
+/** Resolves each product's customization type, or null when nobody has said. */
 export function createCustomizationLookup({ settings = new Map(), snapshots = {}, drafts = [], matches = [] }) {
   const amazonListings = snapshots.amazon?.items || [];
   const amazonSkus = new Set(amazonListings.map((listing) => listing.sku));
   const skuByAsin = new Map(amazonListings.filter((listing) => listing.asin).map((listing) => [listing.asin, listing.sku]));
+  const colorBySku = new Map(amazonListings.map((listing) => [listing.sku, listing.color || null]));
   const linkForSku = createEtsyLinker({ etsyListings: snapshots.etsy?.items || [], drafts, matches });
   const toSku = (id) => (amazonSkus.has(id) ? id : skuByAsin.get(id) || id);
   // Strongest first. A SKU that is an Etsy listing ID keeps its answer after that listing ends.
@@ -74,7 +86,7 @@ export function createCustomizationLookup({ settings = new Map(), snapshots = {}
     return [...new Set([listingId && `etsy:${listingId}`, /^\d{8,11}$/.test(sku) && `etsy:${sku}`, skuKey(sku)].filter(Boolean))];
   };
   const read = (keys) => { const key = keys.find((entry) => settings.has(entry)); return key ? settings.get(key) : null; };
-  return { keysForSku, forSku: (sku) => read(keysForSku(sku)), forEtsyListing: (listingId) => read([`etsy:${listingId}`]) };
+  return { keysForSku, forSku: (sku) => read(keysForSku(sku)), colorForSku: (sku) => colorBySku.get(toSku(sku)) || null, forEtsyListing: (listingId) => read([`etsy:${listingId}`]) };
 }
 
 export function createAmazonAlertService({ store = createAmazonAlertStore(), catalogStore = createListingCatalogStore() } = {}) {
@@ -99,14 +111,19 @@ export function createAmazonAlertService({ store = createAmazonAlertStore(), cat
     return apply({ workspaceId, open, raised, isCleared: cleared });
   }
 
-  /** Flags open Amazon orders whose design has no text, unless the product needs none. */
+  /** Flags open Amazon orders that lack what their product's type asks for, one alert per gap. */
   async function checkOrders({ workspaceId }) {
-    const [alerts, items, { lookup }] = await Promise.all([store.listAlerts({ workspaceId }), store.listAmazonItemsWithoutText({ workspaceId }), loadLookup({ workspaceId })]);
-    const missing = items.filter((item) => lookup.forSku(item.sku || item.listingId || "") !== false).map((item) => ({
-      key: `${ORDER_PREFIX}${item.id}`, kind: ORDER_KIND, subject: item.id, title: item.title || item.sku || "Amazon product",
-      message: "This order arrived without personalization.",
-      details: { orderNumber: item.orderNumber, sku: item.sku || item.listingId || null },
-    }));
+    const [alerts, items, { lookup }] = await Promise.all([store.listAlerts({ workspaceId }), store.listIncompleteAmazonItems({ workspaceId }), loadLookup({ workspaceId })]);
+    const missing = items.flatMap((item) => {
+      const sku = item.sku || item.listingId || "";
+      const type = lookup.forSku(sku);
+      return missingFromOrder(item, { type, skuColor: lookup.colorForSku(sku) }).map((gap) => ({
+        // Text keeps the key it had before there were other gaps, so dismissed alerts stay dismissed.
+        key: `${ORDER_PREFIX}${item.id}${gap === "text" ? "" : `:${gap}`}`, kind: ORDER_KIND, subject: item.id, title: item.title || item.sku || "Amazon product",
+        message: MISSING_MESSAGES[gap],
+        details: { orderNumber: item.orderNumber, sku: item.sku || item.listingId || null, missing: gap },
+      }));
+    });
     const missingKeys = new Set(missing.map((alert) => alert.key));
     return apply({ workspaceId, open: alerts.filter((alert) => alert.kind === ORDER_KIND), raised: missing, isCleared: (alert) => !missingKeys.has(alert.key) });
   }
@@ -118,10 +135,10 @@ export function createAmazonAlertService({ store = createAmazonAlertStore(), cat
     if (typeof draftId === "string" && draftId) {
       const draft = drafts.find((entry) => entry.id === draftId);
       if (!draft) throw listingError(404, "Listing draft not found.");
-      return { keys: [`etsy:${draft.etsyListingId}`], needsCustomization: lookup.forEtsyListing(draft.etsyListingId) };
+      return { keys: [`etsy:${draft.etsyListingId}`], customizationType: lookup.forEtsyListing(draft.etsyListingId) };
     }
     if (typeof amazonSku !== "string" || !amazonSku.trim() || amazonSku.length > 100) throw listingError(400, "Choose a product.");
-    return { keys: lookup.keysForSku(amazonSku), needsCustomization: lookup.forSku(amazonSku) };
+    return { keys: lookup.keysForSku(amazonSku), customizationType: lookup.forSku(amazonSku) };
   }
 
   return {
@@ -134,15 +151,15 @@ export function createAmazonAlertService({ store = createAmazonAlertStore(), cat
       return listAlerts({ workspaceId });
     },
     async getCustomization({ workspaceId, draftId, amazonSku }) {
-      return { needsCustomization: (await resolveKeys({ workspaceId, draftId, amazonSku })).needsCustomization };
+      return { customizationType: (await resolveKeys({ workspaceId, draftId, amazonSku })).customizationType };
     },
-    async saveCustomization({ workspaceId, userId = null, draftId, amazonSku, needsCustomization }) {
-      if (![true, false, null].includes(needsCustomization)) throw listingError(400, "Choose whether this product needs personalization.");
+    async saveCustomization({ workspaceId, userId = null, draftId, amazonSku, customizationType }) {
+      if (customizationType !== null && !isCustomizationType(customizationType)) throw listingError(400, "Choose a customization type.");
       const { keys } = await resolveKeys({ workspaceId, draftId, amazonSku });
-      if (needsCustomization === null) await store.deleteSettings({ workspaceId, keys });
-      else await store.saveSetting({ workspaceId, userId, key: keys[0], needsCustomization });
+      if (customizationType === null) await store.deleteSettings({ workspaceId, keys });
+      else await store.saveSetting({ workspaceId, userId, key: keys[0], customizationType });
       await checkOrders({ workspaceId });
-      return { needsCustomization, ...await listAlerts({ workspaceId }) };
+      return { customizationType, ...await listAlerts({ workspaceId }) };
     },
     listCustomizationSettings: ({ workspaceId }) => store.listSettings({ workspaceId }),
   };

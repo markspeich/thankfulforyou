@@ -26,17 +26,17 @@ async function openApp(page, path, { alerts = startingAlerts(), respond = {} } =
       if (respond[body.action]) return respond[body.action](route, body);
       if (body.action === "dismissAlerts") state.alerts = state.alerts.map((alert) => (body.keys.includes(alert.key) ? { ...alert, dismissedAt: time } : alert));
       if (body.action === "saveCustomization") {
-        state.setting = body.needsCustomization;
-        if (body.needsCustomization === false) state.alerts = state.alerts.filter((alert) => !(alert.kind === "order_personalization" && alert.details.sku === body.amazonSku));
+        state.setting = body.customizationType;
+        if (body.customizationType) state.alerts = state.alerts.filter((alert) => !(alert.kind === "order_personalization" && alert.details.sku === body.amazonSku));
       }
-      return route.fulfill({ json: { alerts: state.alerts, needsCustomization: state.setting } });
+      return route.fulfill({ json: { alerts: state.alerts, customizationType: state.setting } });
     }
     const view = url.searchParams.get("view");
     if (respond[view]) return respond[view](route);
     if (view === "alerts") return route.fulfill({ json: { alerts: state.alerts } });
-    if (view === "customization") return route.fulfill({ json: { needsCustomization: state.setting } });
+    if (view === "customization") return route.fulfill({ json: { customizationType: state.setting } });
     if (view === "catalog") return route.fulfill({ json: { rows: [], etsyListings: [], sources: [{ source: "amazon", fetchedAt: time, error: null }], warnings: [] } });
-    if (url.searchParams.has("amazonSku")) return route.fulfill({ json: { listing: { sku: url.searchParams.get("amazonSku"), title: "Live Nurse Reel", buyable: false, issues: [], bullets: [], images: [], attributes: [], checkedAt: time, needsCustomization: state.setting } } });
+    if (url.searchParams.has("amazonSku")) return route.fulfill({ json: { listing: { sku: url.searchParams.get("amazonSku"), title: "Live Nurse Reel", buyable: false, issues: [], bullets: [], images: [], attributes: [], checkedAt: time, customizationType: state.setting } } });
     return route.fulfill({ json: { draft: { id: url.searchParams.get("id") || "draft-1", revision: 1, title: "Draft title", bullets: [], images: [], warnings: [], facts: {} }, drafts: [], capabilities: {} } });
   });
   await page.goto(path);
@@ -67,13 +67,24 @@ test("dismisses a listing's alerts together and opens the live listing", async (
   expect(state.posts).toEqual([{ action: "dismissAlerts", keys: ["listing:NURSE:buyable", "listing:NURSE:search"] }]);
 });
 
-test("marks a product as never personalized from its order, and opens the order", async ({ page }) => {
+test("marks a product as having no customization from its order, and opens the order", async ({ page }) => {
   const state = await openApp(page, "/alerts");
-  await card(page, "Disco Ball").getByRole("button", { name: "No personalization needed" }).click();
+  await card(page, "Disco Ball").getByRole("button", { name: "No customization" }).click();
   await expect(card(page, "Disco Ball")).toHaveCount(0);
-  expect(state.posts).toEqual([{ action: "saveCustomization", amazonSku: "DISCO", needsCustomization: false }]);
+  expect(state.posts).toEqual([{ action: "saveCustomization", amazonSku: "DISCO", customizationType: "none" }]);
   await card(page, "Order 111-0000001").getByRole("button", { name: "Open order" }).click();
   await expect(page).toHaveURL(/\/orders\/order%3A111-0000001-0000000$/);
+});
+
+test("says what an order lacks and offers only the types that settle it", async ({ page }) => {
+  const lacking = (id, missing) => ({ ...orderAlert(id, `SKU${id}`, `Reel ${id}`), key: `order:${id}:${missing}`, details: { orderNumber: id, sku: `SKU${id}`, missing } });
+  const state = await openApp(page, "/alerts", { alerts: [lacking("7", "text"), lacking("7", "color"), lacking("8", "color"), lacking("9", "choice")] });
+  const buttons = (name) => card(page, name).getByRole("button");
+  await expect(buttons("Order 7 has no color or text")).toHaveText(["Open order", "Choices only", "No customization", "Dismiss"]);
+  await expect(buttons("Order 8 has no color")).toHaveText(["Open order", "Dismiss"]);
+  await expect(buttons("Order 9 has no color or other choice")).toHaveText(["Open order", "No customization", "Dismiss"]);
+  await buttons("Order 7").filter({ hasText: "Choices only" }).click();
+  await expect.poll(() => state.posts).toEqual([{ action: "saveCustomization", amazonSku: "SKU7", customizationType: "choices" }]);
 });
 
 test("keeps the alert when saving fails, and says why", async ({ page }) => {
@@ -94,25 +105,25 @@ test("explains a failed load and recovers", async ({ page }) => {
 });
 
 for (const [name, path, target] of [["draft", "/listings/draft-1", { draftId: "draft-1" }], ["live listing", "/listings/amazon%3ANURSE%201", { amazonSku: "NURSE 1" }]]) {
-  test(`sets whether a product needs personalization on its ${name}`, async ({ page }) => {
+  test(`sets a product's customization type on its ${name}`, async ({ page }) => {
     const state = await openApp(page, path);
-    const setting = page.getByLabel("Needs personalization");
-    await expect(setting).toHaveValue("null");
-    await setting.selectOption("No");
-    await expect.poll(() => state.posts).toEqual([{ action: "saveCustomization", ...target, needsCustomization: false }]);
-    await expect(setting).toHaveValue("false");
+    const setting = page.getByLabel("Customization type");
+    await expect(setting).toHaveValue("");
+    await setting.selectOption("No customization");
+    await expect.poll(() => state.posts).toEqual([{ action: "saveCustomization", ...target, customizationType: "none" }]);
+    await expect(setting).toHaveValue("none");
     await expect(setting).toBeFocused();
     await page.reload();
-    await expect(setting).toHaveValue("false");
+    await expect(setting).toHaveValue("none");
   });
 }
 
 test("puts the old setting back when saving fails", async ({ page }) => {
   await openApp(page, "/listings/draft-1", { respond: { saveCustomization: (route) => route.fulfill({ status: 500, json: { error: "Not saved." } }) } });
-  await page.getByLabel("Needs personalization").selectOption("No");
+  await page.getByLabel("Customization type").selectOption("No customization");
   await expect(page.getByRole("dialog")).toContainText("Not saved.");
   await page.keyboard.press("Escape");
-  await expect(page.getByLabel("Needs personalization")).toHaveValue("null");
+  await expect(page.getByLabel("Customization type")).toHaveValue("");
 });
 
 test("shows the alert count on a phone without opening the menu", async ({ page }) => {

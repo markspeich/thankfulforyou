@@ -25,6 +25,8 @@ describe("Vercel routing", () => {
     expect(appShellRewrite?.source).toContain("fixed-designs");
     expect(appShellRewrite?.source).toContain("size-guides");
     expect(appShellRewrite?.source).toContain("alerts");
+    expect(appShellRewrite?.source).toContain("to-do");
+    expect(config.rewrites).toContainEqual({ source: "/api/todo", destination: "/api/etsy-connection?resource=todo" });
   });
 
   it("does not rewrite Etsy API endpoints to the app shell", async () => {

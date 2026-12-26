@@ -1,7 +1,9 @@
 import { beginEtsyAuthorization } from "./etsy-api.js";
+import { CUSTOMIZATION_TYPES } from "./customization-types.js";
 import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
+import { createPhotoViewer, photoButtonMarkup, photoGalleryMarkup } from "./photo-viewer.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const AMAZON_ROUTE_PREFIX = "amazon:";
@@ -10,8 +12,12 @@ const RETIRED_DRAFTS_ROUTE = "drafts";
 const ETSY_RETURN_KEY = "listings-etsy-reconnect";
 const SOURCE_NAMES = { shipstation: "ShipStation", etsy: "Etsy", amazon: "Amazon" };
 
+// Color and text is the usual case, so the table names only the other two.
+const TABLE_TYPE_LABELS = { none: "No customization", choices: "Choices only" };
+
 export const CATALOG_FILTERS = Object.freeze([
   { id: "all", label: "All", test: (row) => !row.isInactive },
+  { id: "onAmazon", label: "On Amazon", test: (row) => Boolean(row.amazon) },
   { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive && !row.isAddOn },
   { id: "drafts", label: "Drafts", test: (row) => !row.amazon && Boolean(row.draft) },
   { id: "attention", label: "Needs attention", test: (row) => row.needsAttention },
@@ -90,7 +96,9 @@ function formatSaleDate(value) {
 }
 
 const pill = (label, tone) => `<span class="catalog-pill is-${tone}">${escapeHtml(label)}</span>`;
-const photo = (url) => (url ? `<img class="catalog-photo" src="${escapeHtml(url)}" alt="" loading="lazy" />` : '<span class="catalog-photo is-empty" aria-hidden="true"></span>');
+// Etsy's list has small pictures. The same address with this name is the full-size file.
+const largePhoto = (url) => url.replace(/^(https:\/\/i\.etsystatic\.com\/.*\/il)_\d+x[\dN]+\./, "$1_fullxfull.");
+const photo = (url, title) => (url ? photoButtonMarkup(url, `Photo of ${title}`, { large: largePhoto(url), className: "catalog-photo" }) : '<span class="catalog-photo is-empty" aria-hidden="true"></span>');
 
 export function createListingsPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onSelect = () => {}, onAlerts = () => {}, onRefreshed = () => {}, dialogs = {}, createEditor = createListingsWorkspace }) {
   root.innerHTML = `
@@ -115,6 +123,8 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   let busy = false;
   let epoch = 0;
   let loadingCatalog = null;
+  let catalogVersion = 0; // goes up when an action returns a newer list than one still being read
+  let reloading = false; // the round-arrow button is working
 
   const isAmazonRoute = (id) => typeof id === "string" && id.startsWith(AMAZON_ROUTE_PREFIX);
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
@@ -145,6 +155,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   function navigate(id) { itemId = id; onSelect(id); show(); }
 
   function show() {
+    photoViewer.close();
     const view = !itemId ? "catalog" : isAmazonRoute(itemId) ? "amazon" : "draft";
     for (const [name, node] of Object.entries(views)) node.hidden = name !== view;
     if (view === "catalog") { renderCatalog(); void loadCatalog(); }
@@ -152,13 +163,17 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     if (view === "draft") { void editor.open(itemId); void loadDraftCustomization(itemId); }
   }
 
-  async function loadCatalog() {
+  function setCatalog(payload) { catalog = payload; catalogVersion += 1; }
+
+  // Reads the app's database. Only opening the page may go on to read the marketplaces.
+  async function loadCatalog({ canCheckServices = true } = {}) {
     if (loadingCatalog) return loadingCatalog;
     const requestEpoch = epoch;
+    const requestVersion = catalogVersion;
     loadingCatalog = (async () => {
       try {
         const payload = await send((accessToken) => fetchListingCatalog({ accessToken }));
-        if (requestEpoch !== epoch) return;
+        if (requestEpoch !== epoch || requestVersion !== catalogVersion) return;
         catalog = payload;
         const returnedFromEtsy = !itemId && sessionStorage.getItem(ETSY_RETURN_KEY) !== null;
         if (returnedFromEtsy) sessionStorage.removeItem(ETSY_RETURN_KEY);
@@ -166,11 +181,12 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         renderCatalog();
         // First visit: nothing has been read from the marketplaces yet.
         const firstVisit = payload.sources.every((source) => !source.fetchedAt && !source.error);
-        if (!itemId && !root.hidden && (firstVisit || (returnedFromEtsy && !payload.etsyReconnect))) void refreshCatalog();
+        if (canCheckServices && !itemId && !root.hidden && (firstVisit || (returnedFromEtsy && !payload.etsyReconnect))) void refreshCatalog();
       } catch (error) {
         if (requestEpoch !== epoch) return;
         if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
-        catalogError = error.message;
+        if (requestVersion !== catalogVersion) return;
+        catalogError = catalog ? `${error.message} What you see below may be out of date.` : error.message;
         renderCatalog();
       } finally {
         if (requestEpoch === epoch) loadingCatalog = null;
@@ -179,11 +195,27 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return loadingCatalog;
   }
 
+  /** The round-arrow button: reads the database again, without contacting ShipStation, Etsy, or Amazon. */
+  async function reloadCatalog() {
+    if (reloading) return;
+    const requestEpoch = epoch;
+    reloading = true;
+    renderCatalog();
+    // A read that is already running may have started before the latest change.
+    await loadingCatalog;
+    if (requestEpoch === epoch) await loadCatalog({ canCheckServices: false });
+    if (requestEpoch !== epoch) return;
+    reloading = false;
+    renderCatalog();
+    // A button that is turned off loses the focus.
+    if (!views.catalog.hidden && document.activeElement === document.body) views.catalog.querySelector('[data-action="reload"]').focus({ preventScroll: true });
+  }
+
   async function refreshCatalog() {
     const payload = await runAction({ title: "Refreshing Listings", description: "Reading products from ShipStation and listings from Etsy and Amazon. This can take a minute.", progressLabel: "Checking all three services...", failure: "Unable to refresh listings.", focus: '[data-action="refresh"]' },
       (accessToken) => runCatalogAction({ action: "refreshCatalog", accessToken }));
     if (!payload) return;
-    catalog = payload;
+    setCatalog(payload);
     catalogError = "";
     renderCatalog();
     onRefreshed();
@@ -223,7 +255,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return status + change;
   }
   function amazonCell(row) {
-    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.changesToConfirm ? `<span class="catalog-sku">${row.changesToConfirm === 1 ? "1 change" : `${row.changesToConfirm} changes`} to confirm</span>` : ""}${row.needsCustomization === false ? '<span class="catalog-sku">Not personalized</span>' : ""}`;
+    if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.changesToConfirm ? `<span class="catalog-sku">${row.changesToConfirm === 1 ? "1 change" : `${row.changesToConfirm} changes`} to confirm</span>` : ""}${TABLE_TYPE_LABELS[row.customizationType] ? `<span class="catalog-sku">${TABLE_TYPE_LABELS[row.customizationType]}</span>` : ""}`;
     if (row.draft) return `<a href="/listings/${encodeURIComponent(row.draft.id)}" data-route="${escapeHtml(row.draft.id)}">${pill(draftLabel(row.draft), "draft")}</a>`;
     if (row.isAddOn) return '<span class="catalog-muted">Add-on, not for Amazon</span>';
     if (row.etsy) return `<button type="button" class="catalog-button is-accent" data-create="${escapeHtml(row.etsy.listingId)}">Create Amazon Listing</button>`;
@@ -242,7 +274,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     if (!body) return;
     const rows = sortCatalogRows(filterCatalogRows(catalog.rows, { filter, search }), sort);
     body.innerHTML = rows.map((row) => `<tr role="row">
-      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span>${row.amazon?.color ? `<span class="catalog-sku">Amazon color: <strong>${escapeHtml(row.amazon.color)}</strong></span>` : ""}</div></div></th>
+      <th scope="row" role="rowheader"><div class="catalog-product">${photo(row.imageUrl, row.title)}<div><span class="catalog-title">${escapeHtml(row.title)}</span><span class="catalog-sku">${row.sku ? `SKU ${escapeHtml(row.sku)}` : "No SKU"}${row.otherSkus.length ? ` <span title="${escapeHtml(row.otherSkus.join(", "))}">+${row.otherSkus.length} more</span>` : ""}</span>${row.amazon?.color ? `<span class="catalog-sku">Amazon color: <strong>${escapeHtml(row.amazon.color)}</strong></span>` : ""}</div></div></th>
       <td role="cell" data-label="Etsy">${etsyCell(row)}</td><td role="cell" data-label="Etsy sold, 90 days" class="is-num">${row.etsyUnitsSold == null ? "" : row.etsyUnitsSold.toLocaleString("en-US")}</td><td role="cell" data-label="Amazon">${amazonCell(row)}</td>
       <td role="cell" data-label="Amazon price" class="is-num">${row.amazon?.priceCents != null ? `<strong>${money(row.amazon.priceCents)}</strong>` : ""}${row.amazon?.regularPriceCents != null ? `<s><span class="catalog-visually-hidden">Regular price </span>${money(row.amazon.regularPriceCents)}</s>` : ""}</td>
       <td role="cell" data-label="Quantity" class="is-num${row.amazon?.quantity === 0 ? " is-bad" : ""}">${row.amazon && !row.amazon.isVariationParent ? quantityText(row.amazon) : ""}</td><td role="cell" data-label="Problems">${problemsCell(row)}</td></tr>`).join("");
@@ -261,23 +293,32 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       <label class="catalog-sort">Sort by <select data-sort>${CATALOG_SORTS.map(({ id, label }) => `<option value="${id}"${id === sort ? " selected" : ""}>${label}</option>`).join("")}</select></label></div>
       <div class="catalog-table-wrap" data-table-scroll tabindex="0" role="region" aria-label="Products"><table class="catalog-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Etsy</th><th scope="col" role="columnheader" class="is-num">Etsy sold, 90 days</th><th scope="col" role="columnheader">Amazon</th><th scope="col" role="columnheader" class="is-num">Amazon price</th><th scope="col" role="columnheader" class="is-num">Qty</th><th scope="col" role="columnheader">Problems</th></tr></thead><tbody role="rowgroup"></tbody></table></div>
       <p class="catalog-empty" data-empty hidden></p><p class="catalog-count" data-count role="status"></p></div>` : catalogError ? "" : '<p class="catalog-empty" role="status">Loading listings...</p>';
-    const searchFocused = document.activeElement?.matches?.("[data-search]") && views.catalog.contains(document.activeElement);
-    views.catalog.innerHTML = `<header class="catalog-header"><div><h1>Listings</h1><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>
-      <div class="catalog-actions"><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><button type="button" class="catalog-button is-primary" data-action="refresh">Refresh</button></div></header>${notices()}${table}`;
+    const focused = views.catalog.contains(document.activeElement) ? document.activeElement : null;
+    const focusName = ["search", "sort", "filter", "action", "match", "create", "route"].find((name) => focused?.dataset[name] !== undefined);
+    const selection = focusName === "search" ? [focused.selectionStart, focused.selectionEnd] : null;
+    const tableLeft = views.catalog.querySelector("[data-table-scroll]")?.scrollLeft || 0;
+    views.catalog.innerHTML = `<header class="catalog-header"><div><div class="catalog-heading"><h1>Listings</h1><button type="button" class="orders-refresh-button" data-action="reload" aria-label="Reload from the database" title="Reload from the database" aria-busy="${reloading}"${reloading ? " disabled" : ""}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg></button></div><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>
+      <div class="catalog-actions"><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><button type="button" class="catalog-button is-primary" data-action="refresh" title="Check ShipStation, Etsy and Amazon again">Refresh</button></div></header>${notices()}${table}`;
     if (catalog) renderRows();
     const scroller = views.catalog.querySelector("[data-table-scroll]");
-    if (scroller) scroller.scrollTop = tableScroll;
-    if (searchFocused) views.catalog.querySelector("[data-search]")?.focus();
+    if (scroller) { scroller.scrollTop = tableScroll; scroller.scrollLeft = tableLeft; }
+    if (focusName) {
+      const next = views.catalog.querySelector(`[data-${focusName}="${CSS.escape(focused.dataset[focusName])}"]`);
+      next?.focus({ preventScroll: true });
+      if (selection) next?.setSelectionRange(...selection);
+    }
   }
 
   // One answer per design: a draft and every Amazon SKU matched to the same Etsy listing share it.
   function customizationControl(value) {
-    const option = (choice, label) => `<option value="${choice}"${String(value) === choice ? " selected" : ""}>${label}</option>`;
-    return `<label class="customization-setting">Needs personalization <select data-customization>${option("null", "Not set")}${option("true", "Yes")}${option("false", "No")}</select></label>`;
+    const option = (choice, label) => `<option value="${choice}"${(value ?? "") === choice ? " selected" : ""}>${label}</option>`;
+    return `<label class="customization-setting">Customization type <select data-customization>${option("", "Not set")}${CUSTOMIZATION_TYPES.map((type) => option(type.value, type.label)).join("")}</select></label>`;
   }
-  const CUSTOMIZATION_NOTE = "Unless this is No, an Amazon order without personalization raises an alert.";
+  const CUSTOMIZATION_NOTE = "An Amazon order missing any of this raises an alert. Not set works like Color and text.";
 
   function renderDraftCustomization() {
+    // The draft's checklist needs to know whether this product has customization at all.
+    if (itemId) editor.setCustomizationType?.(itemId, draftCustomization);
     views.draft.querySelector("[data-draft-customization]").innerHTML = draftCustomizationError
       ? `<span class="customization-error" role="alert">${escapeHtml(draftCustomizationError)}</span> <button type="button" class="catalog-link-button" data-action="reload-customization">Try again</button>`
       : draftCustomization === undefined ? "" : `${customizationControl(draftCustomization)}<span class="catalog-muted">${CUSTOMIZATION_NOTE}</span>`;
@@ -290,8 +331,8 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     draftCustomizationError = "";
     renderDraftCustomization();
     try {
-      const { needsCustomization = null } = await send((accessToken) => fetchDraftCustomization({ draftId, accessToken }));
-      if (current()) draftCustomization = needsCustomization;
+      const { customizationType = null } = await send((accessToken) => fetchDraftCustomization({ draftId, accessToken }));
+      if (current()) draftCustomization = customizationType;
     } catch (error) {
       if (!current()) return;
       if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
@@ -303,13 +344,13 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   async function saveCustomization(value) {
     const openedId = itemId;
     const target = isAmazonRoute(openedId) ? { amazonSku: openedId.slice(AMAZON_ROUTE_PREFIX.length) } : { draftId: openedId };
-    const payload = await runAction({ title: "Saving Product Setting", description: "Saving whether this product needs personalization. Nothing changes on Etsy or Amazon.", progressLabel: "Saving...", failure: "Unable to save the product setting.", focus: ".catalog-view:not([hidden]) [data-customization], .catalog-draft-view:not([hidden]) [data-customization]" },
-      (accessToken) => runCatalogAction({ action: "saveCustomization", ...target, needsCustomization: value, accessToken }));
+    const payload = await runAction({ title: "Saving Product Setting", description: "Saving what buyers fill in for this product. Nothing changes on Etsy or Amazon.", progressLabel: "Saving...", failure: "Unable to save the product setting.", focus: ".catalog-view:not([hidden]) [data-customization], .catalog-draft-view:not([hidden]) [data-customization]" },
+      (accessToken) => runCatalogAction({ action: "saveCustomization", ...target, customizationType: value, accessToken }));
     if (payload) onAlerts(payload.alerts);
     if (itemId !== openedId) return;
     // Rendering again also puts the old choice back after a failure.
     if (target.draftId) { if (payload) draftCustomization = value; renderDraftCustomization(); }
-    else if (listing) { if (payload) listing.needsCustomization = value; renderAmazonListing(); }
+    else if (listing) { if (payload) listing.customizationType = value; renderAmazonListing(); }
     if (payload) root.querySelector(".catalog-view:not([hidden]) [data-customization], .catalog-draft-view:not([hidden]) [data-customization]")?.focus({ preventScroll: true });
   }
 
@@ -346,6 +387,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     return true;
   }
   const amazonEditor = createAmazonListingEditor({ root, view: views.amazon, getListing: () => listing, runAction, reload: reloadAmazonListing, render: () => renderAmazonListing(), dialogs });
+  const photoViewer = createPhotoViewer({ root });
 
   function renderAmazonListing() {
     const back = '<div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div>';
@@ -373,11 +415,11 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         ${listing.suggestions?.length ? section("Amazon suggestions", `<ul>${listing.suggestions.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`) : ""}
         ${section("Bullet points", listing.bullets.length ? `<ul>${listing.bullets.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join("")}</ul>` : none("None on this listing."))}
         ${section("Description", listing.description ? `<p class="catalog-description">${escapeHtml(listing.description)}</p>` : none("None on this listing."))}
-        ${section("Images", listing.images.length ? `<div class="catalog-gallery">${listing.images.map((url, index) => `<img src="${escapeHtml(url)}" alt="${index ? `Photo ${index + 1}` : "Main photo"}" loading="lazy" />`).join("")}</div>` : none("None on this listing."))}
+        ${section("Images", listing.images.length ? photoGalleryMarkup(listing.images) : none("None on this listing."))}
         ${edit.history}
       </div><div>
         ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`)}
-        ${section("Customization", `${customizationControl(listing.needsCustomization ?? null)}<p class="catalog-muted">${CUSTOMIZATION_NOTE}</p>` + none("Amazon does not share customization settings with this app. Check or change them in Seller Central."))}
+        ${section("Customization", `${customizationControl(listing.customizationType ?? null)}<p class="catalog-muted">${CUSTOMIZATION_NOTE}</p>` + none("Amazon does not share customization settings with this app. Check or change them in Seller Central."))}
         ${section("Other attributes", listing.attributes.length ? `<dl class="catalog-facts">${listing.attributes.map(({ name, value }) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>` : none("None on this listing."))}
       </div></div>`}`;
   }
@@ -399,7 +441,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const update = () => { dialog.querySelector("[data-save]").disabled = !chosen; };
     const renderResults = () => {
       const ranked = rankEtsyListings(catalog.etsyListings, row.title, dialog.querySelector("[data-match-search]").value);
-      results.innerHTML = ranked.map((entry) => `<div class="catalog-match-row"><label><input type="radio" name="match" value="${escapeHtml(entry.listingId)}" ${entry.listingId === chosen ? "checked" : ""} />${photo(entry.imageUrl)}<span>${escapeHtml(entry.title)}<span class="catalog-sku">${escapeHtml([`Etsy ${entry.listingId}`, money(entry.priceCents), entry.skus.length ? `SKU ${entry.skus.join(", ")}` : ""].filter(Boolean).join(", "))}</span></span></label><a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" aria-label="View Etsy listing ${escapeHtml(entry.listingId)} in a new tab">View</a></div>`).join("") || '<p class="catalog-muted">No Etsy listings match that search.</p>';
+      results.innerHTML = ranked.map((entry) => `<div class="catalog-match-row"><label><input type="radio" name="match" aria-label="${escapeHtml(entry.title)}" value="${escapeHtml(entry.listingId)}" ${entry.listingId === chosen ? "checked" : ""} />${photo(entry.imageUrl, entry.title)}<span>${escapeHtml(entry.title)}<span class="catalog-sku">${escapeHtml([`Etsy ${entry.listingId}`, money(entry.priceCents), entry.skus.length ? `SKU ${entry.skus.join(", ")}` : ""].filter(Boolean).join(", "))}</span></span></label><a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" aria-label="View Etsy listing ${escapeHtml(entry.listingId)} in a new tab">View</a></div>`).join("") || '<p class="catalog-muted">No Etsy listings match that search.</p>';
     };
     const close = () => { dialog.close(); dialog.remove(); views.catalog.querySelector(`[data-match="${CSS.escape(sku)}"]`)?.focus({ preventScroll: true }); };
     dialog.addEventListener("input", (event) => { event.stopPropagation(); if (event.target.matches("[data-match-search]")) renderResults(); });
@@ -414,7 +456,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       const payload = await runAction({ title: "Saving Match", description: "Saving which Etsy listing this Amazon product belongs to.", progressLabel: "Saving...", failure: "Unable to save the match.", focus: ".catalog-match-dialog [data-save]" },
         (accessToken) => runCatalogAction({ action: "saveMatch", amazonSku: sku, ...choice, accessToken }));
       if (!payload) return;
-      catalog = payload;
+      setCatalog(payload);
       renderCatalog();
       close();
     });
@@ -440,7 +482,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
 
   root.addEventListener("scroll", (event) => { if (event.target.matches?.("[data-table-scroll]")) tableScroll = event.target.scrollTop; }, true);
   root.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; showRowsFromTop(); } });
-  root.addEventListener("change", (event) => { if (event.target.matches("[data-customization]")) void saveCustomization(JSON.parse(event.target.value)); });
+  root.addEventListener("change", (event) => { if (event.target.matches("[data-customization]")) void saveCustomization(event.target.value || null); });
   root.addEventListener("change", (event) => { if (event.target.matches("[data-sort]")) { sort = event.target.value; showRowsFromTop(); } });
   root.addEventListener("click", (event) => {
     const route = event.target.closest("[data-route]");
@@ -456,6 +498,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     if (control.dataset.filter) { filter = control.dataset.filter; showRowsFromTop(); }
     else if (control.dataset.match) openMatchDialog(control.dataset.match);
     else if (control.dataset.create) void createDraft(control.dataset.create);
+    else if (control.dataset.action === "reload") void reloadCatalog();
     else if (control.dataset.action === "refresh") void refreshCatalog();
     else if (control.dataset.action === "csv") downloadCsv();
     else if (control.dataset.action === "reconnect-etsy") void reconnectEtsy();
@@ -469,8 +512,9 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     async refresh() { await Promise.all([catalog && !busy ? loadCatalog() : null, editor.refresh()]); },
     reset() {
       epoch += 1;
-      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null;
+      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null; reloading = false;
       root.querySelector(".catalog-match-dialog")?.remove();
+      photoViewer.close();
       amazonEditor.reset();
       views.amazon.innerHTML = "";
       renderCatalog();

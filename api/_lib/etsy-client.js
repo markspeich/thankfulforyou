@@ -103,6 +103,8 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   }
   const getListing = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}`, assertListing, signal);
   const getListingImages = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/images`, (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertImage); return payload.results; }, signal);
+  /** Every combination of a listing's options, each with its values and SKU. */
+  const getListingInventory = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/inventory`, (payload) => { assertObject(payload); if (!Array.isArray(payload.products)) throw new EtsyApiError("invalid_response"); return payload.products.filter((product) => product && typeof product === "object" && !product.is_deleted); }, signal);
   // One incomplete listing must not hide the rest of the shop, so unusable entries are skipped.
   const listingResults = (payload) => {
     if (!payload || !Array.isArray(payload.results)) throw new EtsyApiError("invalid_response", "HTTP 200: no results list");
@@ -139,5 +141,5 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   const listActiveListings = ({ shopId, ownerAccess, signal, maxPages }) => listShopListings({ shopId, ownerAccess, signal, maxPages });
   const listEndedListings = ({ shopId, state, signal }) => listShopListings({ shopId, ownerAccess: true, state, signal });
   const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, listActiveListings, listEndedListings, getListingsWithImages });
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, getListingInventory, listActiveListings, listEndedListings, getListingsWithImages });
 }

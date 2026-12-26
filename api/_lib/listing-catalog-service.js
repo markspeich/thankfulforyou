@@ -154,7 +154,7 @@ export function createListingCatalogService({
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
       rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() })
-        .map((row) => (row.amazon ? { ...row, needsCustomization: customization.forSku(row.amazon.sku), changesToConfirm: waiting.get(row.amazon.sku) || 0 } : row)),
+        .map((row) => (row.amazon ? { ...row, customizationType: customization.forSku(row.amazon.sku), changesToConfirm: waiting.get(row.amazon.sku) || 0 } : row)),
       etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, url, skus, priceCents, imageUrl }) => ({ listingId, title, url, skus, priceCents, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),
       etsyReconnect: etsyReconnectReason(connection),
@@ -207,7 +207,7 @@ export function createListingCatalogService({
       const detail = normalizeAmazonDetail({ ...item, sku });
       const row = rows.find((entry) => entry.amazon?.sku === sku) || null;
       const editing = await withoutChangeFailure(() => changes.describe({ workspaceId, userId, sku, item }), null);
-      return { ...detail, editing, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null, needsCustomization: row?.needsCustomization ?? null };
+      return { ...detail, editing, saleState: saleState(detail, clock()), checkedAt: clock().toISOString(), etsy: row?.etsy || null, draftId: row?.draft?.id || null, customizationType: row?.customizationType ?? null };
     },
     async saveMatch({ workspaceId, userId, amazonSku, choice, etsyListingId }) {
       if (typeof amazonSku !== "string" || !amazonSku.trim() || amazonSku.length > 100) throw listingError(400, "Choose an Amazon listing to match.");

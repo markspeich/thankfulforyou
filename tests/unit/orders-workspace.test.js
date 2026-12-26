@@ -516,22 +516,24 @@ describe("Etsy workspace descriptors", () => {
     expect(getOrderItemCustomizationWarning({
       source: { customizationNeeded: true },
     })).toEqual({
-      label: "No personalization",
-      detail: "This order arrived without personalization. Check it in Seller Central before production.",
+      label: "No personalization text",
+      detail: "This order has no personalization text. Check it in Seller Central before production.",
     });
     expect(getOrderItemCustomizationWarning({
       source: { source: { marketplace: "amazon", customizationNeeded: true } },
     })).toEqual({
-      label: "No personalization",
-      detail: "This order arrived without personalization. Check it in Seller Central before production.",
+      label: "No personalization text",
+      detail: "This order has no personalization text. Check it in Seller Central before production.",
     });
     expect(getOrderItemCustomizationWarning({ source: { customizationNeeded: false } })).toBeNull();
   });
 
   it("follows the open alerts once they have loaded, not what the import saw", () => {
     const item = { id: "1", source: { customizationNeeded: true } };
-    expect(getOrderItemCustomizationWarning(item, new Set(["1"]))?.label).toBe("No personalization");
-    expect(getOrderItemCustomizationWarning(item, new Set())).toBeNull();
+    expect(getOrderItemCustomizationWarning(item, new Map([["1", ["text"]]]))?.label).toBe("No personalization text");
+    expect(getOrderItemCustomizationWarning(item, new Map([["1", ["color", "text"]]]))?.label).toBe("No color or text");
+    expect(getOrderItemCustomizationWarning(item, new Map([["1", ["choice"]]]))?.label).toBe("No color or other choice");
+    expect(getOrderItemCustomizationWarning(item, new Map())).toBeNull();
   });
 });
 

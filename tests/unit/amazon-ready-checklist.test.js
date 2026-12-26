@@ -1,0 +1,116 @@
+import { describe, expect, it, vi } from "vitest";
+import { createListingStore } from "../../api/_lib/listing-store.js";
+import { buildProductionPayload } from "../../api/_lib/listing-amazon-production.js";
+import { readyChecklistMarkup, readyLines, titleWarning } from "../../src/amazon-ready-checklist.js";
+
+const photo = { selected: true, main: true, approved: true };
+const draft = (values = {}) => ({ title: "Title", description: "Text", bullets: ["1", "2", "3", "4", "5"], copyApproved: true, images: [photo], customizationCheck: null, ...values });
+const offer = (values = {}) => ({ offer: { sku: "S", found: true, checkedAt: "2026-12-24T18:00:00Z", buyable: true, missing: [], problems: [], photos: { count: 1, mainShown: true }, step: null, quantity: 500, needsCustomization: true, change: null, ...values } });
+const lines = (values = {}) => { const { before, after } = readyLines({ draft: draft(), details: { issues: [], unknown: "" }, ...values }); return Object.fromEntries([...before, ...after].map((line) => [line.id, line])); };
+
+describe("the go-live checklist", () => {
+  it("warns about a title over 75 characters without failing the line", () => {
+    expect(titleWarning(`${"a".repeat(74)} `)).toBe("");
+    expect(titleWarning("a ".repeat(37) + "b")).toBe("");
+    const { copy } = lines({ draft: draft({ title: "a ".repeat(40) + "b" }) });
+    expect(copy.status).toBe("done");
+    expect(copy.warning).toContain("81 characters, counting spaces");
+  });
+  it("names what is missing before the listing is created", () => {
+    const { copy, approved, photos } = lines({ draft: draft({ title: " ", bullets: ["1", "", "3", "4", " "], copyApproved: false, images: [photo, { selected: true, main: false, approved: false }] }) });
+    expect(copy).toMatchObject({ status: "missing", reason: "Add a title, 2 more bullets." });
+    expect(approved.status).toBe("missing");
+    expect(photos).toMatchObject({ status: "missing", reason: "1 selected photo not approved yet." });
+    expect(lines({ draft: draft({ images: [] }) }).photos.status).toBe("missing");
+  });
+  it("counts only a passed validation of the saved draft", () => {
+    const passed = { status: "checked", createdAt: "2026-12-24T18:00:00Z" };
+    expect(lines().validated.status).toBe("unchecked");
+    expect(lines({ validation: passed }).validated.status).toBe("done");
+    expect(lines({ validation: passed, dirty: true }).validated.status).toBe("unchecked");
+    expect(lines({ validation: { ...passed, status: "invalid" } }).validated.status).toBe("missing");
+    expect(lines({ submitted: true }).validated.status).toBe("done");
+  });
+  it("does not guess about details or Amazon while they are not read", () => {
+    expect(lines({ details: { issues: [], unknown: "Not loaded." } }).details).toMatchObject({ status: "unchecked", reason: "Not loaded." });
+    const live = ["offer", "live-photos", "stock", "problems", "buyable"];
+    for (const state of [{}, { submitted: true }, { submitted: true, offer: { loading: true } }, { submitted: true, offer: { error: "x" } }, { submitted: true, offer: { offer: { found: false } } }]) {
+      expect(live.map((id) => lines(state)[id].status)).toEqual(live.map(() => "unchecked"));
+    }
+  });
+  it("shows what Amazon says once the listing exists", () => {
+    const state = lines({ submitted: true, draft: draft({ images: [photo, { selected: true, approved: true }] }), offer: offer({ buyable: false, missing: ["price", "quantity"], problems: ["<b>Rejected</b>"] }) });
+    expect(state.offer.reason).toBe("Amazon has no price or quantity yet.");
+    expect(state["live-photos"].reason).toContain("1 of the 2 photos");
+    expect(state.buyable.status).toBe("missing");
+    expect(lines({ submitted: true, offer: offer({ photos: { count: 1, mainShown: false } }) })["live-photos"].status).toBe("missing");
+    const html = readyChecklistMarkup({ draft: draft(), submitted: true, details: { issues: [] }, offer: offer({ problems: ["<b>Rejected</b>"] }) });
+    expect(html).toContain("&lt;b&gt;Rejected");
+  });
+  it("puts the first unit before the customization, and the full quantity after it", () => {
+    const state = (values, current) => lines({ submitted: true, offer: offer(values), draft: draft(current) });
+    const fresh = state({ missing: ["price", "quantity"], step: "first", sendQuantity: 1, quantity: null });
+    expect(fresh.customization).toMatchObject({ status: "unchecked", canTick: false, reason: expect.stringContaining("Offer 1 unit for sale first.") });
+    expect(fresh.stock).toMatchObject({ status: "missing", reason: "Offer 1 unit for sale first." });
+    const single = { step: "raise", sendQuantity: 500, quantity: 1 };
+    expect(state(single)).toMatchObject({ offer: { status: "done" }, customization: { status: "missing", canTick: true }, stock: { status: "missing", reason: expect.stringContaining("only the first unit") } });
+    expect(state(single, { customizationCheck: { by: "", at: "2026-12-24T18:00:00Z" } }).stock).toMatchObject({ status: "missing", reason: "Raise the quantity to 500." });
+    expect(state({ quantity: 1, change: { status: "accepted" } }).stock.reason).toContain("does not show it yet");
+    expect(state({}).stock).toMatchObject({ status: "done", reason: "Amazon has 500 units." });
+    expect(state({ quantity: 0 }).stock.status).toBe("missing");
+  });
+  it("needs the customization tick unless the product has no customization", () => {
+    expect(lines().customization).toMatchObject({ status: "unchecked", canTick: false });
+    for (const customizationType of [undefined, null, "choices", "color_text"]) expect(lines({ submitted: true, customizationType }).customization).toMatchObject({ status: "missing", canTick: true });
+    expect(lines({ submitted: true, customizationType: "none" }).customization).toMatchObject({ status: "done" });
+    const ticked = lines({ submitted: true, draft: draft({ customizationCheck: { by: "paula@example.com", at: "2026-12-24T18:00:00Z" } }) }).customization;
+    expect(ticked.status).toBe("done");
+    expect(ticked.reason).toMatch(/Marked done by paula@example.com on December 24/);
+  });
+});
+
+describe("saving the customization tick", () => {
+  const details = { quantity: 5, manufacturer: "T4U" };
+  function setup(row = {}, updateResult = { data: { id: "d" } }) {
+    const updates = []; const filters = [];
+    const current = { id: "d", revision: 3, amazon_production_details: details, ...row };
+    const query = (result) => { const chain = { eq: (...args) => { filters.push(args); return chain; }, select: () => chain, order: async () => ({ data: [] }), maybeSingle: async () => result }; return chain; };
+    const supabase = {
+      from: () => ({ select: () => query({ data: current }), update: (value) => { updates.push(value); return query(updateResult); } }),
+      auth: { admin: { getUserById: vi.fn(async () => ({ data: { user: { email: "paula@example.com" } } })) } },
+      rpc: vi.fn(async () => ({ data: true })),
+    };
+    return { store: createListingStore({ supabase, now: () => "2026-12-24T18:00:00.000Z" }), updates, filters, supabase };
+  }
+  const check = { userId: "u", by: "paula@example.com", at: "2026-12-24T18:00:00.000Z" };
+  const save = (store, checked) => store.setCustomizationCheck({ workspaceId: "w", id: "d", userId: "u", checked });
+
+  it("records who and when, beside the other details and without a new revision", async () => {
+    const { store, updates, filters } = setup();
+    expect(await save(store, true)).toEqual(check);
+    expect(updates).toEqual([{ amazon_production_details: { ...details, customizationCheck: check } }]);
+    expect(filters).toContainEqual(["workspace_id", "w"]);
+    expect(filters).toContainEqual(["revision", 3]);
+  });
+  it("keeps the first tick, and clears it on request", async () => {
+    const { store, updates } = setup({ amazon_production_details: { ...details, customizationCheck: check } });
+    expect(await save(store, true)).toEqual(check);
+    expect(updates).toEqual([]);
+    expect(await save(store, false)).toBeNull();
+    expect(updates).toEqual([{ amazon_production_details: details }]);
+  });
+  it("explains a draft that changed or is busy", async () => {
+    await expect(save(setup({}, { data: null }).store, true)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(save(setup({}, { data: null, error: { code: "P0001" } }).store, true)).rejects.toMatchObject({ statusCode: 409, expose: true });
+    await expect(save(setup().store, "yes")).rejects.toMatchObject({ statusCode: 400 });
+  });
+  it("survives saving the draft and never reaches Amazon or the validation hash", async () => {
+    const { store, supabase } = setup({ amazon_production_details: { ...details, customizationCheck: check } });
+    const loaded = await store.getDraft({ workspaceId: "w", id: "d" });
+    expect(loaded.customizationCheck).toEqual(check);
+    expect(loaded.amazonProductionDetails).toEqual(details);
+    await store.updateDraft({ workspaceId: "w", id: "d", revision: 3, changes: { title: "New" } });
+    expect(supabase.rpc.mock.calls[0][1].p_amazon_production_details).toEqual({ ...details, customizationCheck: check });
+    expect(buildProductionPayload(loaded).hash).toBe(buildProductionPayload({ ...loaded, customizationCheck: null }).hash);
+  });
+});

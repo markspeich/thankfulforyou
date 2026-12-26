@@ -55,12 +55,12 @@ describe("listing catalog refresh", () => {
     expect(store.saveSnapshot.mock.calls.map(([call]) => call.source)).not.toContain("amazon");
     expect(result.sources.find((source) => source.source === "amazon").error).toContain("alerts");
   });
-  it("tells whether each Amazon product needs personalization", async () => {
+  it("gives each Amazon product its customization type", async () => {
     const { service, alerts } = setup();
-    alerts.listCustomizationSettings.mockResolvedValue(new Map([["sku:A", false]]));
+    alerts.listCustomizationSettings.mockResolvedValue(new Map([["sku:A", "none"]]));
     const { rows } = await service.refresh({ workspaceId: "w" });
-    expect(rows.find((row) => row.key === "amazon:A").needsCustomization).toBe(false);
-    expect((await service.getAmazonListing({ workspaceId: "w", sku: "A" })).needsCustomization).toBe(false);
+    expect(rows.find((row) => row.key === "amazon:A").customizationType).toBe("none");
+    expect((await service.getAmazonListing({ workspaceId: "w", sku: "A" })).customizationType).toBe("none");
   });
   it("checks sent changes on each refresh and counts the ones waiting for a Confirm", async () => {
     const { service, changes } = setup();

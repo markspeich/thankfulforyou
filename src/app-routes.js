@@ -5,6 +5,7 @@ export const WORKSPACE_ROUTE_SEGMENTS = Object.freeze({
   databaseOrders: "orders",
   dashboard: "dashboard",
   alerts: "alerts",
+  todo: "to-do",
   orders: "production-batch",
   printedBatch: "3d-printed-batch",
   presets: "presets",

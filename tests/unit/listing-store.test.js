@@ -40,8 +40,22 @@ describe("listing draft behavior", () => {
     };
     const changes = normalizeListingChanges({ amazonProductionDetails: details });
     const result = applyListingChanges({ copyApproved: true, images: [] }, changes);
-    expect(changes.amazonProductionDetails).toEqual({ ...details, manufacturer: "Thankful For You", partNumber: "TFY-123", specialFeature: "Personalized", closureType: "Clip" });
+    expect(changes.amazonProductionDetails).toEqual({ ...details, manufacturer: "Thankful For You", partNumber: "TFY-123", specialFeature: "Personalized", closureType: "Clip", quantity: 500 });
     expect(result.copyApproved).toBe(true);
+  });
+  it("keeps a quantity saved with the draft and rejects one Amazon can't hold", () => {
+    const details = { packageLengthInches: 3, packageWidthInches: 2, packageHeightInches: 1, packageWeightOunces: 1.1, manufacturer: "T", partNumber: "P", specialFeature: "S", closureType: "Clip" };
+    expect(normalizeListingChanges({ amazonProductionDetails: { ...details, quantity: 25 } }).amazonProductionDetails.quantity).toBe(25);
+    for (const quantity of [0, -1, 1.5, "25", "", 100_000]) expect(() => normalizeListingChanges({ amazonProductionDetails: { ...details, quantity } })).toThrow("whole number");
+  });
+
+  it("saves another product type unfinished, with its Amazon answers", () => {
+    const details = { packageLengthInches: null, packageWidthInches: "", packageHeightInches: 1, packageWeightOunces: null, manufacturer: "T", partNumber: "P", specialFeature: "", closureType: "", productType: "NAME_TAG" };
+    const normalize = (patch) => normalizeListingChanges({ amazonProductionDetails: { ...details, ...patch } }).amazonProductionDetails;
+    expect(normalize({ attributes: { material: { value: " Acrylic " }, color: { value: "" } } })).toEqual({ ...details, packageWidthInches: null, quantity: 500, attributes: { material: { value: "Acrylic" } } });
+    expect(() => normalize({ packageHeightInches: -1 })).toThrow("packageHeightInches");
+    expect(() => normalize({ productType: "BADGE_HOLDER" })).toThrow("package");
+    for (const patch of [{ productType: "name tag" }, { attributes: { "Bad Name": { value: "x" } } }, { attributes: { material: { "a/b": "x" } } }, { attributes: { material: { value: 3 } } }]) expect(() => normalize(patch)).toThrow();
   });
 
   it.each([

@@ -12,6 +12,7 @@ const MAX_DETAIL_VALUES = 20;
 const DETAILS = [
   ["material", "Material", true], ["color", "Color", true], ["style", "Style", true], ["pattern", "Pattern", true], ["theme", "Theme", true],
   ["special_feature", "Special feature", true], ["occasion_type", "Occasion", true], ["target_audience_keyword", "Target audience", true],
+  ["recommended_uses_for_product", "Recommended uses", true], ["subject_character", "Subject character", true],
   ["generic_keyword", "Search terms", true], ["manufacturer", "Manufacturer", true], ["model_name", "Model name", true], ["part_number", "Part number", false],
 ].map(([attribute, label, language]) => ({ id: attribute, attribute, label, language, kind: "list", maxLength: 500, maxItems: MAX_DETAIL_VALUES, group: "details" }));
 
@@ -130,6 +131,22 @@ export function buildChanges(item, submitted) {
   return changes;
 }
 
+/** How many units a listing starts with while its customization is still to be added. */
+export const FIRST_QUANTITY = 1;
+
+// A first price brings the condition with it, so it belongs to the offer too.
+const OFFER_CHANGES = new Set(["price", "quantity", "condition"]);
+export const isOfferChange = ({ changes }) => changes.length > 0 && changes.every((change) => OFFER_CHANGES.has(change.field));
+
+/** Which of price and quantity Amazon does not have yet. A price or stock that is set, even to 0 to stop sales, is left alone. */
+export function missingOffer(item) {
+  const values = new Map(readEditableFields(item).map((field) => [field.id, field.value]));
+  const hasPrice = values.get("price") != null;
+  // Amazon can report 0 for a new listing that never had any stock.
+  const hasQuantity = values.get("quantity") != null && (values.get("quantity") !== 0 || hasPrice);
+  return [values.has("price") && !hasPrice && "price", values.has("quantity") && !hasQuantity && "quantity"].filter(Boolean);
+}
+
 /** The same changes against what Amazon has now, and whether any old value moved. */
 export function rebaseChanges(item, changes) {
   const current = new Map(readEditableFields(item).map((field) => [field.id, field.value]));
@@ -179,6 +196,25 @@ export function buildPatches(item, changes) {
   });
 }
 
+const SELECTORS = ["marketplace_id", "audience", "currency", "fulfillment_channel_code"];
+/**
+ * The same patches for Amazon's check-only mode, which refuses a merge (HTTP 400, InvalidInput).
+ * Each merge becomes the whole attribute as it will be afterward. Never send these for real:
+ * replacing would undo anything that changed on Amazon in between.
+ */
+export function toPreviewPatches(item, patches) {
+  return patches.map((patch) => {
+    if (patch.op !== "merge") return patch;
+    const entries = structuredClone(list(item.attributes?.[patch.path.split("/").at(-1)]));
+    for (const update of patch.value) {
+      const index = entries.findIndex((entry) => SELECTORS.every((key) => entry[key] === undefined || update[key] === undefined || entry[key] === update[key]));
+      const merged = Object.fromEntries(Object.entries({ ...entries[index], ...update }).filter(([, value]) => value !== null));
+      if (index < 0) entries.push(merged); else entries[index] = merged;
+    }
+    return { ...patch, op: "replace", value: entries };
+  });
+}
+
 export const attributeNames = (changes) => changes.map((change) => (change.field === "condition" ? "condition_type" : FIELDS.get(change.field)?.attribute)).filter(Boolean);
 
 /** Whether Amazon now has the new value. */
@@ -190,12 +226,26 @@ export function isApplied(item, change) {
   return change.field === "quantity" && Number.isInteger(current) && current < change.after && current !== change.before;
 }
 
-/** A price or quantity edit can be the last step that puts a listing on sale. */
-export function willStartSelling(item, changes) {
+/**
+ * What a price or quantity edit puts up for sale. Amazon takes customization only for a listing that is offered
+ * for sale, so a new one starts with 1 unit ("firstUnit"). More than that ("stock") has to wait for the customization.
+ */
+export function startsSelling(item, changes) {
   const listing = normalizeAmazonListing(item);
-  if (listing.buyable || listing.isVariationParent) return false;
+  if (listing.isVariationParent || !changes.some((change) => ["price", "quantity"].includes(change.field))) return null;
   const next = (id, current) => changes.find((change) => change.field === id)?.after ?? current;
-  return changes.some((change) => ["price", "quantity"].includes(change.field)) && next("price", listing.regularPriceCents) > 0 && next("quantity", listing.quantity) > 0;
+  const quantity = next("price", listing.regularPriceCents) > 0 ? next("quantity", listing.quantity) : 0;
+  if (quantity > FIRST_QUANTITY) return listing.buyable && listing.quantity > FIRST_QUANTITY ? null : "stock";
+  return quantity > 0 && !listing.buyable ? "firstUnit" : null;
+}
+
+/** Whether the listing still has only its first unit, or sold it. `changes` is its change log, newest first. */
+export function hasOnlyFirstUnit(item, changes) {
+  const quantity = readEditableFields(item).find((field) => field.id === "quantity")?.value;
+  if (quantity == null || quantity > FIRST_QUANTITY || missingOffer(item).length) return false;
+  const sent = changes.filter((change) => ["sending", "accepted", "applied"].includes(change.status)).flatMap((change) => change.changes).find((change) => change.field === "quantity");
+  // Without a change from this app, 1 unit was set in Seller Central, but 0 can mean that sales were stopped.
+  return sent ? sent.after === FIRST_QUANTITY : quantity === FIRST_QUANTITY;
 }
 
 /** Problems with the new price or sale that Amazon might not refuse. */

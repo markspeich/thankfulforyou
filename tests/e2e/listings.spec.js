@@ -118,14 +118,14 @@ test("invalid price survives blocked actions and recovers after correction", asy
   await mountIsolatedWorkspace(page);
   await page.route("**/api/listings", route => route.fulfill({ json: { drafts: [{ ...testDraft(), copyApproved: false }], capabilities: { copyGeneration: true } } }));
   await page.evaluate(() => window.listingTest.open());
-  await page.getByLabel("Base price (USD)", { exact: true }).fill("0");
+  await page.getByLabel("Amazon price (USD)", { exact: true }).fill("0");
   await page.getByRole("button", { name: "Generate copy", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Listing request failed" })).toBeVisible();
   await page.getByRole("button", { name: "OK", exact: true }).click();
-  await expect(page.getByLabel("Base price (USD)", { exact: true })).toHaveValue("0");
+  await expect(page.getByLabel("Amazon price (USD)", { exact: true })).toHaveValue("0");
   await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save draft", exact: true })).toBeDisabled();
-  await page.getByLabel("Base price (USD)", { exact: true }).fill("19.99");
+  await page.getByLabel("Amazon price (USD)", { exact: true }).fill("19.99");
   await expect(page.locator(".listings-status")).not.toHaveClass(/is-error/);
   await expect(page.getByText("Saved draft", { exact: true })).toBeVisible();
 });
@@ -201,17 +201,14 @@ test("copy confirmation supports Cancel and Escape without making a request", as
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Reviewed title");
 });
 
-test("source stays read-only and Generate copy reveals Amazon below the button", async ({ page }) => {
+test("source stays read-only and the Amazon part shows before any copy is generated", async ({ page }) => {
   await mountIsolatedWorkspace(page);
   await page.route("**/api/listings", route => route.fulfill({ json: { drafts: [{ ...testDraft(), sourceDescription: "Original Etsy description", bullets: ["", "", "", "", ""] }], capabilities: { copyGeneration: true } } }));
   await page.evaluate(() => window.listingTest.open());
   const source = page.getByRole("region", { name: "Etsy listing details" });
-  const amazon = page.getByRole("region", { name: "Amazon listing details", includeHidden: true });
+  const amazon = page.getByRole("region", { name: "Amazon listing details" });
   await expect(source).toContainText("Original Etsy description");
-  await expect(source.locator("input, textarea, button, [contenteditable=true]")).toHaveCount(0);
-  await expect(amazon).toBeHidden();
-  await page.getByRole("button", { name: "Generate copy", exact: true }).click();
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(source.locator("input, textarea, button:not(.photo-open), [contenteditable=true]")).toHaveCount(0);
   await expect(amazon).toBeVisible();
   const order = await page.locator(".listings-editor-body").evaluate(el => Array.from(el.children).map(child => child.className));
   expect(order[0]).toBe("listings-etsy-card");
