@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
-import { FINISHED_SIZE, finishListingImage, PRODUCT_FILL, squarePhoto } from "../../api/_lib/listing-image-finish.js";
+import { FINISHED_SIZE, finishListingImage, framePhoto, PRODUCT_FILL } from "../../api/_lib/listing-image-finish.js";
 
 const photo = (shapes, { background = "#fdfbf6", size = 1000 } = {}) => sharp(Buffer.from(
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"><rect width="100%" height="100%" fill="${background}"/>${shapes}</svg>`,
@@ -41,17 +41,17 @@ describe("finishing a prepared listing photo", () => {
     expect(Math.min(...Array.from({ length: 60 }, (_, i) => at(830 + i, 1650)[0]))).toBeLessThan(190);
   });
 
-  it("empties what was drawn outside the photo, and refuses a product that moved", async () => {
-    // A 1000 x 600 photo with the strap cut off at its bottom edge.
-    const original = await sharp(await photo(badge + strap)).extract({ left: 0, top: 0, width: 1000, height: 600 }).toBuffer();
-    const square = await squarePhoto(original);
-    expect(square.shown).toEqual({ left: 0, top: 409, right: 2048, bottom: 1639 });
-    const drawn = (shift) => photo(`<g transform="translate(0 ${200 + shift})">${badge}${strap}</g>`, { background: "#ffffff" });
-    const { at } = await pixels((await finishListingImage(await drawn(0), { photo: square })).bytes);
-    // Badge and the visible 100 px of strap are 400 px tall, so the badge now ends at 75% of the product.
-    const teal = Array.from({ length: 2048 }, (_, y) => y).filter((y) => { const [r, g] = at(700, y); return g - r > 60; });
-    expect((teal.at(-1) - teal[0]) / (FINISHED_SIZE * PRODUCT_FILL)).toBeCloseTo(0.75, 1);
-    await expect(finishListingImage(await drawn(-120), { photo: square })).rejects.toMatchObject({ reason: "product_moved" });
+  it("puts the photo on a white square with room on every side", async () => {
+    const wide = await sharp(await photo("", { background: "#7a5230" })).extract({ left: 0, top: 0, width: 1000, height: 600 }).toBuffer();
+    const { info, at } = await pixels((await framePhoto(wide)).bytes);
+    expect([info.width, info.height]).toEqual([2048, 2048]);
+    for (const [x, y] of [[200, 1024], [1848, 1024], [1024, 500], [1024, 1548]]) expect(at(x, y)).toEqual([255, 255, 255]);
+    for (const [x, y] of [[270, 1024], [1778, 1024], [1024, 580], [1024, 1468]]) expect(at(x, y)[0]).toBeLessThan(140);
+  });
+
+  it("refuses a product that runs off the edge of the picture", async () => {
+    const long = '<rect x="450" y="500" width="100" height="500" fill="#d8d6d2"/>';
+    await expect(finishListingImage(await photo(badge + long))).rejects.toMatchObject({ reason: "cut_off" });
   });
 
   it("refuses a photo that still has its old shadow", async () => {

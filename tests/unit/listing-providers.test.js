@@ -9,7 +9,7 @@ import {
 } from "../../api/_lib/listing-providers.js";
 
 // Most cases here send stand-in bytes, not a real photo.
-const prepareListingImage = (options) => prepareWithSharp({ squareImage: async (bytes) => ({ bytes, mimeType: options.mimeType }), ...options });
+const prepareListingImage = (options) => prepareWithSharp({ frameImage: async (bytes) => ({ bytes, mimeType: options.mimeType }), ...options });
 
 const configuredEnv = {
   LISTING_GEMINI_API_KEY: "gemini-secret",
@@ -238,7 +238,7 @@ describe("listing providers", () => {
     const createTimeoutSignal = vi.fn(() => new AbortController().signal);
     const finishImage = vi.fn().mockResolvedValue({ bytes: Buffer.from("finished"), mimeType: "image/jpeg" });
     const result = await prepareListingImage({ bytes: Buffer.from([9, 8, 7]), mimeType: "image/png", env: configuredEnv, fetchImpl, createTimeoutSignal, finishImage });
-    expect(finishImage).toHaveBeenCalledExactlyOnceWith(jpeg, { photo: { bytes: Buffer.from([9, 8, 7]), mimeType: "image/png" } });
+    expect(finishImage).toHaveBeenCalledExactlyOnceWith(jpeg);
     expect(result).toEqual({ bytes: Buffer.from("finished"), mimeType: "image/jpeg" });
     expect(fetchImpl).toHaveBeenCalledWith("https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent", expect.objectContaining({
       method: "POST",
@@ -256,7 +256,7 @@ describe("listing providers", () => {
 
   it("says why nothing was saved when the photo can't be finished", async () => {
     const answer = () => vi.fn().mockResolvedValue(imageResponse(inlineImage(Buffer.from([255, 216, 255, 224]))));
-    for (const [reason, message] of [["background_not_plain", /outline could not be found/], ["product_moved", /not in the photo/], ["background_not_white", /pure white/]]) {
+    for (const [reason, message] of [["background_not_plain", /outline could not be found/], ["cut_off", /ran off the edge/], ["background_not_white", /pure white/]]) {
       const finishImage = vi.fn().mockRejectedValue(new ListingImageFinishError(reason));
       await expect(prepareListingImage({ bytes: Buffer.from([1]), mimeType: "image/png", env: configuredEnv, fetchImpl: answer(), finishImage }))
         .rejects.toMatchObject({ code: "listing_image_unfinished", retryable: true, message: expect.stringMatching(message) });

@@ -966,7 +966,7 @@ For batch Etsy order sessions, the preferred workflow is:
   - Everything outside the product and its shadow is exactly RGB 255, 255, 255.
   - The product's longer side fills 85% of a 2048 px square, and the product is centered.
   - The operator's approved shadow is added in the product's outline. On a 1550 px square it is two black layers, scaled to the picture size: blur 26 px, 10 px left, 24 px down, 30% strength; and blur 8 px, 5 px left, 9 px down, 34% strength. Blur is the Gaussian standard deviation, checked against the approved magnetic name tag photo.
-  - Clear parts keep the look they have in the photo. A part that is cut off in the photo stays cut off: the app sends Gemini a squared photo with white bands, and empties those bands afterward. If the product was moved, so that this can't be done, nothing is saved.
+  - If the clear strap, its snap, or its metal loop is cut off in the photo, Gemini completes it, so the whole strap shows (operator, December 26, 2026; this replaced keeping it cut off). Nothing else may be added or completed. The app sends Gemini the photo with white space around it to make room. If part of the product still runs off the picture, nothing is saved.
   - If the outline can't be found or the background isn't pure white, the app says so and saves nothing.
 
 ### Production Amazon listing integration

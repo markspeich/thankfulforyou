@@ -17,22 +17,20 @@ const PLAIN_WHITE = 220;  // The photo's own white has to be at least this brigh
 const PLAIN_TINT = 24;
 const GAP_RADIUS = 8;     // Breaks in a faint outline up to twice this many px are bridged.
 const RIM = 14;           // Bridging leaves white this deep in the corners of a darker edge. It is background too.
-const DARK_EDGE = 190;
+const DARK_EDGE = 150;
 const MOST_FADED = 0.3;   // Share of the outline that may fade slowly to white.
-const SAME_PLACE = 0.7;   // Likeness to the photo below this means that the product was moved.
+const PHOTO_SHARE = 0.76; // How much of the square sent to Gemini the photo takes up.
 
 export class ListingImageFinishError extends Error {
   constructor(reason) { super(reason); this.name = "ListingImageFinishError"; this.reason = reason; }
 }
 
-/** `photo` is what squarePhoto() returned for the original, when the parts it doesn't show have to stay empty. */
-export async function finishListingImage(bytes, { photo = null } = {}) {
+export async function finishListingImage(bytes) {
   const { data, info } = await sharp(bytes, { limitInputPixels: 50_000_000 }).rotate().flatten({ background: "#fff" }).toColourspace("srgb")
     .resize(WORK_SIZE, WORK_SIZE, { fit: "contain", background: "#fff" }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const { width, height } = info;
   removeTint(data, borderWhite(data, width, height));
-  const background = await findBackground(data, width, height, photo?.shown);
-  if (photo) await clearInvented(data, background, photo, width, height);
+  const background = await findBackground(data, width, height);
   const product = productMask(background, width, height);
   const box = bounds(product, width, height);
   checkOutline({ product, box, width, height });
@@ -62,45 +60,14 @@ export async function finishListingImage(bytes, { photo = null } = {}) {
   return { bytes: finished, mimeType: "image/jpeg" };
 }
 
-/**
- * Adds white bands that make the photo square. Gemini then keeps the product where it is in the photo,
- * so a strap that is cut off stays cut off instead of being completed to fill the square.
- */
-export async function squarePhoto(bytes) {
-  const { data, info } = await sharp(bytes, { limitInputPixels: 50_000_000 }).rotate().flatten({ background: "#fff" }).toColourspace("srgb")
-    .resize(WORK_SIZE, WORK_SIZE, { fit: "contain", background: "#fff" }).jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer({ resolveWithObject: true });
-  const { width, height, orientation } = await sharp(bytes).metadata();
-  const [across, down] = orientation >= 5 ? [height, width] : [width, height], long = Math.max(across, down);
-  const x = Math.floor((1 - across / long) * WORK_SIZE / 2), y = Math.floor((1 - down / long) * WORK_SIZE / 2);
-  return { bytes: data, mimeType: `image/${info.format}`, shown: { left: x, top: y, right: WORK_SIZE - x, bottom: WORK_SIZE - y } };
-}
-
-/** Empties the white bands around the photo again: what Gemini drew there is not in the photo. */
-async function clearInvented(rgb, background, photo, width, height) {
-  const { left, top, right, bottom } = photo.shown;
-  const outside = (i) => { const x = i % width, y = (i - x) / width; return x < left || x >= right || y < top || y >= bottom; };
-  let drawn = 0;
-  for (let i = 0; i < background.length; i += 1) if (!background[i] && outside(i)) drawn += 1;
-  if (!drawn) return;
-  if (await likeness(rgb, background, photo, width, height) < SAME_PLACE) throw new ListingImageFinishError("product_moved");
-  for (let i = 0; i < background.length; i += 1) if (outside(i)) { background[i] = 1; rgb.fill(255, i * 3, i * 3 + 3); }
-}
-
-/** How well the product matches the photo at the same place, up to 1: the correlation of their brightness. */
-async function likeness(rgb, background, photo, width, height) {
-  const small = 512, step = width / small;
-  const gray = (image) => image.resize(small, small, { fit: "fill" }).greyscale().raw().toBuffer({ resolveWithObject: true });
-  const [made, original] = await Promise.all([gray(sharp(rgb, { raw: { width, height, channels: 3 } })), gray(sharp(photo.bytes))]);
-  const { left, top, right, bottom } = photo.shown;
-  let n = 0, a = 0, b = 0, aa = 0, bb = 0, ab = 0;
-  for (let y = 0; y < small; y += 1) for (let x = 0; x < small; x += 1) {
-    const px = Math.floor((x + 0.5) * step), py = Math.floor((y + 0.5) * step);
-    if (px < left || px >= right || py < top || py >= bottom || background[py * width + px]) continue;
-    const u = made.data[(y * small + x) * made.info.channels], v = original.data[(y * small + x) * original.info.channels];
-    n += 1; a += u; b += v; aa += u * u; bb += v * v; ab += u * v;
-  }
-  const spread = Math.sqrt((n * aa - a * a) * (n * bb - b * b));
-  return spread ? (n * ab - a * b) / spread : 0;
+/** Puts the photo on a white square with room on every side, where Gemini can complete a strap that is cut off. */
+export async function framePhoto(bytes) {
+  const inner = Math.round(WORK_SIZE * PHOTO_SHARE), margin = WORK_SIZE - inner, before = margin >> 1;
+  const data = await sharp(bytes, { limitInputPixels: 50_000_000 }).rotate().flatten({ background: "#fff" }).toColourspace("srgb")
+    .resize(inner, inner, { fit: "contain", background: "#fff" })
+    .extend({ left: before, top: before, right: margin - before, bottom: margin - before, background: "#fff" })
+    .jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
+  return { bytes: data, mimeType: "image/jpeg" };
 }
 
 /** The usual color along the edge of the photo, which has to be nearly white. */
@@ -120,7 +87,7 @@ function removeTint(rgb, white) {
 }
 
 /** 1 where the pixel is plain background that can be reached from the edge of the photo. */
-async function findBackground(rgb, width, height, shown) {
+async function findBackground(rgb, width, height) {
   const size = width * height, solid = new Uint8Array(size), low = Buffer.allocUnsafe(size);
   for (let i = 0, p = 0; i < size; i += 1, p += 3) low[i] = Math.min(rgb[p], rgb[p + 1], rgb[p + 2]);
   // A light blur keeps single JPEG specks around lettering from counting as product.
@@ -141,17 +108,15 @@ async function findBackground(rgb, width, height, shown) {
   }
   const background = grow(reached, width, height, GAP_RADIUS);
   for (let i = 0; i < size; i += 1) if (solid[i]) background[i] = 0;
-  return trimRim(background, solid, low, width, height, shown);
+  return trimRim(background, solid, low, width, height);
 }
 
 /** Takes the white that bridging left in the corners of a darker edge out of the product again. */
-function trimRim(background, solid, low, width, height, shown) {
+function trimRim(background, solid, low, width, height) {
   const size = width * height;
   const nearDark = grow(Uint8Array.from(low, (value) => (value < DARK_EDGE ? 1 : 0)), width, height, RIM);
-  // Where a part is cut off at the edge of the photo, its pale spots are not background.
-  const inBand = (i) => shown && (i < shown.top * width || i >= shown.bottom * width || i % width < shown.left || i % width >= shown.right);
   let front = [];
-  for (let i = 0; i < size; i += 1) if (background[i] && !inBand(i)) front.push(i);
+  for (let i = 0; i < size; i += 1) if (background[i]) front.push(i);
   for (let step = 0; step < RIM && front.length; step += 1) {
     const next = [];
     for (const i of front) {
@@ -197,6 +162,7 @@ function checkOutline({ product, box, width, height }) {
   const area = product.reduce((sum, value) => sum + value, 0) / (width * height);
   if (area < 0.02) throw new ListingImageFinishError("no_product");
   if (area > 0.9 || (box.width >= width - 2 && box.height >= height - 2)) throw new ListingImageFinishError("background_not_plain");
+  if (box.left < 3 || box.top < 3 || box.left + box.width > width - 3 || box.top + box.height > height - 3) throw new ListingImageFinishError("cut_off");
 }
 
 /** A real edge is a clear step down from white. Many slow fades along the outline are a shadow or tint that stayed. */
