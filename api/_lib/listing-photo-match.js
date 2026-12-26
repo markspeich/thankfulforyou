@@ -56,15 +56,19 @@ export function comparePhoto({ shown, photos, id, sentId = null }) {
   return best.length === 1 ? "yes" : "unclear";
 }
 
-/** Downloads a photo Amazon shows, or returns null when it can't be read. */
+/** Downloads a photo Amazon shows. Throws an error whose message says in a few words why it can't be read. */
 export async function fetchAmazonPhoto(value, { fetchImpl = fetch } = {}) {
   let url;
-  try { url = new URL(value); } catch { return null; }
-  if (url.protocol !== "https:" || url.port || url.username || !AMAZON_IMAGE_HOST.test(url.hostname)) return null;
+  try { url = new URL(value); } catch { throw new Error("no usable link"); }
+  if (url.protocol !== "https:" || url.port || url.username || !AMAZON_IMAGE_HOST.test(url.hostname)) throw new Error("unexpected link");
+  let response; let bytes;
   try {
-    const response = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: "image/jpeg,image/png,image/*" } });
-    if (!response.ok || Number(response.headers.get("content-length")) > MAX_BYTES) { await response.body?.cancel(); return null; }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    return bytes.length && bytes.length <= MAX_BYTES ? bytes : null;
-  } catch { return null; }
+    response = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: "image/jpeg,image/png,image/*" } });
+    if (response.ok && !(Number(response.headers.get("content-length")) > MAX_BYTES)) bytes = Buffer.from(await response.arrayBuffer());
+    else await response.body?.cancel();
+  } catch (error) { throw new Error(error?.name === "TimeoutError" ? "no answer in time" : "download failed", { cause: error }); }
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!bytes || bytes.length > MAX_BYTES) throw new Error("file too large");
+  if (!bytes.length) throw new Error("empty file");
+  return bytes;
 }

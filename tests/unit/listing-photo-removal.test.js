@@ -40,9 +40,10 @@ describe("recognizing a photo on Amazon", () => {
   });
   it("downloads only from Amazon's image hosts", async () => {
     const fetchImpl = vi.fn(async () => new Response(live.a));
-    for (const url of ["https://example.com/a.jpg", "http://m.media-amazon.com/a.jpg", "https://media-amazon.com.evil.net/a.jpg", "https://169.254.169.254/", "nonsense"]) expect(await fetchAmazonPhoto(url, { fetchImpl })).toBeNull();
+    for (const url of ["https://example.com/a.jpg", "http://m.media-amazon.com/a.jpg", "https://media-amazon.com.evil.net/a.jpg", "https://169.254.169.254/", "nonsense"]) await expect(fetchAmazonPhoto(url, { fetchImpl })).rejects.toThrow("link");
     expect(fetchImpl).not.toHaveBeenCalled();
     expect((await fetchAmazonPhoto("https://m.media-amazon.com/images/I/a.jpg", { fetchImpl })).length).toBe(live.a.length);
+    await expect(fetchAmazonPhoto("https://m.media-amazon.com/images/I/a.jpg", { fetchImpl: async () => new Response("no", { status: 403 }) })).rejects.toThrow("HTTP 403");
   });
 });
 
@@ -102,9 +103,9 @@ describe("taking a photo off Amazon", () => {
     await expect(t.off("b")).rejects.toThrow();
     await expect(setup({ log: [oldSend()], shown: {} }).run("b")).resolves.toMatchObject({ onAmazon: false });
   });
-  it("changes nothing when it can't tell which photo Amazon shows", async () => {
+  it("changes nothing and says why when it can't load a photo Amazon shows", async () => {
     const t = setup({ log: [oldSend()], shown: { S: { 0: "a", 1: "unreadable" } } });
-    await expect(t.run("b")).rejects.toThrow("Preview new photos");
+    await expect(t.run("b")).rejects.toThrow(/could not load photo 2 of SKU S .*Nothing was changed/);
     expect(t.client.previewPhotoRemoval).not.toHaveBeenCalled();
     expect(t.attempts.finish.mock.calls[0][0].status).toBe("failed");
   });

@@ -69,12 +69,20 @@ export function createListingPhotoRemoval({ attempts, api, sellerId, imageDelive
     return listings.map(({ sku, name }) => ({ sku, name, state: stateOf({ log, sku, draft, imageId }) }));
   }
 
-  async function matchPositions({ workspaceId, draft, shown, files, sends }) {
+  async function matchPositions({ workspaceId, draft, sku, shown, files, sends }) {
     const isOurs = (url) => url.includes(`/${AMAZON_IMAGE_BUCKET}/`);
-    const pictures = await Promise.all(shown.map(async ({ url }) => {
-      if (!url) return null;
-      const bytes = isOurs(url) ? await imageDelivery.read({ workspaceId, draft, url }) : await fetchPhoto(url);
-      return bytes ? readPhotoPrint(bytes).catch(() => null) : null;
+    const pictures = await Promise.all(shown.map(async ({ position, url }) => {
+      let reason = "no usable link";
+      try {
+        const bytes = !url ? null : isOurs(url) ? await imageDelivery.read({ workspaceId, draft, url }) : await fetchPhoto(url);
+        if (bytes) { reason = "unreadable file"; return await readPhotoPrint(bytes); }
+        if (url) reason = "file not found";
+      } catch (error) {
+        if (reason !== "unreadable file") reason = error.message;
+        console.error("Amazon photo was not read", { position, reason, cause: error.cause?.message || error.message });
+      }
+      const name = position ? `photo ${position + 1}` : "the main photo";
+      throw listingError(502, `The app could not load ${name} of SKU ${sku} from Amazon to compare it (${reason}). Nothing was changed. Try again in a few minutes.`);
     }));
     // Before the app kept which photos it created a listing with, a photo that existed by then may have been one of them.
     const wasSent = (file) => sends.some((send) => (send.result?.imageIds ? send.result.imageIds.includes(file.id) : file.createdAt < send.createdAt));
@@ -98,7 +106,7 @@ export function createListingPhotoRemoval({ attempts, api, sellerId, imageDelive
     if (!shown.some(({ position }) => position === 0) && live.images.length) throw listingError(409, `Amazon did not say which position its photo of SKU ${sku} has. ${USE_PREVIEW}`);
     const files = await readPhotos({ workspaceId, draftId: draft.id, read: async ({ id, createdAt, bytes }) => ({ id, createdAt, print: await readPhotoPrint(bytes) }) });
     if (!files.some((file) => file.id === imageId)) throw listingError(409, "That photo is not in this draft any more. Reload the draft.");
-    const match = await matchPositions({ workspaceId, draft, shown, files, sends });
+    const match = await matchPositions({ workspaceId, draft, sku, shown, files, sends });
     const answers = match(imageId);
     if (answers.some(({ answer }) => answer === "unclear")) throw listingError(409, `The app can't tell for sure whether a photo on Amazon (SKU ${sku}) is this one. ${USE_PREVIEW}`);
     const positions = answers.filter(({ answer }) => answer === "yes").map(({ position }) => position);
