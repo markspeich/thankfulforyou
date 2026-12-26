@@ -6638,7 +6638,13 @@ img.database-order-row-thumbnail {
 .todo-form { display: grid; gap: 14px; }
 .catalog-card.todo-form { padding: 18px; border-color: #007b78; }
 .todo-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; }
-.todo-new-files li { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; font-size: 0.88rem; }
+.todo-new-files { display: grid; gap: 8px; }
+.todo-new-files li { display: flex; align-items: center; gap: 10px; font-size: 0.88rem; }
+.todo-new-files li > span:not(.todo-new-face) { min-width: 0; overflow-wrap: anywhere; }
+.todo-new-files .catalog-link-button { flex: none; margin: 0; }
+.todo-new-face { flex: none; display: grid; place-items: center; width: 72px; height: 54px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: #e7ecf0; color: #46525e; font-size: 0.78rem; font-weight: 700; object-fit: contain; }
+.todo-view [data-attach].is-dropping { outline: 2px dashed #007b78; outline-offset: 6px; border-radius: 6px; }
+@media (hover: none) { .todo-attach-hint { display: none; } }
 .todo-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 20px; }
 .todo-view[data-has-item="true"] .todo-layout { grid-template-columns: minmax(0, 3fr) minmax(0, 2.4fr); }
 .todo-list, .todo-group, .todo-group ul, .todo-board ul { display: grid; gap: 8px; min-width: 0; }

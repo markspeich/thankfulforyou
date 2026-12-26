@@ -192,16 +192,18 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       if (item.status !== "needs_ok") throw todoError(409, "This item is not waiting for an OK any more.");
       return save({ workspaceId, me, item, revision, values: moveTo("approved", { item, type: item.type, me, people }), events: [{ kind: "change", text: item.plan ? "Approved the plan." : "Approved this." }] });
     },
-    async sendBack({ workspaceId, me, id, revision, note }) {
+    /** Needs a comment: either its text, or one of the sender's own that was saved just before because it has files. */
+    async sendBack({ workspaceId, me, id, revision, note, commentId = null }) {
       const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
-      const comment = text(note, "The comment", { max: 6000, required: true });
+      const comment = commentId == null ? text(note, "The comment", { max: 6000, required: true }) : "";
       if (!["needs_ok", "ready_to_check"].includes(item.status)) throw todoError(409, "This item is not waiting for an answer any more.");
       if (item.status === "needs_ok" && !me.canApprove) throw todoError(403, "Your sign-in can't answer this plan.");
       if (me.kind === "claude" && item.createdBy !== me.id) throw todoError(403, "Whoever added this item checks it.");
+      if (commentId != null && !(await store.listEvents({ workspaceId, itemId: id })).some((event) => event.id === commentId && event.kind === "note" && event.personId === me.id)) throw todoError(404, "The comment for this was not found. Write it again.");
       const worker = workerFor(item, people);
       const values = item.status === "needs_ok" ? { status: "new", ...noApproval, owner_id: worker } : { status: "in_progress", owner_id: worker, worker_id: worker };
       // Work that got this far without an OK, such as a research task, just goes on.
-      return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.status === "needs_ok" ? "Sent the plan back." : "Sent this back for changes." }, { kind: "note", text: comment }] });
+      return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.status === "needs_ok" ? "Sent the plan back." : "Sent this back for changes." }, ...(comment ? [{ kind: "note", text: comment }] : [])] });
     },
     /**
      * Adds a comment. Its files are either uploaded first with startUpload (fileIds), or sent

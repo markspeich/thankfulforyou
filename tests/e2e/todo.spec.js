@@ -32,7 +32,7 @@ async function openApp(page, path, { me = "mark", items = startingItems(), respo
     if (respond[body.action]) return respond[body.action](route, body);
     if (body.action === "create") state.items.push(item(4, { title: body.title, details: body.details, type: body.type, priority: body.priority, ownerId: me }));
     const target = body.action === "create" ? state.items.at(-1) : state.items.find((entry) => entry.id === body.id);
-    if (body.action === "startUpload") return route.fulfill({ json: { fileId: "file-1", upload: "/object/upload/sign/todo-files/x?token=t" } });
+    if (body.action === "startUpload") return route.fulfill({ json: { fileId: `file-${(state.started = (state.started || 0) + 1)}`, upload: "/object/upload/sign/todo-files/x?token=t" } });
     if (body.action === "finishUpload") target.files.push({ id: "file-1", name: "sketch.txt", type: "text/plain", size: 5, thumb: null, view: null });
     if (body.action === "approve") Object.assign(target, { status: "approved", ownerId: "developer", approvedBy: "mark", approvedAt: time });
     if (body.action === "sendBack") Object.assign(target, { status: "new", ownerId: "developer" });
@@ -234,4 +234,118 @@ test("opens # links on the same page and pasted links in a new tab, and keeps an
   await expect(detail(page).getByRole("heading", { name: "Filter orders" })).toBeInViewport();
   await page.goBack();
   await expect(detail(page).getByLabel("Write a comment")).toHaveValue("Half written");
+});
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+/** Pastes into, or drops on, whatever the locator finds. */
+const give = (locator, type, { files = [], text = "" }) => locator.evaluate((node, given) => {
+  const data = new DataTransfer();
+  for (const [name, mime] of given.files) data.items.add(new File([Uint8Array.from(atob(given.png), (letter) => letter.charCodeAt(0))], name, { type: mime }));
+  if (given.text) data.setData("text/plain", given.text);
+  const options = { bubbles: true, cancelable: true };
+  const event = given.type === "paste" ? new ClipboardEvent("paste", { ...options, clipboardData: data }) : new DragEvent(given.type, { ...options, dataTransfer: data });
+  node.dispatchEvent(event);
+  return event.defaultPrevented;
+}, { type, files, text, png: PNG });
+const capture = ["image.png", "image/png"];
+
+test("sends back with pasted, dropped, and chosen files, after showing them", async ({ page }) => {
+  const state = await openApp(page, "/to-do/2");
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  const form = page.locator('[data-todo-form="send-back"]');
+  const box = form.getByLabel("What should change?");
+  await box.fill("Move the petal");
+  await give(box, "paste", { files: [capture] });
+  await give(box, "paste", { files: [capture] });
+  await give(box, "dragover", { files: [["notes.pdf", "application/pdf"]] });
+  await expect(form).toHaveClass(/is-dropping/);
+  await give(box, "drop", { files: [["notes.pdf", "application/pdf"]] });
+  await expect(form).not.toHaveClass(/is-dropping/);
+  await form.getByLabel("Attach files").setInputFiles({ name: "extra.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await expect(form.locator(".todo-new-files li")).toContainText(["Screenshot 1.png", "Screenshot 2.png", "notes.pdf", "extra.txt"]);
+  await expect.poll(() => form.locator("img").first().evaluate((image) => image.naturalWidth)).toBe(1);
+  await expect(box).toHaveValue("Move the petal");
+  await form.getByRole("button", { name: "Leave out extra.txt" }).click();
+  await row(page, "Order acrylic").click();
+  await row(page, "Sunflower reel").click();
+  await expect(form.locator(".todo-new-files li")).toHaveCount(3);
+  await form.getByRole("button", { name: "Send back" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.locator(".todo-comments .todo-event").last()).toContainText("Move the petal");
+  await expect(page.locator(".todo-comments .todo-files li")).toHaveCount(3);
+  expect(state.posts.map((post) => post.action)).toEqual(["startUpload", "startUpload", "startUpload", "addNote", "sendBack"]);
+  expect(state.posts.at(-1)).toEqual({ action: "sendBack", id: "item-2", revision: 1, commentId: "e2" });
+});
+
+test("asks for words even when a file is attached to Send back", async ({ page }) => {
+  const state = await openApp(page, "/to-do/1");
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await give(page.getByLabel("What should change?"), "paste", { files: [capture] });
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await expect(detail(page).getByRole("alert")).toContainText("Write what should change");
+  await expect(detail(page)).toContainText("Screenshot 1.png");
+  expect(state.posts).toEqual([]);
+});
+
+test("keeps the comment and files when the item changed, and does not add them twice", async ({ page }) => {
+  let refuse = true;
+  const state = await openApp(page, "/to-do/2", { respond: { sendBack: (route) => {
+    const target = state.items[1];
+    if (refuse) { refuse = false; target.revision = 7; return route.fulfill({ status: 409, json: { error: "This item changed while you had it open." } }); }
+    Object.assign(target, { status: "in_progress", ownerId: "developer", revision: 8 });
+    return route.fulfill({ json: { item: target } });
+  } } });
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await page.getByLabel("What should change?").fill("Move the petal");
+  await give(page.getByLabel("What should change?"), "paste", { files: [capture] });
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Your comment and files are saved, but this is not sent back yet. This item changed");
+  await page.getByRole("dialog").getByRole("button").last().click();
+  await expect(page.locator(".todo-check")).toContainText("this is not sent back yet");
+  await expect(page.locator(".todo-comments .todo-event")).toHaveCount(1);
+  await detail(page).getByRole("button", { name: "Not now" }).click();
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await expect(detail(page).getByLabel("Status")).toHaveValue("in_progress");
+  await expect(page.locator(".todo-comments .todo-event")).toHaveCount(1);
+  expect(state.posts.map((post) => post.action)).toEqual(["startUpload", "addNote", "sendBack", "sendBack"]);
+  expect(state.posts.at(-1)).toMatchObject({ revision: 7, commentId: "e2" });
+});
+
+test("keeps the words and files when a Send back upload fails", async ({ page }) => {
+  const state = await openApp(page, "/to-do/2", { respond: { upload: (route) => route.abort() } });
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await page.getByLabel("What should change?").fill("Move the petal");
+  await give(page.getByLabel("What should change?"), "paste", { files: [capture] });
+  await detail(page).getByRole("button", { name: "Send back" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Screenshot 1.png did not upload.");
+  await page.getByRole("dialog").getByRole("button").last().click();
+  await expect(page.getByLabel("What should change?")).toHaveValue("Move the petal");
+  await expect(page.locator('[data-todo-form="send-back"] img')).toHaveCount(1);
+  expect(state.posts.map((post) => post.action)).toEqual(["startUpload", "removeFile"]);
+});
+
+test("pastes text as text, and never lets a stray drop replace the page", async ({ page }) => {
+  await openApp(page, "/to-do/3");
+  const box = page.getByLabel("Write a comment");
+  expect(await give(box, "paste", { files: [capture], text: "A1\tB1" })).toBe(false);
+  expect(await give(box, "paste", { text: "Plain words" })).toBe(false);
+  expect(await give(page.locator(".todo-list"), "drop", { files: [capture] })).toBe(true);
+  expect(await give(page.locator("#todoAddFiles"), "drop", { files: [capture] })).toBe(false);
+  await expect(page.locator(".todo-new-files")).toHaveCount(0);
+  expect(await give(box, "paste", { files: [capture] })).toBe(true);
+  await expect(page.locator(".todo-new-files img")).toHaveCount(1);
+});
+
+test("shows a pasted capture in a new item, on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await openApp(page, "/to-do");
+  await page.getByRole("button", { name: "Add item" }).click();
+  await page.getByLabel("What is it?").fill("Heart reel");
+  await give(page.locator("#todoNewDetails"), "paste", { files: [capture] });
+  await expect(page.locator(".todo-new-files")).toContainText("Screenshot 1.png");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.getByRole("button", { name: "Add to the list" }).click();
+  await expect(page).toHaveURL(/\/to-do\/4$/);
+  await expect.poll(() => state.posts.map((post) => post.action)).toEqual(["create", "startUpload", "finishUpload"]);
 });

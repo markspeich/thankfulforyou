@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTodoAuth, createTodoService, hashTodoKey } from "../../api/_lib/todo-service.js";
 import { createTodoHandler } from "../../api/_lib/todo-handler.js";
-import { filterTodoItems, sortTodoItems, todoStatusLabels } from "../../src/todo-page.js";
+import { filterTodoItems, namePastedFiles, sortTodoItems, todoStatusLabels } from "../../src/todo-page.js";
 import { linkTodoText } from "../../src/todo-links.js";
 
 const mark = { id: "mark", name: "Mark", kind: "person", canApprove: true, handlesType: null };
@@ -145,6 +145,31 @@ describe("To-Do comments", () => {
     const { fileId } = await other.as(partner).startUpload({ file: { name: "a.txt", size: 1 } });
     await expect(other.as(mark).addNote({ note: "Mine", fileIds: [fileId] })).rejects.toMatchObject({ statusCode: 409 });
     expect(other.store.addComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("Sending back with files", () => {
+  it("uses the comment that was saved with its files, and adds no second one", async () => {
+    const todo = setup({ status: "ready_to_check", type: "new_design", workerId: "assistant", ownerId: "mark" });
+    const { fileId } = await todo.as(mark).startUpload({ file: { name: "shot.png", type: "image/png", size: 10 } });
+    const { item } = await todo.as(mark).addNote({ note: "Move this", fileIds: [fileId] });
+    const commentId = item.files[0].commentId;
+    await expect(todo.as(mark).sendBack({ commentId, revision: 0 })).rejects.toMatchObject({ statusCode: 409 });
+    expect(todo.item.status).toBe("ready_to_check");
+    await todo.as(mark).sendBack({ commentId });
+    expect(todo.item).toMatchObject({ status: "in_progress", ownerId: "assistant" });
+    expect(todo.events.filter((event) => event.kind === "note")).toHaveLength(1);
+  });
+  it("refuses a comment that is missing or somebody else's", async () => {
+    const todo = setup({ status: "ready_to_check" });
+    const { item } = await todo.as(partner).addNote({ note: "Mine" });
+    for (const commentId of [item.events.at(-1).id, 99, ""]) await expect(todo.as(mark).sendBack({ commentId })).rejects.toMatchObject({ statusCode: 404 });
+    expect(todo.store.saveItem).not.toHaveBeenCalled();
+  });
+  it("numbers pasted captures and leaves copied files alone", () => {
+    const file = (name, type) => new File(["x"], name, { type });
+    const named = namePastedFiles([file("image.png", "image/png"), file("logo.png", "image/png"), file("image.png", "image/jpeg"), file("image.svg", "image/svg+xml")], ["screenshot 1.PNG", "Screenshot 3.jpg"]);
+    expect(named.map((entry) => entry.name)).toEqual(["Screenshot 2.png", "logo.png", "Screenshot 4.jpg", "image.svg"]);
   });
 });
 

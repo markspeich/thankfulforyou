@@ -36,6 +36,21 @@ function formatTime(value) {
   return date.toDateString() === new Date().toDateString() ? `Today at ${time}` : `${date.toLocaleDateString("en-US", { month: "long", day: "numeric" })} at ${time}`;
 }
 const extension = (name) => (name.includes(".") ? name.split(".").pop().slice(0, 5).toUpperCase() : "File");
+// Pictures every browser can show. The server makes previews of the same kinds.
+const PICTURE_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+const FILE_INPUTS = { new: "todoNewFiles", comment: "todoCommentFiles", "send-back": "todoSendBackFiles" };
+/** Browsers call every pasted picture "image.png", so each one gets its own number. Copied files keep their names. */
+export function namePastedFiles(files, takenNames = []) {
+  const taken = new Set(takenNames.map((name) => name.toLowerCase().replace(/\.[^.]*$/, "")));
+  return files.map((file) => {
+    const ending = PICTURE_EXTENSIONS[file.type];
+    if (!ending || !/^image\.\w+$/i.test(file.name)) return file;
+    let number = 1;
+    while (taken.has(`screenshot ${number}`)) number += 1;
+    taken.add(`screenshot ${number}`);
+    return new File([file], `Screenshot ${number}.${ending}`, { type: file.type, lastModified: file.lastModified });
+  });
+}
 const blankDraft = () => ({ title: "", details: "", type: "new_design", priority: "normal", files: [] });
 
 export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onChange = () => {}, onSelect = () => {}, dialogs = {} }) {
@@ -54,9 +69,10 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let view = readView();
   let draft = null; // the open Add item form
   let edit = null; // the open Edit form
-  let sendBack = null; // the open Send back form
+  let sendBacks = new Map(); // Send back forms not sent yet, by item
   let comments = new Map(); // comments not added yet, by item
   let commentError = "";
+  const previews = new Map(); // addresses of attached pictures that are not sent yet, by file
   let historyOpen = false;
   let showDone = false; // Done starts hidden on every visit
 
@@ -65,12 +81,15 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   const person = (id) => data.people.find((entry) => entry.id === id);
   const personName = (id) => (id === data.me.id ? "You" : person(id)?.name || "Someone");
   const commentDraft = (id) => { if (!comments.has(id)) comments.set(id, { text: "", files: [] }); return comments.get(id); };
+  const sendBackDraft = () => sendBacks.get(current()?.id) || null;
   const current = () => data?.items.find((item) => item.number === selected) || null;
 
   function applyList(next) {
     version += 1;
     data = next;
     error = "";
+    // A saved Send back comment only answers the wait it was written for.
+    for (const [id, { commentId }] of sendBacks) if (commentId && !["needs_ok", "ready_to_check"].includes(data.items.find((item) => item.id === id)?.status)) sendBacks.delete(id);
     loadedAt = Date.now();
     onChange(data.items.filter((item) => needsMe(item, data.me)).length);
   }
@@ -195,30 +214,83 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const item = current();
     if (files.length && item) void run({ title: "Adding Files", description: files[0].name, failure: "Unable to add the files.", itemId: item.id }, (request, requestEpoch) => uploadAll(request, requestEpoch, item.id, files));
   }
-  // The comment appears with all its files or not at all, and stays in the box when it fails.
+  /** The new item, comment, or Send back that a form is for. */
+  const attachDraft = (form) => (form === "new" ? draft : form === "comment" ? commentDraft(current().id) : sendBackDraft());
+  function setAttachError(form, message) { if (form === "comment") commentError = message; else attachDraft(form).error = message; }
+  function attach(form, files) {
+    if (!files.length) return;
+    attachDraft(form).files.push(...files);
+    setAttachError(form, "");
+    render();
+  }
+  function previewUrl(file) {
+    if (!previews.has(file)) previews.set(file, URL.createObjectURL(file));
+    return previews.get(file);
+  }
+  function forgetPreviews(files) { for (const file of files) { if (previews.has(file)) URL.revokeObjectURL(previews.get(file)); previews.delete(file); } }
+  function commentFilesError(files) {
+    const large = tooLarge(files);
+    if (files.length > MAX_COMMENT_FILES) return `A comment can have at most ${MAX_COMMENT_FILES} files.`;
+    return large ? `${large.name} is too large. Files can be at most 50 MB.` : "";
+  }
+  /** Saves a comment with all its files or not at all, and returns the item and the uploaded files' ids. */
+  async function postComment(request, id, { text, files }) {
+    const fileIds = [];
+    try {
+      for (const [index, file] of files.entries()) fileIds.push(await upload(request, id, file, `Uploading ${index + 1} of ${files.length}...`));
+      const { item } = await request({ action: "addNote", id, note: text, ...(fileIds.length ? { fileIds } : {}) });
+      return { item, fileIds };
+    } catch (failure) {
+      if (!isAuthenticationError(failure)) await Promise.all(fileIds.map((fileId) => request({ action: "removeFile", id, fileId }).catch(() => {})));
+      throw failure;
+    }
+  }
+  // The comment stays in the box when it fails.
   async function addComment() {
     const { id, title } = current();
     const comment = commentDraft(id);
-    const large = tooLarge(comment.files);
-    commentError = "";
-    if (!comment.text.trim() && !comment.files.length) commentError = "Write a comment or attach a file first.";
-    else if (comment.files.length > MAX_COMMENT_FILES) commentError = `A comment can have at most ${MAX_COMMENT_FILES} files.`;
-    else if (large) commentError = `${large.name} is too large. Files can be at most 50 MB.`;
+    commentError = !comment.text.trim() && !comment.files.length ? "Write a comment or attach a file first." : commentFilesError(comment.files);
     if (commentError) { render(); root.querySelector("#todoComment")?.focus(); return; }
     const saved = await run({ title: "Adding Comment", description: title, failure: "Unable to add the comment.", itemId: id }, async (request, requestEpoch) => {
-      const fileIds = [];
-      try {
-        for (const [index, file] of comment.files.entries()) fileIds.push(await upload(request, id, file, `Uploading ${index + 1} of ${comment.files.length}...`));
-        const result = await request({ action: "addNote", id, note: comment.text, ...(fileIds.length ? { fileIds } : {}) });
-        if (requestEpoch !== epoch) return;
-        comments.delete(id);
-        applyDetail(result.item);
-      } catch (failure) {
-        if (!isAuthenticationError(failure)) await Promise.all(fileIds.map((fileId) => request({ action: "removeFile", id, fileId }).catch(() => {})));
-        throw failure;
-      }
+      const { item } = await postComment(request, id, comment);
+      if (requestEpoch !== epoch) return;
+      comments.delete(id);
+      forgetPreviews(comment.files);
+      applyDetail(item);
     });
     if (saved) root.querySelector("#todoComment")?.focus({ preventScroll: true });
+  }
+  // Files need the comment saved first. If the item then cannot be sent back, the saved comment is used for the next try.
+  async function sendItemBack() {
+    const { id, title, revision } = current();
+    const answer = sendBackDraft();
+    if (!answer.commentId) {
+      answer.error = answer.text.trim() ? commentFilesError(answer.files) : "Write what should change, so the next try can fix it.";
+      if (answer.error) { render(); root.querySelector("#todoSendBack")?.focus(); return; }
+    }
+    const labels = { title: "Sending Back", description: title };
+    const saved = await run({ ...labels, failure: "Unable to send this back.", itemId: id }, async (request, requestEpoch) => {
+      if (answer.files.length) {
+        const { item, fileIds } = await postComment(request, id, answer);
+        if (requestEpoch !== epoch) return;
+        answer.commentId = item.files.find((file) => file.id === fileIds[0]).commentId;
+        forgetPreviews(answer.files);
+        answer.files = [];
+        applyDetail(item);
+        dialogs.start?.({ ...labels, progressLabel: "Saving..." });
+      }
+      try {
+        // The revision is the one on screen before the upload, so a change made meanwhile is seen before it is sent back.
+        const result = await request({ action: "sendBack", id, revision, ...(answer.commentId ? { commentId: answer.commentId } : { note: answer.text }) });
+        if (requestEpoch !== epoch) return;
+        sendBacks.delete(id);
+        applyDetail(result.item);
+      } catch (failure) {
+        if (!answer.commentId || isAuthenticationError(failure)) throw failure;
+        throw new Error(`Your comment and files are saved, but this is not sent back yet. ${failure.message}`);
+      }
+    });
+    if (saved) focusTitle();
   }
   async function createItem() {
     const { files, ...values } = draft;
@@ -230,6 +302,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       if (requestEpoch !== epoch) return;
       // The item is saved from here on, so a file that fails must not add it a second time.
       draft = null;
+      forgetPreviews(files);
       applyDetail(item);
       filter = "all"; search = "";
       select(item.number, { focus: false });
@@ -253,7 +326,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
 
   function select(number, { focus = true, route = true } = {}) {
     selected = number;
-    edit = null; sendBack = null; detailError = ""; commentError = ""; historyOpen = false;
+    edit = null; detailError = ""; commentError = ""; historyOpen = false;
     if (route) onSelect(number == null ? null : String(number));
     render();
     if (focus) (root.querySelector("#todoDetailTitle") || root.querySelector("h1"))?.focus({ preventScroll: number != null && window.innerWidth > 900 });
@@ -265,14 +338,22 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   const errorText = (message) => (message ? `<p class="catalog-error" role="alert">${escapeHtml(message)}</p>` : "");
   const picture = (path, className) => `<img class="${className}" src="${escapeHtml(todoFileUrl(path))}" alt="" loading="lazy">`;
 
+  /** The files attached in a form and not sent yet. */
+  function attachedMarkup(form) {
+    const { files } = attachDraft(form);
+    const face = (file) => (PICTURE_EXTENSIONS[file.type] ? `<img class="todo-new-face" src="${escapeHtml(previewUrl(file))}" alt="">` : `<span class="todo-new-face" aria-hidden="true">${escapeHtml(extension(file.name))}</span>`);
+    return files.length ? `<ul class="todo-new-files">${files.map((file, index) => `<li>${face(file)}<span>${escapeHtml(file.name)}</span><button type="button" class="catalog-link-button" data-todo-action="leave-out" data-form="${form}" data-index="${index}" aria-label="Leave out ${escapeHtml(file.name)}">Remove</button></li>`).join("")}</ul>` : "";
+  }
+  const attachButton = (form) => `<label class="catalog-button todo-attach">Attach files<input type="file" multiple data-attach-files id="${FILE_INPUTS[form]}"></label>`;
+  const attachHint = '<p class="todo-meta todo-attach-hint">You can also paste a screen capture or drop files here.</p>';
+
   function addForm() {
-    const files = draft.files.length ? `<ul class="todo-new-files">${draft.files.map((file, index) => `<li>${escapeHtml(file.name)} <button type="button" class="catalog-link-button" data-todo-action="drop-file" data-index="${index}" aria-label="Leave out ${escapeHtml(file.name)}">Remove</button></li>`).join("")}</ul>` : "";
-    return `<form class="catalog-card todo-form" data-todo-form="new" novalidate><h2>Add item</h2>
+    return `<form class="catalog-card todo-form" data-todo-form="new" data-attach novalidate><h2>Add item</h2>
       <div class="todo-field"><label for="todoNewTitle">What is it?</label><input id="todoNewTitle" data-draft="title" maxlength="200" placeholder="Sunflower badge reel" value="${escapeHtml(draft.title)}"></div>
       <div class="todo-field"><label for="todoNewDetails">Details</label><textarea id="todoNewDetails" data-draft="details" rows="4" maxlength="20000" placeholder="Colors, wording, sizes, links">${escapeHtml(draft.details)}</textarea></div>
       <div class="todo-form-row"><div class="todo-field"><label for="todoNewType">Type</label><select id="todoNewType" data-draft="type">${options(Object.entries(TODO_TYPES), draft.type)}</select></div>
         <div class="todo-field"><label for="todoNewPriority">Priority</label><select id="todoNewPriority" data-draft="priority">${options(Object.entries(TODO_PRIORITIES), draft.priority)}</select></div></div>
-      <div class="todo-field"><label for="todoNewFiles">Pictures or files</label><input id="todoNewFiles" type="file" multiple data-draft-files>${files}</div>
+      <div class="todo-field"><label for="todoNewFiles">Pictures or files</label><input id="todoNewFiles" type="file" multiple data-attach-files>${attachHint}${attachedMarkup("new")}</div>
       ${errorText(draft.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Add to the list</button>${button("cancel-new", "Cancel")}</div></form>`;
   }
   const metaLine = (item) => `${TODO_TYPES[item.type]}, from ${item.createdBy === data.me.id ? "you" : personName(item.createdBy)}${item.fileCount ? `, ${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}` : ""}`;
@@ -293,11 +374,13 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const part = (label, value) => (value ? `<div><h4>${label}</h4><p class="todo-text">${linked(value)}</p></div>` : "");
     const body = item.plan ? part("What will be done", item.plan.what) + part("Not a good idea", item.plan.notAdvised) + part("Risks", item.plan.risks) : "<p>No plan was written for this.</p>";
     if (!waiting) return `<details class="todo-plan"><summary>${item.approvedAt ? `The approved plan` : "The last plan"}</summary>${body}</details>`;
-    const actions = !data.me.canApprove ? "" : sendBack ? sendBackForm() : `<div class="catalog-actions">${button("approve", "Approve", "is-primary")}${button("open-send-back", "Send back")}</div>`;
+    const actions = !data.me.canApprove ? "" : sendBackDraft()?.open ? sendBackForm() : `<div class="catalog-actions">${button("approve", "Approve", "is-primary")}${button("open-send-back", "Send back")}</div>`;
     return `<section class="todo-plan"><h3>${data.me.canApprove ? "The plan, for your OK" : "The plan"}</h3>${body}${actions}</section>`;
   }
   function sendBackForm() {
-    return `<form class="todo-field" data-todo-form="send-back" novalidate><label for="todoSendBack">What should change?</label><textarea id="todoSendBack" rows="3" maxlength="6000" data-send-back>${escapeHtml(sendBack.text)}</textarea>${errorText(sendBack.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Send back</button>${button("cancel-send-back", "Cancel")}</div></form>`;
+    const { text, error: problem, commentId } = sendBackDraft();
+    if (commentId) return `<form class="todo-field" data-todo-form="send-back" novalidate><p>Your comment and files are saved under Comments, but this is not sent back yet. Check what changed, then choose Send back.</p><div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Send back</button>${button("cancel-send-back", "Not now")}</div></form>`;
+    return `<form class="todo-field" data-todo-form="send-back" data-attach novalidate><label for="todoSendBack">What should change?</label><textarea id="todoSendBack" rows="3" maxlength="6000" data-send-back>${escapeHtml(text)}</textarea>${attachHint}${attachedMarkup("send-back")}${errorText(problem)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Send back</button>${attachButton("send-back")}${button("cancel-send-back", "Cancel")}</div></form>`;
   }
   function fileMarkup(file) {
     const name = escapeHtml(file.name);
@@ -318,17 +401,16 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const full = details.get(item.id);
     const said = full ? full.events.filter((event) => event.kind === "note") : [];
     const writing = commentDraft(item.id);
-    const attached = writing.files.length ? `<ul class="todo-new-files">${writing.files.map((file, index) => `<li>${escapeHtml(file.name)} <button type="button" class="catalog-link-button" data-todo-action="drop-comment-file" data-index="${index}" aria-label="Leave out ${escapeHtml(file.name)}">Remove</button></li>`).join("")}</ul>` : "";
     const labels = todoStatusLabels(data);
     const statuses = STATUS_ORDER.filter((status) => status !== "approved" || data.me.canApprove || item.status === "approved").map((status) => [status, labels[status]]);
     const header = edit
       ? `<form class="todo-form" data-todo-form="edit" novalidate><div class="todo-field"><label for="todoEditTitle">What is it?</label><input id="todoEditTitle" data-edit="title" maxlength="200" value="${escapeHtml(edit.title)}"></div><div class="todo-field"><label for="todoEditDetails">Details</label><textarea id="todoEditDetails" data-edit="details" rows="6" maxlength="20000">${escapeHtml(edit.details)}</textarea></div><div class="todo-field"><label for="todoEditType">Type</label><select id="todoEditType" data-edit="type">${options(Object.entries(TODO_TYPES), edit.type)}</select></div>${errorText(edit.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Save</button>${button("cancel-edit", "Cancel")}</div></form>`
       : `<div class="todo-detail-heading"><div><p class="todo-meta">#${item.number}, ${escapeHtml(metaLine({ ...item, fileCount: 0 }))}</p><h2 id="todoDetailTitle" tabindex="-1">${escapeHtml(item.title)}</h2></div><button type="button" class="listings-error-dialog-close todo-close" data-todo-action="close" aria-label="Close this item">&#215;</button></div>`;
     const field = (id, label, choices, value) => `<div class="todo-field"><label for="${id}">${label}</label><select id="${id}" data-todo-change="${id === "todoStatus" ? "status" : id === "todoPriority" ? "priority" : "ownerId"}">${options(choices, value)}</select></div>`;
-    const check = item.status === "ready_to_check" ? `<div class="todo-check">${sendBack ? sendBackForm() : `<div class="catalog-actions">${button("finish", "Looks good, mark done", "is-primary")}${button("open-send-back", "Send back")}</div>`}</div>` : "";
+    const check = item.status === "ready_to_check" ? `<div class="todo-check">${sendBackDraft()?.open ? sendBackForm() : `<div class="catalog-actions">${button("finish", "Looks good, mark done", "is-primary")}${button("open-send-back", "Send back")}</div>`}</div>` : "";
     const body = full
       ? `<section class="todo-comments"><h3>Comments${said.length ? ` <span>${said.length}</span>` : ""}</h3>${said.length ? `<ul class="todo-events">${said.map((event) => eventMarkup(event, full.files)).join("")}</ul>` : '<p class="todo-meta">No comments yet.</p>'}
-        <form class="todo-field" data-todo-form="comment" novalidate><label class="catalog-visually-hidden" for="todoComment">Write a comment</label><textarea id="todoComment" data-comment rows="3" maxlength="20000" placeholder="Write a comment">${escapeHtml(writing.text)}</textarea>${attached}${errorText(commentError)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Add comment</button><label class="catalog-button todo-attach">Attach files<input type="file" multiple data-comment-files id="todoCommentFiles"></label></div></form></section>
+        <form class="todo-field" data-todo-form="comment" data-attach novalidate><label class="catalog-visually-hidden" for="todoComment">Write a comment</label><textarea id="todoComment" data-comment rows="3" maxlength="20000" placeholder="Write a comment">${escapeHtml(writing.text)}</textarea>${attachHint}${attachedMarkup("comment")}${errorText(commentError)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Add comment</button>${attachButton("comment")}</div></form></section>
         <section><h3>Files</h3><ul class="todo-files">${full.files.filter((file) => !file.commentId).map(fileMarkup).join("")}<li><label class="todo-add-files">Add files<input type="file" multiple data-todo-files id="todoAddFiles"></label></li></ul></section>
         <details class="todo-history" data-todo-history${historyOpen ? " open" : ""}><summary id="todoHistory">History</summary><ul class="todo-events">${full.events.filter((event) => event.kind !== "note").map((event) => eventMarkup(event)).join("")}</ul></details>`
       : detailError ? `<div role="alert">${errorText(detailError)}${button("reload-detail", "Try again")}</div>` : '<p class="todo-meta" role="status">Loading comments and files...</p>';
@@ -377,15 +459,18 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     "toggle-done"() { showDone = !showDone; render(); },
     "reload-detail"() { detailError = ""; render(); void loadDetail(); },
     new() { draft = blankDraft(); render(); root.querySelector("#todoNewTitle")?.focus(); },
-    "cancel-new"() { draft = null; render(); root.querySelector("#todoAdd")?.focus(); },
-    "drop-file"({ index }) { draft.files.splice(Number(index), 1); render(); root.querySelector("#todoNewFiles")?.focus(); },
-    "drop-comment-file"({ index }) { commentDraft(current().id).files.splice(Number(index), 1); commentError = ""; render(); root.querySelector("#todoCommentFiles")?.focus(); },
+    "cancel-new"() { forgetPreviews(draft.files); draft = null; render(); root.querySelector("#todoAdd")?.focus(); },
+    "leave-out"({ form, index }) { forgetPreviews(attachDraft(form).files.splice(Number(index), 1)); setAttachError(form, ""); render(); root.querySelector(`#${FILE_INPUTS[form]}`)?.focus(); },
     close() { const row = selected; select(null, { focus: false }); (root.querySelector(`#todoRow${row}`) || root.querySelector("h1"))?.focus(); },
     edit() { const { title, details: text, type } = current(); edit = { title, details: text, type }; render(); root.querySelector("#todoEditTitle")?.focus(); },
     "cancel-edit"() { edit = null; render(); root.querySelector("#todoDetailTitle")?.focus(); },
     approve() { void act({ title: "Approving Plan", description: current().title, failure: "Unable to approve this." }, { action: "approve" }).then(focusTitle); },
-    "open-send-back"() { sendBack = { text: "" }; render(); root.querySelector("#todoSendBack")?.focus(); },
-    "cancel-send-back"() { sendBack = null; render(); root.querySelector("#todoDetailTitle")?.focus(); },
+    "open-send-back"() { sendBacks.set(current().id, { text: "", files: [], ...sendBackDraft(), open: true }); render(); root.querySelector("#todoSendBack")?.focus(); },
+    "cancel-send-back"() {
+      const answer = sendBackDraft();
+      if (answer.commentId) answer.open = false; else dropSendBack(current().id);
+      render(); root.querySelector("#todoDetailTitle")?.focus();
+    },
     finish() { void act({ title: "Marking Done", description: current().title, failure: "Unable to mark this done." }, { action: "update", changes: { status: "done" } }).then(focusTitle); },
     download({ file }) { void download(file); },
     "remove-file"({ file, name }) {
@@ -393,6 +478,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       void act({ title: "Removing File", description: name, failure: "Unable to remove the file." }, { action: "removeFile", fileId: file }).then(focusTitle);
     },
   };
+  function dropSendBack(id) { forgetPreviews(sendBacks.get(id)?.files || []); sendBacks.delete(id); }
   function focusTitle() { if (!document.querySelector("dialog[open]")) root.querySelector("#todoDetailTitle")?.focus({ preventScroll: true }); }
 
   root.addEventListener("click", (event) => {
@@ -418,20 +504,55 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     if (target.dataset.draft) draft[target.dataset.draft] = target.value;
     else if (target.dataset.edit) edit[target.dataset.edit] = target.value;
     else if (target.dataset.comment !== undefined) commentDraft(current().id).text = target.value;
-    else if (target.dataset.sendBack !== undefined) sendBack.text = target.value;
+    else if (target.dataset.sendBack !== undefined) sendBackDraft().text = target.value;
     else if (target.dataset.todoSearch !== undefined) { search = target.value; render(); }
   });
   root.addEventListener("change", (event) => {
     const { target } = event;
-    if (target.dataset.draftFiles !== undefined) { draft.files.push(...target.files); draft.error = ""; render(); }
-    else if (target.dataset.commentFiles !== undefined) { commentDraft(current().id).files.push(...target.files); commentError = ""; render(); }
+    if (target.dataset.attachFiles !== undefined) attach(target.form.dataset.todoForm, [...target.files]);
     else if (target.dataset.todoFiles !== undefined) addFiles([...target.files]);
     else if (target.dataset.todoChange) {
+      const { id } = current();
       const label = { status: "Status", priority: "Priority", ownerId: "Who Has It" }[target.dataset.todoChange];
-      void act({ title: `Saving ${label}`, description: current().title, failure: "Unable to save the change." }, { action: "update", changes: { [target.dataset.todoChange]: target.value } }, () => { sendBack = null; });
+      void act({ title: `Saving ${label}`, description: current().title, failure: "Unable to save the change." }, { action: "update", changes: { [target.dataset.todoChange]: target.value } }, () => { if (target.dataset.todoChange === "status") dropSendBack(id); });
     }
   });
   root.addEventListener("toggle", (event) => { if (event.target.dataset?.todoHistory !== undefined && event.target.isConnected) historyOpen = event.target.open; }, true);
+  root.addEventListener("paste", (event) => {
+    const form = event.target.closest?.("[data-attach]")?.dataset.todoForm;
+    const files = [...(event.clipboardData?.files || [])];
+    // Text copied from Excel or Word comes with a picture of itself. It is still text.
+    if (!form || busy || !files.length || event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    const taken = [...attachDraft(form).files, ...(form === "new" ? [] : details.get(current().id)?.files || [])].map((file) => file.name);
+    attach(form, namePastedFiles(files, taken));
+  });
+  let dropForm = null;
+  function markDrop(form) {
+    if (form === dropForm) return;
+    dropForm?.classList.remove("is-dropping");
+    dropForm = form;
+    dropForm?.classList.add("is-dropping");
+  }
+  // A file dropped beside a box would replace the page and lose what was typed. Other file buttons take their own drops.
+  const holdsFiles = (event) => event.dataTransfer?.types.includes("Files");
+  const takesDrop = (event) => event.target.closest?.("[data-attach]") || null;
+  const ownDrop = (event) => !takesDrop(event) && event.target.matches?.('input[type="file"]');
+  root.addEventListener("dragover", (event) => {
+    if (!holdsFiles(event)) return;
+    markDrop(takesDrop(event));
+    if (ownDrop(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = dropForm && !busy ? "copy" : "none";
+  });
+  root.addEventListener("dragleave", (event) => { if (!root.contains(event.relatedTarget)) markDrop(null); });
+  root.addEventListener("drop", (event) => {
+    const form = takesDrop(event)?.dataset.todoForm;
+    markDrop(null);
+    if (!holdsFiles(event) || ownDrop(event)) return;
+    event.preventDefault();
+    if (form && !busy) attach(form, [...event.dataTransfer.files]);
+  });
   root.addEventListener("submit", (event) => {
     event.preventDefault();
     if (busy) return;
@@ -442,10 +563,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       const { title, details: text, type } = edit;
       void act({ title: "Saving Item", description: title, failure: "Unable to save the item." }, { action: "update", changes: { title: title.trim(), details: text.trim(), type } }, () => { edit = null; }).then((saved) => { if (saved) focusTitle(); });
     }
-    if (form === "send-back") {
-      if (!sendBack.text.trim()) { sendBack.error = "Write what should change, so the next try can fix it."; render(); root.querySelector("#todoSendBack")?.focus(); return; }
-      void act({ title: "Sending Back", description: current().title, failure: "Unable to send this back." }, { action: "sendBack", note: sendBack.text }, () => { sendBack = null; }).then((saved) => { if (saved) focusTitle(); });
-    }
+    if (form === "send-back") void sendItemBack();
     if (form === "comment") void addComment();
   });
 
@@ -453,13 +571,13 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     refresh,
     async open(itemId = null) {
       const number = /^\d{1,9}$/.test(itemId || "") ? Number(itemId) : null;
-      if (number !== selected) { selected = number; edit = null; sendBack = null; detailError = ""; commentError = ""; historyOpen = false; }
+      if (number !== selected) { selected = number; edit = null; detailError = ""; commentError = ""; historyOpen = false; }
       render();
       await refresh();
     },
     reset() {
       epoch += 1;
-      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; selected = null; draft = null; edit = null; sendBack = null; filter = "all"; search = "";
+      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; selected = null; draft = null; edit = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
       details = new Map(); comments = new Map(); commentError = ""; historyOpen = false; showDone = false;
       root.innerHTML = "";
       onChange(0);
