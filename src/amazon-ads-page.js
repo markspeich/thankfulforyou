@@ -18,9 +18,9 @@ const link = (href, label) => `<a href="${href}" target="_blank" rel="noopener n
 export function acos({ spendCents, salesCents }) {
   return salesCents > 0 ? `${((spendCents / salesCents) * 100).toFixed(1)}%` : spendCents > 0 ? "No sales" : "";
 }
-export function filterSearchTerms(terms, { search = "", noOrders = false } = {}) {
+export function filterSearchTerms(terms, { search = "", noOrders = false, campaigns = [] } = {}) {
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return terms.filter((term) => (!noOrders || (term.spendCents > 0 && term.orders === 0)) && words.every((word) => `${term.term} ${term.campaign} ${term.adGroup}`.toLowerCase().includes(word)));
+  return terms.filter((term) => (!campaigns.length || campaigns.some(({ id }) => id === term.campaignId)) && (!noOrders || (term.spendCents > 0 && term.orders === 0)) && words.every((word) => `${term.term} ${term.campaign} ${term.adGroup}`.toLowerCase().includes(word)));
 }
 function formatDay(value) {
   const [year, month, day] = value.split("-").map(Number);
@@ -39,6 +39,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   let days = 30;
   let search = "";
   let noOrders = false;
+  const pickedCampaigns = new Set();
   let busy = false;
   let active = false;
   let epoch = 0;
@@ -170,7 +171,15 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   function renderTerms() {
     const { searchTerms, searchTermCount } = period();
-    const terms = filterSearchTerms(searchTerms, { search, noOrders });
+    // A picked campaign that is not in the table any more must not hide terms.
+    const campaigns = controls.rows(period().campaigns).filter(({ id }) => pickedCampaigns.has(id));
+    const terms = filterSearchTerms(searchTerms, { search, noOrders, campaigns });
+    for (const row of view.querySelectorAll("[data-campaign-row]")) {
+      const isPicked = pickedCampaigns.has(row.dataset.campaignRow);
+      row.classList.toggle("is-picked", isPicked);
+      row.querySelector("[data-pick]").setAttribute("aria-pressed", String(isPicked));
+    }
+    view.querySelector("[data-picked]").innerHTML = campaigns.length ? `<p>Only from ${campaigns.map(({ name }) => `<strong>${escapeHtml(name)}</strong>`).join(", ")}.</p><button type="button" class="catalog-button" data-all-campaigns>Show all campaigns</button>` : "";
     view.querySelector("[data-terms]").innerHTML = terms.length ? table("Search terms", '<th scope="col" role="columnheader">Search term</th><th scope="col" role="columnheader">Campaign</th>',
       terms.map((term) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(term.term)}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(term.campaign)}<span class="catalog-sku">${escapeHtml(term.adGroup)}</span></span></td>${metricCells(term)}</tr>`).join(""))
       : `<p class="catalog-empty">${searchTerms.length ? "No search terms match." : "Amazon reported no search terms for these days."}</p>`;
@@ -182,11 +191,11 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const canChange = controls.hasControls();
     const rows = campaigns.map((row) => {
       const [budget, action] = canChange ? controls.cells(row.id) : ["", ""];
-      return `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(row.name)}</span><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${budget}${metricCells(row)}${action}</tr>`;
+      return `<tr role="row" data-campaign-row="${escapeHtml(row.id)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-pick aria-pressed="false">${escapeHtml(row.name)}</button><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${budget}${metricCells(row)}${action}</tr>`;
     }).join("");
     const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
     const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Pause or restart</span></th>' : "";
-    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${controls.limit()}${campaigns.length ? table("Campaigns", heads, rows, lastHeads) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
+    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see only its search terms. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, rows, lastHeads) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
   }
 
   function results() {
@@ -196,9 +205,9 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     return `<div class="ads-period"><div class="catalog-filters" role="group" aria-label="Period">${data.periods.map((entry) => `<button type="button" data-days="${entry.days}" aria-pressed="${entry.days === days}">Last ${entry.days} days</button>`).join("")}</div><p class="catalog-note">${formatDay(startDate)} to ${formatDay(endDate)}. Amazon can still adjust recent days.</p></div>
       <dl class="ads-tiles">${tiles.map(([name, value, note]) => `<div class="catalog-card"><dt>${name}</dt><dd>${value}</dd>${note ? `<dd class="catalog-muted">${note}</dd>` : ""}</div>`).join("")}</dl>
       ${campaignCard(campaigns)}
-      <section class="catalog-card"><h2 class="ads-heading">Search terms</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
+      <section class="catalog-card"><h2 class="ads-heading" tabindex="-1" data-terms-heading>Search terms</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
         <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label><div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div></div>
-        <div data-terms></div><p class="catalog-count" data-count role="status"></p></section>`;
+        <div class="ads-picked" data-picked></div><div data-terms></div><p class="catalog-count" data-count role="status"></p></section>`;
   }
 
   function render() {
@@ -219,7 +228,14 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   view.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
+    const campaignRow = event.target.closest("[data-campaign-row]");
+    if (campaignRow && (!button || button.hasAttribute("data-pick"))) {
+      const id = campaignRow.dataset.campaignRow;
+      if (!pickedCampaigns.delete(id)) pickedCampaigns.add(id);
+      renderTerms();
+    }
     if (!button) return;
+    if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderTerms(); view.querySelector("[data-terms-heading]").focus(); }
     if (button.dataset.adsAction) void controls.onClick(button);
     if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
     if (button.hasAttribute("data-no-orders")) { noOrders = !noOrders; renderTerms(); }
@@ -237,6 +253,6 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   return {
     open() { active = true; takeConnectionResult(); render(); return load(); },
     close() { active = false; connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; controls.reset(); render(); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; pickedCampaigns.clear(); controls.reset(); render(); },
   };
 }

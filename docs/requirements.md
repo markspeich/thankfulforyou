@@ -1338,6 +1338,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 ## Amazon Ads
 
 - The `Amazon Ads` page (operator, December 23, 2026) shows ad spend, ad sales, ACOS, orders, clicks, campaigns, and shopper search terms for the last 7, 14, or 30 days.
+- Clicking a campaign shows only its search terms (operator, December 27, 2026). Several can be picked, and clicking one again removes it. With none picked, the terms of all campaigns show. The choice stays when the period changes.
 - Pausing and restarting a campaign and changing its daily budget are approved (operator, December 27, 2026). Changing bids comes as a later release. Changing keywords and creating campaigns are not approved.
 - Every change is prepared first and shown with its value now and after. Nothing is sent to Amazon until someone confirms it. Only people listed in `amazon_ads_confirmers` can confirm or change the daily limit; the table starts empty, so nobody can until a person is added.
 - The app has one daily limit for the budgets of all running campaigns together. It starts at the total of the current budgets. A change that would go over it is refused, both when it is prepared and when it is confirmed. Pausing and lowering a budget are always allowed. More than doubling a budget needs an extra tick.

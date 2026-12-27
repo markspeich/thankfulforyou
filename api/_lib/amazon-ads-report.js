@@ -91,7 +91,7 @@ export function summarizeReport({ campaignRows, searchTermRows, endDate }) {
     const startDate = addDays(endDate, 1 - days);
     const inPeriod = (row) => row.date >= startDate && row.date <= endDate;
     const campaigns = campaignRows.filter(inPeriod);
-    const terms = groupRows(searchTermRows.filter(inPeriod), (row) => JSON.stringify([row.adGroupId, row.term]), ({ term, campaign, adGroup }) => ({ term, campaign, adGroup }));
+    const terms = groupRows(searchTermRows.filter(inPeriod), (row) => JSON.stringify([row.adGroupId, row.term]), ({ term, campaignId, campaign, adGroup }) => ({ term, campaignId, campaign, adGroup }));
     return {
       days, startDate, endDate,
       totals: campaigns.reduce(add, emptyTotals()),

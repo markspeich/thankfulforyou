@@ -73,6 +73,8 @@ describe("Amazon Ads report rows", () => {
     const terms = [{ term: "reel", campaign: "A", adGroup: "G", spendCents: 5, orders: 0 }, { term: "badge", campaign: "A", adGroup: "G", spendCents: 5, orders: 1 }];
     expect(filterSearchTerms(terms, { noOrders: true })).toEqual([terms[0]]);
     expect(filterSearchTerms(terms, { search: "a badge" })).toEqual([terms[1]]);
+    const named = [{ ...terms[0], campaignId: "1" }, { ...terms[1], campaignId: "2" }];
+    expect(filterSearchTerms(named, { campaigns: [{ id: "2" }] })).toEqual([named[1]]);
   });
 });
 

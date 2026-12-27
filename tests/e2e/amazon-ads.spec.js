@@ -5,9 +5,9 @@ const period = (days, startDate) => ({
   days, startDate, endDate: "2026-12-22", totals: metrics(6420, 23988, 12, 107, 14210), searchTermCount: 3,
   campaigns: [{ id: "1", name: "Nurse badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(4210, 17991, 9, 68, 9120) }, { id: "2", name: "Teacher badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(2210, 5997, 3, 39, 5090) }],
   searchTerms: [
-    { term: "personalized nurse badge reel", campaign: "Nurse badge reels", adGroup: "Main", ...metrics(2630, 13993, 7, 41, 3800) },
-    { term: "badge holder", campaign: "Teacher badge reels", adGroup: "Main", ...metrics(1240, 0, 0, 22, 2950) },
-    { term: "teacher badge reel <custom>", campaign: "Teacher badge reels", adGroup: "Main", ...metrics(970, 5997, 3, 17, 2140) },
+    { term: "personalized nurse badge reel", campaignId: "1", campaign: "Nurse badge reels", adGroup: "Main", ...metrics(2630, 13993, 7, 41, 3800) },
+    { term: "badge holder", campaignId: "2", campaign: "Teacher badge reels", adGroup: "Main", ...metrics(1240, 0, 0, 22, 2950) },
+    { term: "teacher badge reel <custom>", campaignId: "2", campaign: "Teacher badge reels", adGroup: "Main", ...metrics(970, 5997, 3, 17, 2140) },
   ],
 });
 const connected = (values = {}) => ({ state: "connected", accounts: [{ id: "a1", name: "Thankful For You" }], account: { id: "a1", name: "Thankful For You" }, pending: false, error: null, fetchedAt: "2026-12-23T18:00:00Z", periods: [period(7, "2026-12-16"), period(14, "2026-12-09"), period(30, "2026-11-23")], ...values });
@@ -69,6 +69,43 @@ test("shows spend, sales, and search terms", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#workspaceNav")).not.toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("clicking campaigns shows only their search terms", async ({ page }, testInfo) => {
+  const posts = await openApp(page, "/amazon-ads", connected());
+  await dismiss(page);
+  const terms = page.getByRole("table", { name: "Search terms" }).getByRole("row");
+  const pick = (name) => page.getByRole("button", { name, exact: true });
+  await expect(page.getByRole("button", { name: "Pause Nurse badge reels" })).toBeVisible();
+  await expect(terms).toHaveCount(4);
+  await pick("Teacher badge reels").click();
+  await expect(pick("Teacher badge reels")).toHaveAttribute("aria-pressed", "true");
+  await expect(terms).toHaveCount(3);
+  await expect(page.getByText("Only from Teacher badge reels.")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("filtered.png") });
+  await page.getByRole("button", { name: "Last 7 days" }).click();
+  await expect(terms).toHaveCount(3);
+  // Anywhere on the row works, and a second campaign adds to the first.
+  await page.getByRole("cell", { name: "$42.10" }).click();
+  await expect(terms).toHaveCount(4);
+  await pick("Teacher badge reels").click();
+  await expect(terms).toHaveCount(2);
+  await pick("Nurse badge reels").click();
+  await expect(terms).toHaveCount(4);
+  await pick("Dental <old>").click();
+  await expect(page.getByText("No search terms match.")).toBeVisible();
+  await page.getByRole("button", { name: "Show all campaigns" }).click();
+  await expect(terms).toHaveCount(4);
+  await expect(pick("Dental <old>")).toHaveAttribute("aria-pressed", "false");
+  // Changing a budget or pausing must not pick the campaign.
+  await page.getByRole("button", { name: "Change daily budget of Teacher badge reels, now $10.00" }).click();
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(4);
+  expect(posts).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pick("Teacher badge reels").click();
+  await page.screenshot({ path: testInfo.outputPath("filtered-phone.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
