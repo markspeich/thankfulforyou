@@ -47,7 +47,14 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
 
-  const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options) });
+  const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults });
+
+  /** The last 30 days for what a change is about, or null when there are no results for it. */
+  function monthResults({ field, campaignId, itemId }) {
+    const month = data?.periods?.find((entry) => entry.days === 30);
+    if (!month || field === "default_bid" || (field === "bid" && !month.targets)) return null;
+    return (field === "bid" ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0 };
+  }
 
   // While Amazon prepares a report, look for it once a minute. The hourly job also collects it.
   function scheduleCheck() {
@@ -147,7 +154,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   function setupCard() {
     return `<section class="catalog-card catalog-section ads-setup"><h2>Amazon needs to approve this app first</h2>
-      <p>Ads use a different Amazon connection than orders and listings. Once it is set up, this page shows your spend, ad sales, and search terms, and can pause campaigns and change budgets.</p>
+      <p>Ads use a different Amazon connection than orders and listings. Once it is set up, this page shows your spend, ad sales, and search terms, and can pause campaigns and change budgets and bids.</p>
       <ol>
         <li>Open ${link("https://developer.amazon.com/loginwithamazon/console/site/lwa/overview.html", "Login with Amazon")} and create a security profile named Thankful For You. It asks for a privacy notice link.</li>
         <li>In that profile, open Web Settings and add this under Allowed Return URLs: <code>${escapeHtml(data.returnUrl)}</code></li>
@@ -166,20 +173,51 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   const metricHeads = '<th scope="col" role="columnheader" class="is-num">Spend</th><th scope="col" role="columnheader" class="is-num">Ad sales</th><th scope="col" role="columnheader" class="is-num">ACOS</th><th scope="col" role="columnheader" class="is-num">Orders</th><th scope="col" role="columnheader" class="is-num">Clicks</th><th scope="col" role="columnheader" class="is-num">Views</th>';
   const metricCells = (row) => [["Spend", money(row.spendCents)], ["Ad sales", money(row.salesCents)], ["ACOS", acos(row)], ["Orders", count(row.orders)], ["Clicks", count(row.clicks)], ["Views", count(row.impressions)]]
     .map(([label, value]) => `<td role="cell" data-label="${label}" class="is-num">${value}</td>`).join("");
-  const table = (label, heads, rows, lastHeads = "") => `<div class="catalog-table-wrap"><table class="catalog-table" role="table" aria-label="${label}"><thead role="rowgroup"><tr role="row">${heads}${metricHeads}${lastHeads}</tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`;
+  const table = (label, heads, rows, { lastHeads = "", hasMetrics = true } = {}) => `<div class="catalog-table-wrap"><table class="catalog-table" role="table" aria-label="${label}"><thead role="rowgroup"><tr role="row">${heads}${hasMetrics ? metricHeads : ""}${lastHeads}</tr></thead><tbody role="rowgroup">${rows}</tbody></table></div>`;
   const period = () => data.periods.find((entry) => entry.days === days);
 
-  function renderTerms() {
-    const { searchTerms, searchTermCount } = period();
-    // A picked campaign that is not in the table any more must not hide terms.
-    const campaigns = controls.rows(period().campaigns).filter(({ id }) => pickedCampaigns.has(id));
-    const terms = filterSearchTerms(searchTerms, { search, noOrders, campaigns });
+  // A picked campaign that is not in the table any more must not hide anything.
+  const picked = () => controls.rows(period().campaigns).filter(({ id }) => pickedCampaigns.has(id));
+
+  function bidRows(campaigns, targets) {
+    const { adGroups, targets: bids } = controls.bids();
+    const results = new Map((targets || []).map((row) => [row.id, row]));
+    const paused = ({ state }) => (state === "PAUSED" ? "Paused" : "");
+    const row = (title, notes, campaign, group, button, metrics) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(title)}</span><span class="catalog-sku">${escapeHtml(notes.filter(Boolean).join(" · "))}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(campaign.name)}<span class="catalog-sku">${escapeHtml(group.name)}</span></span></td><td role="cell" data-label="Bid" class="is-num">${button}</td>${metrics}</tr>`;
+    return campaigns.flatMap((campaign) => adGroups.filter(({ campaignId }) => campaignId === campaign.id).flatMap((group) => {
+      const own = bids.filter(({ adGroupId }) => adGroupId === group.id).map((bid) => ({ ...bid, results: results.get(bid.id) || { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 } }))
+        .sort((a, b) => b.results.spendCents - a.results.spendCents || b.results.clicks - a.results.clicks || a.name.localeCompare(b.name));
+      const users = own.filter(({ bidCents }) => bidCents === null).length;
+      return [row("Default bid", [`Used by ${count(users)} of ${count(own.length)}`, paused(group) && "Ad group paused"], campaign, group, controls.bidButton(group, group.name, true), targets ? '<td role="cell" colspan="6" class="ads-no-results"></td>' : ""),
+        ...own.map((bid) => row(bid.name, [bid.kind, paused(bid)], campaign, group, controls.bidButton(bid, [bid.name, bid.kind].filter(Boolean).join(", ")), targets ? metricCells(bid.results) : ""))];
+    }));
+  }
+  function renderBids(campaigns) {
+    const node = view.querySelector("[data-bids]");
+    if (!node) return;
+    const { problem, adGroups } = controls.bids();
+    const { targets } = period();
+    if (problem || !adGroups) { node.innerHTML = `<p class="catalog-empty">Bids could not be read from Amazon. ${escapeHtml(problem || "")}</p>`; return; }
+    if (!campaigns.length) { node.innerHTML = '<p class="catalog-empty">Click a campaign above to see its keywords and change bids.</p>'; return; }
+    const rows = bidRows(campaigns, targets);
+    const missing = targets ? "" : `<p class="ads-intro">${data.targetError ? `Results per keyword are missing. ${escapeHtml(data.targetError)}` : "Results per keyword come with the next update from Amazon. Use Refresh to ask for it now."}</p>`;
+    node.innerHTML = missing + (rows.length ? table("Keywords and bids", '<th scope="col" role="columnheader">Keyword</th><th scope="col" role="columnheader">Campaign</th><th scope="col" role="columnheader" class="is-num">Bid</th>', rows.join(""), { hasMetrics: Boolean(targets) }) : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
+  }
+  function renderPicked() {
+    const campaigns = picked();
     for (const row of view.querySelectorAll("[data-campaign-row]")) {
       const isPicked = pickedCampaigns.has(row.dataset.campaignRow);
       row.classList.toggle("is-picked", isPicked);
       row.querySelector("[data-pick]").setAttribute("aria-pressed", String(isPicked));
     }
     view.querySelector("[data-picked]").innerHTML = campaigns.length ? `<p>Only from ${campaigns.map(({ name }) => `<strong>${escapeHtml(name)}</strong>`).join(", ")}.</p><button type="button" class="catalog-button" data-all-campaigns>Show all campaigns</button>` : "";
+    renderBids(campaigns);
+    renderTerms();
+  }
+
+  function renderTerms() {
+    const { searchTerms, searchTermCount } = period();
+    const terms = filterSearchTerms(searchTerms, { search, noOrders, campaigns: picked() });
     view.querySelector("[data-terms]").innerHTML = terms.length ? table("Search terms", '<th scope="col" role="columnheader">Search term</th><th scope="col" role="columnheader">Campaign</th>',
       terms.map((term) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(term.term)}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(term.campaign)}<span class="catalog-sku">${escapeHtml(term.adGroup)}</span></span></td>${metricCells(term)}</tr>`).join(""))
       : `<p class="catalog-empty">${searchTerms.length ? "No search terms match." : "Amazon reported no search terms for these days."}</p>`;
@@ -195,7 +233,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     }).join("");
     const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
     const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Pause or restart</span></th>' : "";
-    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see only its search terms. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, rows, lastHeads) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
+    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see its bids and only its search terms. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
   }
 
   function results() {
@@ -205,6 +243,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     return `<div class="ads-period"><div class="catalog-filters" role="group" aria-label="Period">${data.periods.map((entry) => `<button type="button" data-days="${entry.days}" aria-pressed="${entry.days === days}">Last ${entry.days} days</button>`).join("")}</div><p class="catalog-note">${formatDay(startDate)} to ${formatDay(endDate)}. Amazon can still adjust recent days.</p></div>
       <dl class="ads-tiles">${tiles.map(([name, value, note]) => `<div class="catalog-card"><dt>${name}</dt><dd>${value}</dd>${note ? `<dd class="catalog-muted">${note}</dd>` : ""}</div>`).join("")}</dl>
       ${campaignCard(campaigns)}
+      ${controls.hasControls() ? '<section class="catalog-card"><h2 class="ads-heading">Keywords and bids</h2><div data-bids></div></section>' : ""}
       <section class="catalog-card"><h2 class="ads-heading" tabindex="-1" data-terms-heading>Search terms</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
         <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label><div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div></div>
         <div class="ads-picked" data-picked></div><div data-terms></div><p class="catalog-count" data-count role="status"></p></section>`;
@@ -215,7 +254,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const status = !connected ? "" : data.fetchedAt ? ` Updated ${escapeHtml(formatTime(data.fetchedAt))}.` : "";
     const body = !data ? (loadError ? '<button type="button" class="catalog-button ads-retry" data-action="reload">Try again</button>' : '<p class="catalog-empty" role="status">Loading Amazon Ads...</p>')
       : data.state === "not_configured" ? setupCard()
-        : data.state === "not_connected" ? connectCard("Connect your ads account", "Sign in with the Amazon account you use for your ads. This page shows your results and lets you pause campaigns and change budgets. Nothing changes until you confirm it.")
+        : data.state === "not_connected" ? connectCard("Connect your ads account", "Sign in with the Amazon account you use for your ads. This page shows your results and lets you pause campaigns and change budgets and bids. Nothing changes until you confirm it.")
           : data.state === "choose_account" ? accountCard()
             : `${data.state === "reconnect_required" ? connectCard("Connect Amazon Ads again", "Amazon stopped accepting the saved sign-in. Earlier results stay here.") : ""}${data.periods ? results() : connected && !data.pending ? '<p class="catalog-empty">No results yet. Use Refresh to ask Amazon for the last 30 days.</p>' : ""}`;
     const problems = [connectionProblem, loadError || (connected ? data.error : "")].filter(Boolean);
@@ -223,7 +262,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       ${connected ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
       ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
       ${connected && data.pending ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected ? controls.banner() : ""}${body}${connected && data.periods ? controls.log() : ""}`;
-    if (data?.periods && ["connected", "reconnect_required"].includes(data.state)) renderTerms();
+    if (data?.periods && ["connected", "reconnect_required"].includes(data.state)) renderPicked();
   }
 
   view.addEventListener("click", async (event) => {
@@ -232,10 +271,10 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     if (campaignRow && (!button || button.hasAttribute("data-pick"))) {
       const id = campaignRow.dataset.campaignRow;
       if (!pickedCampaigns.delete(id)) pickedCampaigns.add(id);
-      renderTerms();
+      renderPicked();
     }
     if (!button) return;
-    if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderTerms(); view.querySelector("[data-terms-heading]").focus(); }
+    if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderPicked(); view.querySelector("[data-terms-heading]").focus(); }
     if (button.dataset.adsAction) void controls.onClick(button);
     if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
     if (button.hasAttribute("data-no-orders")) { noOrders = !noOrders; renderTerms(); }

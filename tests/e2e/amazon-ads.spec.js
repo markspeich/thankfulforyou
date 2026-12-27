@@ -4,6 +4,7 @@ const metrics = (spendCents, salesCents, orders, clicks, impressions) => ({ spen
 const period = (days, startDate) => ({
   days, startDate, endDate: "2026-12-22", totals: metrics(6420, 23988, 12, 107, 14210), searchTermCount: 3,
   campaigns: [{ id: "1", name: "Nurse badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(4210, 17991, 9, 68, 9120) }, { id: "2", name: "Teacher badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(2210, 5997, 3, 39, 5090) }],
+  targets: [{ id: "k1", ...metrics(1240, 0, 0, 22, 2950) }, { id: "k2", ...metrics(970, 5997, 3, 17, 2140) }],
   searchTerms: [
     { term: "personalized nurse badge reel", campaignId: "1", campaign: "Nurse badge reels", adGroup: "Main", ...metrics(2630, 13993, 7, 41, 3800) },
     { term: "badge holder", campaignId: "2", campaign: "Teacher badge reels", adGroup: "Main", ...metrics(1240, 0, 0, 22, 2950) },
@@ -13,7 +14,17 @@ const period = (days, startDate) => ({
 const connected = (values = {}) => ({ state: "connected", accounts: [{ id: "a1", name: "Thankful For You" }], account: { id: "a1", name: "Thankful For You" }, pending: false, error: null, fetchedAt: "2026-12-23T18:00:00Z", periods: [period(7, "2026-12-16"), period(14, "2026-12-09"), period(30, "2026-11-23")], ...values });
 const setup = { state: "not_configured", returnUrl: "https://app.example/api/amazon-ads-callback" };
 
+const bids = {
+  adGroups: [{ id: "g1", campaignId: "1", name: "Main", state: "ENABLED", bidCents: 60 }, { id: "g2", campaignId: "2", name: "Main", state: "ENABLED", bidCents: 50 }],
+  targets: [
+    { id: "k0", adGroupId: "g1", name: "nurse badge reel", kind: "Broad match", state: "ENABLED", bidCents: 75 },
+    { id: "k2", adGroupId: "g2", name: "teacher <gift>", kind: "Broad match", state: "ENABLED", bidCents: null },
+    { id: "k1", adGroupId: "g2", name: "badge holder", kind: "Phrase match", state: "ENABLED", bidCents: 70 },
+    { id: "k3", adGroupId: "g2", name: "Close match", kind: "Automatic targeting", state: "PAUSED", bidCents: 40 },
+  ],
+};
 const controls = (values = {}) => ({
+  bids,
   totalCents: 2000, limitCents: 3000, canConfirm: true, changes: [],
   campaigns: [
     { id: "1", name: "Nurse badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false },
@@ -106,6 +117,80 @@ test("clicking campaigns shows only their search terms", async ({ page }, testIn
   await page.setViewportSize({ width: 390, height: 844 });
   await pick("Teacher badge reels").click();
   await page.screenshot({ path: testInfo.outputPath("filtered-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("lists a picked campaign's bids and changes one after a review", async ({ page }, testInfo) => {
+  const ready = change({ field: "bid", itemId: "k2", item: "teacher <gift>, Broad match", before: null, after: 120, defaultCents: 50, isLarge: true, totalBefore: undefined, totalAfter: undefined });
+  const after = controls({ changes: [{ ...ready, status: "applied", confirmedAt: "2026-12-27T18:01:00Z" }], bids: { ...bids, targets: bids.targets.map((target) => (target.id === "k2" ? { ...target, bidCents: 120 } : target)) } });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    prepareChange: (route) => route.fulfill({ json: { changeId: "c1", controls: controls({ changes: [ready] }) } }),
+    confirmChange: (route) => route.fulfill({ json: { changeId: "c1", status: "accepted", message: null, controls: after } }),
+  });
+  await dismiss(page);
+  await expect(page.getByText("Click a campaign above to see its keywords and change bids.")).toBeVisible();
+  await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
+  const list = page.getByRole("table", { name: "Keywords and bids" });
+  await expect(list.getByRole("rowheader")).toHaveText([/Default bid.*Used by 1 of 3/, /badge holder.*Phrase match/, /teacher <gift>.*Broad match/, /Close match.*Paused/]);
+  await list.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("bids.png") });
+  await page.getByRole("button", { name: "Change bid on teacher <gift>, Broad match, now $0.50" }).click();
+  await expect(page.getByText("It uses the ad group's default bid now.")).toBeVisible();
+  const amount = page.getByLabel("Highest price for one click, in dollars");
+  await amount.fill("0.01");
+  await page.getByRole("button", { name: "Review change" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "at least $0.02" })).toBeVisible();
+  await amount.fill("1.20");
+  await amount.press("Enter");
+  const review = page.getByRole("dialog", { name: "Send this change to Amazon?" });
+  await expect(review).toContainText("Default bid, $0.50");
+  await expect(review).toContainText("Last 30 days: $9.70 spent, $59.97 in ad sales, 3 orders.");
+  await expect(review).not.toContainText("All running budgets");
+  await page.screenshot({ path: testInfo.outputPath("bid-review.png") });
+  await review.getByLabel("This is more than double the bid.").check();
+  await review.getByRole("button", { name: "Confirm and send" }).click();
+  await expect(page.getByText("Amazon now shows teacher <gift>, Broad match with the new value.")).toBeVisible();
+  await expect(page.getByText("Bid on teacher <gift>, Broad match from the default bid to $1.20")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("bid-after.png"), fullPage: true });
+  await page.getByRole("button", { name: "Change back" }).click();
+  expect(posts).toEqual([
+    { action: "prepareChange", campaignId: "2", itemId: "k2", field: "bid", value: 120 },
+    { action: "confirmChange", id: "c1", confirmed: true, largeChange: true },
+    { action: "prepareChange", campaignId: "2", itemId: "k2", field: "bid", value: null },
+  ]);
+});
+
+test("a default bid shows who uses it, and missing results or bids say so", async ({ page }, testInfo) => {
+  const ready = change({ field: "default_bid", itemId: "g2", item: "Default bid of Main", before: 50, after: 45, usedBy: 1, defaultCents: 50 });
+  const view = connected({ targetError: "Amazon did not accept the report request." });
+  view.periods = view.periods.map((entry) => ({ ...entry, targets: null }));
+  let problem = false;
+  const posts = await openApp(page, "/amazon-ads", view, {
+    controls: (route) => route.fulfill({ json: { controls: controls(problem ? { bids: { problem: "Amazon Ads did not respond." } } : {}) } }),
+    prepareChange: (route) => route.fulfill({ json: { changeId: "c1", controls: controls({ changes: [ready] }) } }),
+  });
+  await dismiss(page);
+  await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
+  await expect(page.getByText("Results per keyword are missing. Amazon did not accept the report request.")).toBeVisible();
+  await page.getByRole("button", { name: "Change default bid of Main, now $0.50" }).click();
+  await page.getByLabel("Highest price for one click, in dollars").fill("0.45");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" })).toContainText("1 without a bid of its own will use this.");
+  expect(posts).toEqual([{ action: "prepareChange", campaignId: "2", itemId: "g2", field: "default_bid", value: 45 }]);
+  problem = true;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await dismiss(page);
+  await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
+  await expect(page.getByText("Bids could not be read from Amazon. Amazon Ads did not respond.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause Teacher badge reels" })).toBeVisible();
+  problem = false;
+  await page.reload();
+  await dismiss(page);
+  await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
+  await page.getByRole("table", { name: "Keywords and bids" }).scrollIntoViewIfNeeded();
+  await expect(page.locator("#workspaceNav")).not.toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("bids-phone.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 

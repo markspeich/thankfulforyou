@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createAmazonAdsChangeStore } from "../../api/_lib/amazon-ads-change-store.js";
+import { createAmazonAdsStore } from "../../api/_lib/amazon-ads-store.js";
 import { createSupabaseAdminClient } from "../../api/_lib/supabase-admin.js";
 
 let admin, store;
@@ -33,6 +34,26 @@ describe("Amazon Ads change persistence", () => {
     await store.finishChange({ workspaceId, id: sent.id, status: "failed" });
     expect((await store.getChange({ workspaceId, id: sent.id })).status).toBe("applied");
     expect(await store.discardChange({ workspaceId, id: sent.id })).toBe(false);
+  });
+  it("keeps a bid change apart from the campaign's other changes", async () => {
+    const budget = await add("5");
+    const first = await add("5", { field: "bid", itemId: "k1", item: "badge reel", before: null, after: 60 });
+    const second = await add("5", { field: "bid", itemId: "k2", item: "nurse gift", before: 70, after: null });
+    const newer = await add("5", { field: "bid", itemId: "k1", item: "badge reel", before: null, after: 65 });
+    const status = async ({ id }) => (await store.getChange({ workspaceId, id })).status;
+    expect(await Promise.all([budget, first, second, newer].map(status))).toEqual(["ready", "discarded", "ready", "ready"]);
+    expect(await store.getChange({ workspaceId, id: second.id })).toMatchObject({ itemId: "k2", item: "nurse gift", before: 70, after: null });
+    await add("5", { after: 1400 });
+    expect(await Promise.all([budget, second, newer].map(status))).toEqual(["discarded", "ready", "ready"]);
+    await expect(add("5", { field: "bid", before: 1, after: 2 })).rejects.toMatchObject({ code: "23514" });
+  });
+  it("saves results with and without the ones per keyword", async () => {
+    const reports = createAmazonAdsStore({ supabase: admin });
+    const rows = { workspaceId, accountId: "a1", startDate: "2026-11-27", endDate: "2026-12-26", campaignRows: [], searchTermRows: [] };
+    await reports.saveResults({ ...rows, targetRows: [{ targetId: "k1" }] });
+    expect(await reports.getReport({ workspaceId })).toMatchObject({ targetRows: [{ targetId: "k1" }], targetError: null });
+    await reports.saveResults({ ...rows, targetError: "Unknown field" });
+    expect(await reports.getReport({ workspaceId })).toMatchObject({ targetRows: null, targetError: "Unknown field" });
   });
   it("starts the limit once and logs who changed it", async () => {
     await store.startLimit({ workspaceId, limitCents: 1500 });

@@ -7,6 +7,8 @@ import { createAmazonAdsStore } from "./amazon-ads-store.js";
 const CHECK_INTERVAL_MS = 55_000;
 const PENDING_LIMIT_MS = 3 * 60 * 60 * 1000;
 const REPORT_KINDS = ["campaigns", "searchTerms"];
+// Results per keyword are extra: without them, the rest of the page still updates.
+const TARGET_WAIT_MS = 30 * 60 * 1000;
 
 export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, now = () => new Date() } = {}) {
   const configured = () => hasAmazonAdsConfig(env);
@@ -29,6 +31,7 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       error: report?.error || null,
       fetchedAt: current ? report.fetchedAt : null,
       periods: current ? summarizeReport(report) : null,
+      targetError: current ? report.targetError || null : null,
     };
   }
 
@@ -68,8 +71,12 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
     try {
       const accessToken = await accessTokenFor(workspaceId);
       const pending = { ...reportPeriod(now()), accountId: connection.accountId, startedAt: now().toISOString(), reportIds: {} };
-      for (const kind of REPORT_KINDS) {
-        pending.reportIds[kind] = await client.createReport({ accessToken, advertiserAccountId: connection.accountId, startDate: pending.startDate, endDate: pending.endDate, fields: reportFields(kind) });
+      const create = (kind) => client.createReport({ accessToken, advertiserAccountId: connection.accountId, startDate: pending.startDate, endDate: pending.endDate, fields: reportFields(kind) });
+      for (const kind of REPORT_KINDS) pending.reportIds[kind] = await create(kind);
+      try { pending.reportIds.targets = await create("targets"); }
+      catch (error) {
+        if (!(error instanceof AmazonAdsError)) throw error;
+        pending.targetError = error.message;
       }
       await store.savePending({ workspaceId, pending });
     } catch (error) {
@@ -85,6 +92,20 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
     return assertReadableRows(rows);
   }
 
+  /** The results per keyword, or why there are none. Null while Amazon still prepares them. */
+  async function readTargets({ accessToken, pending }) {
+    if (!pending.reportIds.targets) return { targetError: pending.targetError || null };
+    try {
+      const report = await client.getReport({ accessToken, reportId: pending.reportIds.targets });
+      if (report.status === "COMPLETED") return { targetRows: await readRows("targets", report) };
+      if (report.status === "FAILED") return { targetError: `Amazon could not prepare the results per keyword.${report.failureReason ? ` Amazon said: ${report.failureReason}` : ""}` };
+      return now() - new Date(pending.startedAt) > TARGET_WAIT_MS ? { targetError: "Amazon took too long to prepare the results per keyword." } : null;
+    } catch (error) {
+      if (!(error instanceof AmazonAdsError)) throw error;
+      return { targetError: error.message };
+    }
+  }
+
   // Saves the results once Amazon has finished both reports. Until then nothing changes.
   async function collect({ workspaceId }) {
     const report = await store.getReport({ workspaceId });
@@ -97,8 +118,10 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       const failed = states.find((state) => state.status === "FAILED");
       if (failed) throw new AmazonAdsError(`Amazon could not prepare the report.${failed.failureReason ? ` Amazon said: ${failed.failureReason}` : ""} Refresh to try again.`);
       if (states.every((state) => state.status === "COMPLETED")) {
+        const targets = await readTargets({ accessToken, pending });
+        if (!targets) return describe({ workspaceId });
         const [campaignRows, searchTermRows] = await Promise.all(REPORT_KINDS.map((kind, index) => readRows(kind, states[index])));
-        await store.saveResults({ workspaceId, accountId: pending.accountId, startDate: pending.startDate, endDate: pending.endDate, campaignRows, searchTermRows });
+        await store.saveResults({ workspaceId, accountId: pending.accountId, startDate: pending.startDate, endDate: pending.endDate, campaignRows, searchTermRows, ...targets });
       } else if (now() - new Date(pending.startedAt) > PENDING_LIMIT_MS) {
         throw new AmazonAdsError("Amazon took too long to prepare the report. Refresh to ask again.");
       }

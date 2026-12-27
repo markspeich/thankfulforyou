@@ -30,16 +30,21 @@ function fakeStore(connection = { status: "connected", accounts: [{ id: "a1", na
   };
 }
 
-// Answers like Amazon: sign-in, then one report per kind.
-function fakeAmazon({ status = "COMPLETED", campaigns = campaignCsv(["2026-12-22,SPONSORED_PRODUCTS,1,Nurse,100,10,5.50,39.98,2,USD"]), terms = termCsv(["2026-12-22,1,Nurse,9,Group,nurse badge reel,100,10,5.50,39.98,2,USD"]), token = () => json({ access_token: "access" }) } = {}) {
+const targetCsv = (lines) => [reportFields("targets").join(","), ...lines].join("\n");
+const reportIdFor = (fields) => (fields.includes("searchTerm.value") ? "terms" : fields.includes("adGroupTarget.id") ? "targets" : "campaigns");
+
+// Answers like Amazon: sign-in, then one report per kind. Without `targets`, Amazon refuses that report.
+function fakeAmazon({ status = "COMPLETED", campaigns = campaignCsv(["2026-12-22,SPONSORED_PRODUCTS,1,Nurse,100,10,5.50,39.98,2,USD"]), terms = termCsv(["2026-12-22,1,Nurse,9,Group,nurse badge reel,100,10,5.50,39.98,2,USD"]), token = () => json({ access_token: "access" }), targets = targetCsv(["2026-12-22,1,77,100,10,5.50,39.98,2,USD"]) } = {}) {
   const requests = [];
   const fetchImpl = vi.fn(async (url, options = {}) => {
     requests.push({ url: String(url), options, body: typeof options.body === "string" ? JSON.parse(options.body) : null });
     if (url.includes("/auth/o2/token")) return token();
-    if (url.endsWith("/create/reports")) return json({ success: [{ index: 0, report: { reportId: JSON.parse(options.body).reports[0].query.fields.includes("searchTerm.value") ? "terms" : "campaigns", status: "PENDING" } }], error: null }, 207);
+    if (url.endsWith("/create/reports") && !targets && reportIdFor(JSON.parse(options.body).reports[0].query.fields) === "targets") return json({ success: null, error: [{ index: 0, errors: [{ code: "INVALID", message: "Unknown field" }] }] }, 207);
+    if (url.endsWith("/create/reports")) return json({ success: [{ index: 0, report: { reportId: reportIdFor(JSON.parse(options.body).reports[0].query.fields), status: "PENDING" } }], error: null }, 207);
     if (url.endsWith("/retrieve/reports")) { const id = JSON.parse(options.body).reportIds[0]; return json({ success: [{ report: { reportId: id, status, failureReason: status === "FAILED" ? "Bad field" : null, completedReportParts: status === "COMPLETED" ? [{ url: `https://files.example/${id}` }] : null } }], error: null }, 207); }
     if (url.endsWith("/campaigns")) return new Response(gzipSync(campaigns));
     if (url.endsWith("/terms")) return new Response(terms);
+    if (url.endsWith("/targets")) return new Response(targets);
     throw new Error(`unexpected ${url}`);
   });
   return { requests, fetchImpl };
@@ -79,14 +84,14 @@ describe("Amazon Ads report rows", () => {
 });
 
 describe("Amazon Ads service", () => {
-  it("asks for both reports, then saves them once Amazon is done", async () => {
+  it("asks for the reports, then saves them once Amazon is done", async () => {
     const { service, amazon } = setup();
     expect(await service.start({ workspaceId: "w" })).toMatchObject({ state: "connected", pending: true, periods: null });
     const view = await service.collect({ workspaceId: "w" });
     expect(view).toMatchObject({ pending: false, error: null });
     expect(view.periods[0]).toMatchObject({ totals: { spendCents: 550, salesCents: 3998, orders: 2 }, searchTerms: [{ term: "nurse badge reel" }] });
     // Only reports are created, and the download link never receives the sign-in.
-    expect(new Set(amazon.requests.map(({ url }) => new URL(url).pathname))).toEqual(new Set(["/auth/o2/token", "/adsApi/v1/create/reports", "/adsApi/v1/retrieve/reports", "/campaigns", "/terms"]));
+    expect(new Set(amazon.requests.map(({ url }) => new URL(url).pathname))).toEqual(new Set(["/auth/o2/token", "/adsApi/v1/create/reports", "/adsApi/v1/retrieve/reports", "/campaigns", "/terms", "/targets"]));
     expect(amazon.requests.filter(({ url }) => url.startsWith("https://files.example")).every(({ options }) => !options.headers)).toBe(true);
   });
   it("checks at most once a minute", async () => {
@@ -190,10 +195,33 @@ describe("Amazon Ads routes", () => {
   });
 });
 
+describe("Amazon Ads results per keyword", () => {
+  const later = () => new Date("2026-12-23T20:30:00Z");
+  it("adds spend and orders for each keyword", async () => {
+    const { service, store } = setup({ now: later });
+    await service.start({ workspaceId: "w" });
+    const view = await service.collect({ workspaceId: "w" });
+    expect(view).toMatchObject({ error: null, targetError: null });
+    expect(view.periods[2].targets).toEqual([{ id: "77", spendCents: 550, salesCents: 3998, orders: 2, clicks: 10, impressions: 100 }]);
+    expect(store.state.report.targetRows).toHaveLength(1);
+  });
+  it.each([["refused", null, /Unknown field/], ["unreadable", "date.value,campaign.id\n2026-12-22,1", /missing .*adGroupTarget\.id/]])("keeps the other results when Amazon's keyword report is %s", async (_, targets, reason) => {
+    const { service } = setup({ now: later, amazon: fakeAmazon({ targets }) });
+    await service.start({ workspaceId: "w" });
+    const view = await service.collect({ workspaceId: "w" });
+    expect(view).toMatchObject({ pending: false, error: null });
+    expect(view.targetError).toMatch(reason);
+    expect(view.periods[2]).toMatchObject({ totals: { spendCents: 550 }, targets: null });
+  });
+});
+
 describe("Amazon Ads changes", () => {
   const who = { workspaceId: "w", userId: "mark" };
   const id = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
   const adsCampaign = (campaignId, value, state = "ENABLED", extra = {}) => ({ campaignId, name: `Campaign ${campaignId}`, state, budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { currencyCode: "USD", value, ...extra } } } }] });
+
+  const adsGroup = (adGroupId, campaignId, defaultBid) => ({ adGroupId, campaignId, name: `Group ${adGroupId}`, state: "ENABLED", bid: { currencyCode: "USD", defaultBid } });
+  const adsTarget = (targetId, adGroupId, bid, targetDetails = { keywordTarget: { keyword: `keyword ${targetId}`, matchType: "BROAD" } }) => ({ targetId, adGroupId, state: "ENABLED", negative: false, bid: { currencyCode: "USD", ...(bid ? { bid } : {}) }, targetDetails });
 
   function changeStore({ limit = null, confirmers = ["mark"] } = {}) {
     const rows = [];
@@ -204,7 +232,7 @@ describe("Amazon Ads changes", () => {
       startLimit: async ({ limitCents }) => { limit ??= limitCents; },
       setLimit: async ({ before, after }) => { if (limit !== before) return false; limit = after; return true; },
       listChanges: async () => rows.map((row) => ({ ...row })).reverse(), getChange: async (query) => { const row = rows.find((entry) => entry.id === query.id); return row && { ...row }; },
-      addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
+      addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.itemId === change.itemId && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
       claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
@@ -212,7 +240,7 @@ describe("Amazon Ads changes", () => {
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
-  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z") } = {}) {
+  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false } = {}) {
     const updates = [];
     const requests = [];
     const fetchImpl = async (url, options) => {
@@ -221,9 +249,14 @@ describe("Amazon Ads changes", () => {
       const body = JSON.parse(options.body);
       if (url.endsWith("/query/advertiserAccounts")) return json({ advertiserAccounts: [{ advertiserAccountId: "a1", displayName: "Shop", alternateIds: [{ countryCode: "CA", profileId: 7 }, { countryCode: "US", profileId: 8 }] }] });
       if (url.endsWith("/query/campaigns")) return json({ campaigns });
-      if (!url.endsWith("/update/campaigns")) throw new Error(`unexpected ${url}`);
-      updates.push(body.campaigns);
+      if (bidsFail && url.endsWith("/query/targets")) return json({ message: "Not today" }, 400);
+      if (url.endsWith("/query/adGroups")) return json({ adGroups });
+      if (url.endsWith("/query/targets")) return json({ targets: body.nextToken ? targets.slice(1) : targets.slice(0, 1), ...(body.nextToken || targets.length < 2 ? {} : { nextToken: "more" }) });
+      if (!url.includes("/update/")) throw new Error(`unexpected ${url}`);
+      updates.push(Object.values(body)[0]);
       if (answer) return answer();
+      if (body.targets) { const found = targets.find((entry) => entry.targetId === body.targets[0].targetId); found.bid = { currencyCode: "USD", ...(body.targets[0].bid.bid === null ? {} : body.targets[0].bid) }; return json({ success: [{ index: 0 }], error: [] }, 207); }
+      if (body.adGroups) { Object.assign(adGroups.find((entry) => entry.adGroupId === body.adGroups[0].adGroupId).bid, body.adGroups[0].bid); return json({ success: [{ index: 0 }], error: [] }, 207); }
       const [{ campaignId, state, budgets }] = body.campaigns;
       const campaign = campaigns.find((entry) => entry.campaignId === campaignId);
       if (state) campaign.state = state;
@@ -350,5 +383,69 @@ describe("Amazon Ads changes", () => {
   });
   it("reads typed amounts exactly", () => {
     expect(["12.5", "$1,200.05", " 7 ", "1.999", "-3", "abc", "", "1,2"].map(centsFrom)).toEqual([1250, 120005, 700, null, null, null, null, null]);
+  });
+
+  const bid = (changes, itemId, value, field = "bid", campaignId = "1") => changes.prepare({ ...who, campaignId, itemId, field, value });
+  it("lists every keyword with its own or the default bid", async () => {
+    const auto = adsTarget("k3", "g1", 0.4, { themeTarget: { matchType: "KEYWORDS_CLOSE_MATCH" } });
+    const { changes, requests } = setupChanges({ targets: [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1"), auto] });
+    expect((await changes.describe(who)).bids).toEqual({
+      adGroups: [{ id: "g1", campaignId: "1", name: "Group g1", state: "ENABLED", bidCents: 50 }],
+      targets: [{ id: "k1", adGroupId: "g1", name: "keyword k1", kind: "Broad match", state: "ENABLED", bidCents: 70 }, expect.objectContaining({ id: "k2", bidCents: null }), expect.objectContaining({ id: "k3", name: "Close match", kind: "Automatic targeting" })],
+    });
+    expect(requests.filter(({ url }) => url.includes("/query/")).slice(1).every(({ headers }) => headers["Amazon-Advertising-API-Scope"] === "8")).toBe(true);
+  });
+  it("sends one bid, and can take a keyword back to the default bid", async () => {
+    const { changes, updates, store } = setupChanges();
+    const { changeId, controls } = await bid(changes, "k2", 60);
+    expect(controls.changes[0]).toMatchObject({ item: "keyword k2, Broad match", before: null, after: 60, defaultCents: 50, isLarge: false, moved: false });
+    await expect(changes.confirm({ ...who, userId: "assistant", id: changeId, confirmed: true })).rejects.toMatchObject({ statusCode: 403 });
+    await send(changes, changeId);
+    await send(changes, (await bid(changes, "k2", null)).changeId);
+    expect(updates).toEqual([[{ targetId: "k2", bid: { bid: 0.6 } }], [{ targetId: "k2", bid: { bid: null } }]]);
+    expect(store.rows.map(({ status }) => status)).toEqual(["applied", "applied"]);
+  });
+  it("changes a default bid and says how many keywords use it", async () => {
+    const { changes, updates } = setupChanges();
+    const { changeId, controls } = await bid(changes, "g1", 65, "default_bid");
+    expect(controls.changes[0]).toMatchObject({ item: "Default bid of Group g1", usedBy: 1, before: 50, after: 65 });
+    await send(changes, changeId);
+    expect(updates).toEqual([[{ adGroupId: "g1", bid: { defaultBid: 0.65 } }]]);
+  });
+  it("keeps bids apart from budgets, and refuses unsafe ones", async () => {
+    const { changes, updates, store } = setupChanges({ answer: () => json({ success: [], error: [] }, 207) });
+    for (const value of [1, 0, 12.5, 100_001, "70"]) await expect(bid(changes, "k1", value)).rejects.toThrow(/from \$0\.02/);
+    await expect(bid(changes, "k1", 60, "bid", "2")).rejects.toThrow(/no longer lists/);
+    await expect(bid(changes, "g1", null, "default_bid")).rejects.toThrow(/from \$0\.02/);
+    // Double is measured from the default bid when the keyword has none of its own.
+    const large = await bid(changes, "k2", 101);
+    await expect(send(changes, large.changeId)).rejects.toThrow(/more than doubles the bid/);
+    expect(updates).toEqual([]);
+    const waiting = await bid(changes, "k1", 80);
+    await prepare(changes, "1", "budget", 900);
+    expect(store.rows.filter(({ status }) => status === "ready")).toHaveLength(2);
+    const { controls, status } = await send(changes, waiting.changeId);
+    expect(status).toBe("unknown");
+    expect(controls.totalCents).toBe(1500);
+    await expect(bid(changes, "k1", 90)).rejects.toThrow(/last change to this bid/);
+    await bid(changes, "k2", 55);
+  });
+  it("sends nothing when the bid changed on Amazon after the review", async () => {
+    const targets = [adsTarget("k1", "g1", 0.7)];
+    const { changes, updates } = setupChanges({ targets });
+    const { changeId } = await bid(changes, "k1", 80);
+    targets[0].bid.bid = 0.9;
+    await expect(send(changes, changeId)).rejects.toThrow(/This bid changed on Amazon/);
+    expect(updates).toEqual([]);
+  });
+  it("still pauses campaigns when bids cannot be read, and leaves open bids open", async () => {
+    const store = changeStore();
+    store.rows.push({ id: id(1), accountId: "a1", campaignId: "1", itemId: "k1", field: "bid", before: 70, after: 80, status: "unknown", confirmedAt: "2026-12-20T00:00:00Z" });
+    const { changes, updates } = setupChanges({ store, bidsFail: true });
+    expect((await changes.describe(who)).bids.problem).toMatch(/Not today/);
+    expect(store.rows[0].status).toBe("unknown");
+    await expect(bid(changes, "k1", 80)).rejects.toThrow(/Bids could not be read/);
+    await send(changes, (await prepare(changes, "1", "state", "PAUSED")).changeId);
+    expect(updates).toHaveLength(1);
   });
 });

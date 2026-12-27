@@ -12,7 +12,7 @@ const STATE_MAX_AGE_SECONDS = 900;
 // Each answers with the campaigns, the daily limit, and the change log as they are now.
 const CHANGE_ACTIONS = {
   controls: async (changes, who) => ({ controls: await changes.describe(who) }),
-  prepareChange: (changes, who, { campaignId, field, value }) => changes.prepare({ ...who, campaignId, field, value }),
+  prepareChange: (changes, who, { campaignId, itemId, field, value }) => changes.prepare({ ...who, campaignId, itemId, field, value }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
   setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),

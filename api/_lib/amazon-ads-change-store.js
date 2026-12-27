@@ -1,12 +1,15 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 
-const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at";
+const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at";
 const HISTORY_LIMIT = 50;
 
 function check({ data, error }) { if (error) throw error; return data; }
-const toValue = (field, value) => (field === "state" ? value : Number(value));
+// A keyword without its own bid uses its ad group's default bid.
+const DEFAULT_BID = "default";
+const toValue = (field, value) => (field === "state" ? value : value === DEFAULT_BID ? null : Number(value));
+const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 const toChange = (row) => row && ({
-  id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, field: row.field,
+  id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,
   before: toValue(row.field, row.before_value), after: toValue(row.field, row.after_value), status: row.status, message: row.message,
   createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at,
 });
@@ -14,8 +17,8 @@ const toChange = (row) => row && ({
 export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
   const table = () => supabase.from("amazon_ads_changes");
   const connections = () => supabase.from("amazon_ads_connections");
-  const insert = async ({ workspaceId, accountId, campaignId = null, campaign = "", field, before, after, userId, ...values }) => toChange(check(await table().insert({
-    workspace_id: workspaceId, advertiser_account_id: accountId, campaign_id: campaignId, campaign_name: campaign, field, before_value: String(before), after_value: String(after), created_by: userId, created_at: now(), ...values,
+  const insert = async ({ workspaceId, accountId, campaignId = null, campaign = "", itemId = null, item = "", field, before, after, userId, ...values }) => toChange(check(await table().insert({
+    workspace_id: workspaceId, advertiser_account_id: accountId, campaign_id: campaignId, campaign_name: campaign, item_id: itemId, item_name: item, field, before_value: fromValue(before), after_value: fromValue(after), created_by: userId, created_at: now(), ...values,
   }).select(COLUMNS).single()));
   return {
     async isConfirmer({ workspaceId, userId }) {
@@ -41,10 +44,11 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async getChange({ workspaceId, id }) {
       return toChange(check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("id", id).maybeSingle()));
     },
-    // Only the newest waiting change of a campaign can be confirmed.
-    async addChange({ workspaceId, campaignId, ...change }) {
-      check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).eq("campaign_id", campaignId).eq("status", "ready"));
-      return insert({ workspaceId, campaignId, ...change });
+    // Only the newest waiting change of a campaign, or of one bid, can be confirmed.
+    async addChange({ workspaceId, campaignId, itemId = null, ...change }) {
+      const waiting = table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).eq("campaign_id", campaignId).eq("status", "ready");
+      check(await (itemId ? waiting.eq("item_id", itemId).eq("field", change.field) : waiting.is("item_id", null)));
+      return insert({ workspaceId, campaignId, itemId, ...change });
     },
     async discardChange({ workspaceId, id, message = null }) {
       return Boolean(check(await table().update({ status: "discarded", message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id")).length);

@@ -1,7 +1,8 @@
 import { gunzipSync } from "node:zlib";
 
 // The Amazon Ads API is separate from the Selling Partner API: it has its own app,
-// sign-in, and host. updateCampaign is the only call here that changes ads. Creating a
+// sign-in, and host. updateCampaign, updateBid, and
+// updateDefaultBid are the only calls here that change ads. Creating a
 // report asks Amazon to prepare results; it does not change campaigns, bids, or budgets.
 const AUTHORIZE_URL = "https://www.amazon.com/ap/oa";
 const TOKEN_URL = "https://api.amazon.com/auth/o2/token";
@@ -13,7 +14,7 @@ const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_REPORT_BYTES = 24 * 1024 * 1024;
 const MAX_ACCOUNT_PAGES = 10;
-const MAX_CAMPAIGN_PAGES = 10;
+const MAX_LIST_PAGES = 10;
 
 export class AmazonAdsError extends Error {
   constructor(message, { statusCode = 502, reconnect = false, uncertain = false } = {}) {
@@ -101,6 +102,44 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     };
   }
 
+  const MATCH_TYPES = { BROAD: "Broad match", PHRASE: "Phrase match", EXACT: "Exact match" };
+  const THEMES = { KEYWORDS_CLOSE_MATCH: "Close match", KEYWORDS_LOOSE_MATCH: "Loose match", PRODUCT_SUBSTITUTES: "Substitutes", PRODUCT_COMPLEMENTS: "Complements" };
+  const inWords = (value) => { const words = safeReason(value).toLowerCase().replaceAll("_", " "); return words.charAt(0).toUpperCase() + words.slice(1); };
+  /** What a target aims at, as Amazon's campaign manager words it. */
+  function describeTarget({ keywordTarget, themeTarget, productTarget, productCategoryTarget } = {}) {
+    if (keywordTarget?.keyword) return [keywordTarget.keyword.slice(0, 240), MATCH_TYPES[keywordTarget.matchType] || inWords(keywordTarget.matchType)];
+    if (themeTarget) return [THEMES[themeTarget.matchType] || inWords(themeTarget.matchType), "Automatic targeting"];
+    if (productTarget) return [safeReason(productTarget.product?.productId) || "Product", productTarget.matchType === "PRODUCT_SIMILAR" ? "Similar products" : "Product"];
+    const refinement = productCategoryTarget?.productCategoryRefinement?.productCategoryRefinement || productCategoryTarget?.productCategoryRefinement;
+    return [safeReason(refinement?.productCategoryIdResolved) || safeReason(refinement?.productBrandIdResolved) || "Other targeting", productCategoryTarget ? "Category" : ""];
+  }
+  function bidCents(value, currency) {
+    if (value === undefined || value === null) return null;
+    if (currency !== "USD" || !Number.isFinite(value)) throw new AmazonAdsError("Amazon sent a bid this page cannot read, so bids can't be changed here right now.");
+    return Math.round(value * 100);
+  }
+
+  /** Reads every page of a Sponsored Products list. */
+  async function listAll(path, key, account, filters = {}) {
+    const items = [];
+    let nextToken = null;
+    for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+      const payload = await post(path, account.accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, ...filters, ...(nextToken ? { nextToken } : {}) }, profileHeader(account));
+      items.push(...(payload[key] || []));
+      nextToken = payload.nextToken || null;
+      if (!nextToken) return items;
+    }
+    throw new AmazonAdsError(`There are too many ${key === "campaigns" ? "campaigns" : "keywords"} to change them on this page.`);
+  }
+
+  async function update(kind, account, item) {
+    const payload = await post(`/adsApi/v1/update/${kind}`, account.accessToken, { [kind]: [item] }, profileHeader(account));
+    if (payload.success?.length) return { status: "accepted", message: null };
+    const reasons = (payload.error || []).flatMap((entry) => entry?.errors || []).map((entry) => safeReason(entry?.message || entry?.code)).filter(Boolean);
+    if (payload.error?.length) return { status: "failed", message: withReason("Amazon did not accept the change.", reasons.join(" ")) };
+    return { status: "unknown", message: "Amazon did not say whether it made the change." };
+  }
+
   // Report calls answer per item, so one HTTP success can still hold a failure.
   function reportFrom(payload) {
     const report = payload.success?.[0]?.report;
@@ -141,26 +180,23 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
       return [...accounts.values()];
     },
     /** Running and paused Sponsored Products campaigns, as they are now. */
-    async listCampaigns({ accessToken, ...account }) {
-      const campaigns = [];
-      let nextToken = null;
-      for (let page = 0; page < MAX_CAMPAIGN_PAGES; page += 1) {
-        const payload = await post("/adsApi/v1/query/campaigns", accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, maxResults: 100, ...(nextToken ? { nextToken } : {}) }, profileHeader(account));
-        campaigns.push(...(payload.campaigns || []).map(campaignFrom));
-        nextToken = payload.nextToken || null;
-        if (!nextToken) return campaigns;
-      }
-      throw new AmazonAdsError("There are too many campaigns to change ads on this page.");
+    listCampaigns: async (account) => (await listAll("/adsApi/v1/query/campaigns", "campaigns", account, { maxResults: 100 })).map(campaignFrom),
+    /** Ad groups with their default bid, and what they target. A target without its own bid has null and uses the default. */
+    async listBids(account) {
+      const [adGroups, targets] = await Promise.all([listAll("/adsApi/v1/query/adGroups", "adGroups", account), listAll("/adsApi/v1/query/targets", "targets", account, { negativeFilter: { include: [false] } })]);
+      return {
+        adGroups: adGroups.map((group) => ({ id: String(group.adGroupId), campaignId: String(group.campaignId), name: safeReason(group.name) || "Ad group", state: group.state, bidCents: bidCents(group.bid?.defaultBid, group.bid?.currencyCode) })),
+        targets: targets.filter((target) => target.adGroupId && !target.negative).map((target) => {
+          const [name, kind] = describeTarget(target.targetDetails);
+          return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode) };
+        }),
+      };
     },
-    /** Changes one campaign. Only the given value is sent, so nothing else on it can change. */
-    async updateCampaign({ accessToken, campaignId, state, budgetCents, ...account }) {
-      const change = state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] };
-      const payload = await post("/adsApi/v1/update/campaigns", accessToken, { campaigns: [{ campaignId, ...change }] }, profileHeader(account));
-      if (payload.success?.length) return { status: "accepted", message: null };
-      const reasons = (payload.error || []).flatMap((entry) => entry?.errors || []).map((entry) => safeReason(entry?.message || entry?.code)).filter(Boolean);
-      if (payload.error?.length) return { status: "failed", message: withReason("Amazon did not accept the change.", reasons.join(" ")) };
-      return { status: "unknown", message: "Amazon did not say whether it made the change." };
-    },
+    // Only the given value is sent, so nothing else can change.
+    updateCampaign: ({ campaignId, state, budgetCents, ...account }) => update("campaigns", account, { campaignId, ...(state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] }) }),
+    /** Without an amount the target goes back to its ad group's default bid. */
+    updateBid: ({ targetId, cents, ...account }) => update("targets", account, { targetId, bid: { bid: cents === null ? null : cents / 100 } }),
+    updateDefaultBid: ({ adGroupId, cents, ...account }) => update("adGroups", account, { adGroupId, bid: { defaultBid: cents / 100 } }),
     async createReport({ accessToken, advertiserAccountId, startDate, endDate, fields }) {
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {
         accessRequestedAccounts: [{ advertiserAccountId }],

@@ -9,6 +9,8 @@ const DAY_MS = 86_400_000;
 const METRICS = { "metric.impressions": "impressions", "metric.clicks": "clicks", "metric.totalCost": "spendCents", "metric.sales": "salesCents", "metric.purchases": "orders" };
 const FIELDS = {
   campaigns: { "date.value": "date", "adProduct.value": "adType", "campaign.id": "campaignId", "campaign.name": "campaign", ...METRICS, "budgetCurrency.value": "currency" },
+  // Only the id: what a keyword is and what it bids is read when the page opens.
+  targets: { "date.value": "date", "campaign.id": "campaignId", "adGroupTarget.id": "targetId", ...METRICS, "budgetCurrency.value": "currency" },
   searchTerms: { "date.value": "date", "campaign.id": "campaignId", "campaign.name": "campaign", "adGroup.id": "adGroupId", "adGroup.name": "adGroup", "searchTerm.value": "term", ...METRICS, "budgetCurrency.value": "currency" },
 };
 const NUMBERS = new Set(Object.values(METRICS));
@@ -86,7 +88,7 @@ function groupRows(rows, keyOf, describe) {
   return [...groups.values()].sort((a, b) => b.spendCents - a.spendCents || b.clicks - a.clicks || b.impressions - a.impressions);
 }
 
-export function summarizeReport({ campaignRows, searchTermRows, endDate }) {
+export function summarizeReport({ campaignRows, searchTermRows, targetRows = null, endDate }) {
   return PERIOD_DAYS.map((days) => {
     const startDate = addDays(endDate, 1 - days);
     const inPeriod = (row) => row.date >= startDate && row.date <= endDate;
@@ -98,6 +100,7 @@ export function summarizeReport({ campaignRows, searchTermRows, endDate }) {
       campaigns: groupRows(campaigns, (row) => row.campaignId, ({ campaignId, campaign, adType }) => ({ id: campaignId, name: campaign, adType })),
       searchTerms: terms.slice(0, MAX_SEARCH_TERMS),
       searchTermCount: terms.length,
+      targets: targetRows && groupRows(targetRows.filter(inPeriod), (row) => row.targetId, ({ targetId }) => ({ id: targetId })),
     };
   });
 }
