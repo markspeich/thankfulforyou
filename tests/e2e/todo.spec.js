@@ -482,6 +482,121 @@ test("refreshes the list and the open item, and keeps everything that is not sen
   expect(state.posts).toEqual([]);
 });
 
+const says = (id, text) => ({ id, personId: "developer", kind: "note", text, createdAt: time });
+/** Holds back or fails the answers for one item's comments. */
+async function holdItem(page, id) {
+  const gate = { reads: 0, broken: false, release: () => {} };
+  let held = Promise.resolve();
+  gate.hold = () => { held = new Promise((resolve) => { gate.release = resolve; }); };
+  await page.route(`**/api/todo?id=${id}`, async (route) => {
+    gate.reads += 1;
+    await held;
+    return gate.broken ? route.fulfill({ status: 500, json: { error: "Unable to use the To-Do list right now." } }) : route.fallback();
+  });
+  return gate;
+}
+for (const [device, viewport] of [["computer", { width: 1500, height: 1000 }], ["phone", { width: 390, height: 844 }]]) {
+  const openItem = async (page, name) => {
+    if (device === "phone" && await detail(page).count()) await page.getByRole("button", { name: "Back to the list" }).first().click();
+    await row(page, name).click();
+  };
+
+  test(`opening an item again shows new comments without Refresh, on a ${device}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const state = await openApp(page, "/to-do/3");
+    const comments = detail(page).locator(".todo-comments");
+    await expect(comments).toContainText("No comments yet.");
+    const box = page.getByLabel("Write a comment");
+    await box.fill("Half a comment");
+    await give(box, "paste", { files: [capture] });
+    await openItem(page, "Sunflower reel");
+    await expect(comments).toContainText("No comments yet.");
+    // The revision stays the same, as it does for a real comment.
+    state.items[2].events.push(says("n1", "White is sold out"));
+    const gate = await holdItem(page, "item-3");
+    gate.hold();
+    await openItem(page, "Order acrylic");
+    await expect(comments.getByRole("status")).toHaveText("Getting the newest comments...");
+    await expect(box).toHaveValue("Half a comment");
+    await box.press("Control+End");
+    await box.pressSequentially(", still typing");
+    gate.release();
+    await expect(comments.locator(".todo-event")).toContainText("White is sold out");
+    await expect(comments.getByRole("status")).toHaveCount(0);
+    await expect(box).toHaveValue("Half a comment, still typing");
+    await expect(box).toBeFocused();
+    await expect(comments.locator(".todo-new-files img")).toHaveCount(1);
+    expect(gate.reads).toBe(1);
+    expect(state.posts).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
+  });
+
+  test(`says so when the newest comments cannot be loaded, on a ${device}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const state = await openApp(page, "/to-do/3", { items: [item(2, { title: "Sunflower reel" }), item(3, { title: "Order acrylic", events: [says("n1", "First")] })] });
+    const comments = detail(page).locator(".todo-comments");
+    await expect(comments).toContainText("First");
+    await openItem(page, "Sunflower reel");
+    await expect(comments).toContainText("No comments yet.");
+    state.items[1].events.push(says("n2", "Second"));
+    const gate = await holdItem(page, "item-3");
+    gate.broken = true;
+    await openItem(page, "Order acrylic");
+    await expect(comments.getByRole("alert")).toContainText("Unable to use the To-Do list right now. These comments and files may be out of date.");
+    await expect(comments).toContainText("First");
+    gate.broken = false;
+    await comments.getByRole("button", { name: "Try again" }).click();
+    await expect(comments).toContainText("Second");
+    await expect(comments.getByRole("alert")).toHaveCount(0);
+  });
+}
+
+test("Refresh and Back never leave another item's old comments on screen", async ({ page }) => {
+  const state = await openApp(page, "/to-do/3");
+  const comments = detail(page).locator(".todo-comments");
+  await expect(comments).toContainText("No comments yet.");
+  await row(page, "Sunflower reel").click();
+  await expect(comments).toContainText("No comments yet.");
+  state.items[2].events.push(says("n1", "White is sold out"));
+  await page.getByRole("button", { name: "Refresh the list" }).click();
+  await expect(page.getByRole("button", { name: "Refresh the list" })).toBeEnabled();
+  await row(page, "Order acrylic").click();
+  await expect(comments).toContainText("White is sold out");
+  state.items[1].events.push(says("n2", "Petals are done"));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/to-do\/2$/);
+  await expect(comments).toContainText("Petals are done");
+});
+
+test("a slow answer for one item does not hold up or replace the next one", async ({ page }) => {
+  const state = await openApp(page, "/to-do");
+  state.items[1].events.push(says("n1", "About the reel"));
+  state.items[2].events.push(says("n2", "About the acrylic"));
+  const reel = await holdItem(page, "item-2");
+  const acrylic = await holdItem(page, "item-3");
+  reel.hold();
+  acrylic.hold();
+  await row(page, "Sunflower reel").click();
+  await row(page, "Order acrylic").click();
+  reel.release();
+  await page.waitForTimeout(200);
+  acrylic.release();
+  await expect(detail(page).locator(".todo-comments")).toContainText("About the acrylic");
+  await expect(detail(page)).not.toContainText("About the reel");
+});
+
+test("keeps the approved plan open while the newest comments arrive", async ({ page }) => {
+  await openApp(page, "/to-do", { items: [item(1, { title: "Filter orders", status: "in_progress", approvedAt: time, plan: { what: "Add a Design filter.", notAdvised: "", risks: "" } })] });
+  const gate = await holdItem(page, "item-1");
+  gate.hold();
+  await row(page, "Filter orders").click();
+  await page.getByText("The approved plan").click();
+  await expect(page.getByText("Add a Design filter.")).toBeVisible();
+  gate.release();
+  await expect(detail(page)).toContainText("No comments yet.");
+  await expect(page.getByText("Add a Design filter.")).toBeVisible();
+});
+
 for (const failing of ["list", "item"]) test(`keeps the list and says so when the ${failing} cannot be refreshed`, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, failing === "list" ? "/to-do" : "/to-do/3");

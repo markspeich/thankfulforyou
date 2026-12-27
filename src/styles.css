@@ -6717,6 +6717,7 @@ img.database-order-row-thumbnail {
 .todo-attach:focus-within { outline: 2px solid var(--button-focus); outline-offset: 2px; }
 .todo-attach input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .todo-event .todo-files { margin-top: 8px; }
+.todo-comments-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
 .todo-comments h3 span { color: #5b6672; font-weight: 500; }
 .todo-history summary { font-weight: 700; cursor: pointer; }
 .todo-history[open] summary { margin-bottom: 12px; }

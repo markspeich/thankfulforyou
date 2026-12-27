@@ -67,6 +67,8 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let refreshing = false; // the Refresh button is working
   let selected = null; // item number, as in the address
   let details = new Map();
+  let unchecked = new Set(); // items whose saved comments and files were not read again since they were opened
+  let detailRead = 0; // the newest read of an open item; older ones are dropped
   let filter = "all";
   let search = "";
   let view = readView();
@@ -78,6 +80,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let commentError = "";
   const previews = new Map(); // addresses of attached pictures that are not sent yet, by file
   let historyOpen = false;
+  let planOpen = false;
   let showDone = false; // Done starts hidden on every visit
 
   function readView() { try { return localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list"; } catch { return "list"; } }
@@ -94,11 +97,12 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     error = "";
     // A saved Send back comment only answers the wait it was written for.
     for (const [id, { commentId }] of sendBacks) if (commentId && !["needs_ok", "ready_to_check"].includes(data.items.find((item) => item.id === id)?.status)) sendBacks.delete(id);
-    loadedAt = Date.now();
     onChange(data.items.filter((item) => needsMe(item, data.me)).length);
   }
   function applyDetail(item) {
     details.set(item.id, item);
+    unchecked.delete(item.id);
+    if (item.id === current()?.id) detailError = "";
     if (!data) return;
     const { events: _events, files, ...summary } = item;
     const entry = { ...summary, fileCount: files.length, cover: files.find((file) => file.thumb)?.thumb || null };
@@ -119,10 +123,11 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
         if (requestVersion !== version) return false;
         const before = current();
         applyList(next);
+        loadedAt = Date.now();
         const after = current();
-        if (before && after && before.revision !== after.revision) details.delete(after.id);
+        if (before && after && before.revision !== after.revision) unchecked.add(after.id);
         render();
-        if (withDetail && !root.hidden) void loadDetail({ again: true });
+        if (withDetail && !root.hidden) void loadDetail();
         return true;
       } catch (failure) {
         if (requestEpoch !== epoch) return true;
@@ -146,7 +151,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     try {
       await loading;
       if (!await refresh({ withDetail: false })) await refresh({ withDetail: false });
-      if (requestEpoch === epoch && !error) await loadDetail({ again: true, report: true });
+      if (requestEpoch === epoch && !error) await loadDetail({ report: true });
     } finally {
       if (requestEpoch === epoch) {
         refreshing = false;
@@ -156,22 +161,29 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       }
     }
   }
-  async function loadDetail({ again = false, report = false } = {}) {
+  /** Reads the newest comments and files of the open item. A copy saved earlier stays on screen meanwhile. */
+  async function loadDetail({ report = false } = {}) {
     const item = current();
-    if (!item || (!again && details.has(item.id))) return;
+    if (!item) return;
     const requestEpoch = epoch;
-    const requestVersion = version;
+    detailRead += 1;
+    const read = detailRead;
+    const dropped = () => requestEpoch !== epoch || read !== detailRead || current()?.id !== item.id;
     try {
-      const result = await send((accessToken) => fetchTodoItem({ id: item.id, accessToken }));
-      if (requestEpoch !== epoch || requestVersion !== version) return;
-      detailError = "";
+      let requestVersion;
+      let result;
+      // Something saved meanwhile can be newer than this answer, so it is read again.
+      do {
+        requestVersion = version;
+        result = await send((accessToken) => fetchTodoItem({ id: item.id, accessToken }));
+        if (dropped()) return;
+      } while (requestVersion !== version);
       applyDetail(result.item);
       render();
     } catch (failure) {
-      if (requestEpoch !== epoch) return;
+      if (dropped()) return;
       if (isAuthenticationError(failure)) { onAuthenticationRequired(failure.message); return; }
-      if (report) { error = failure.message; return; }
-      if (details.has(item.id) || current()?.id !== item.id) return;
+      if (report && details.has(item.id) && !unchecked.has(item.id)) { error = failure.message; return; }
       detailError = failure.message;
       render();
     }
@@ -353,9 +365,15 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     });
   }
 
-  function select(number, { focus = true, route = true } = {}) {
+  /** Comments do not change an item's revision, so what was saved from an earlier look is always read again. */
+  function markUnchecked() { const item = current(); if (item) unchecked.add(item.id); }
+  function show(number) {
     selected = number;
-    edit = null; closing = null; detailError = ""; commentError = ""; historyOpen = false;
+    edit = null; closing = null; detailError = ""; commentError = ""; historyOpen = false; planOpen = false;
+  }
+  function select(number, { focus = true, route = true } = {}) {
+    show(number);
+    markUnchecked();
     if (route) onSelect(number == null ? null : String(number));
     render();
     if (focus) (root.querySelector("#todoDetailTitle") || root.querySelector("h1"))?.focus({ preventScroll: number != null && window.innerWidth > 900 });
@@ -402,7 +420,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const waiting = item.status === "needs_ok";
     const part = (label, value) => (value ? `<div><h4>${label}</h4><p class="todo-text">${linked(value)}</p></div>` : "");
     const body = item.plan ? part("What will be done", item.plan.what) + part("Not a good idea", item.plan.notAdvised) + part("Risks", item.plan.risks) : "<p>No plan was written for this.</p>";
-    if (!waiting) return `<details class="todo-plan"><summary>${item.approvedAt ? `The approved plan` : "The last plan"}</summary>${body}</details>`;
+    if (!waiting) return `<details class="todo-plan" data-todo-plan${planOpen ? " open" : ""}><summary>${item.approvedAt ? `The approved plan` : "The last plan"}</summary>${body}</details>`;
     const actions = !data.me.canApprove ? "" : sendBackDraft()?.open ? sendBackForm() : `<div class="catalog-actions">${button("approve", "Approve", "is-primary")}${button("open-send-back", "Send back")}</div>`;
     return `<section class="todo-plan"><h3>${data.me.canApprove ? "The plan, for your OK" : "The plan"}</h3>${body}${actions}</section>`;
   }
@@ -444,12 +462,14 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       : `<div class="todo-detail-heading"><div><p class="todo-meta">#${item.number}, ${escapeHtml(metaLine({ ...item, fileCount: 0 }))}</p><h2 id="todoDetailTitle" tabindex="-1">${escapeHtml(item.title)}</h2></div><button type="button" class="listings-error-dialog-close todo-close" data-todo-action="close" aria-label="Back to the list">&#215;</button></div>`;
     const field = (id, label, choices, value, disabled = false) => `<div class="todo-field"><label for="${id}">${label}</label><select id="${id}"${disabled ? " disabled" : ""} data-todo-change="${id === "todoStatus" ? "status" : id === "todoPriority" ? "priority" : "ownerId"}">${options(choices, value)}</select></div>`;
     const check = item.status === "ready_to_check" ? `<div class="todo-check">${sendBackDraft()?.open ? sendBackForm() : `<div class="catalog-actions">${button("finish", "Looks good, mark done", "is-primary")}${button("open-send-back", "Send back")}</div>`}</div>` : "";
+    const problem = (message) => `<div>${errorText(message)}${button("reload-detail", "Try again")}</div>`;
+    const checking = unchecked.has(item.id) && !detailError && !error;
     const body = full
-      ? `<section class="todo-comments"><h3>Comments${said.length ? ` <span>${said.length}</span>` : ""}</h3>${said.length ? `<ul class="todo-events">${said.map((event) => eventMarkup(event, full.files)).join("")}</ul>` : '<p class="todo-meta">No comments yet.</p>'}
+      ? `<section class="todo-comments"><div class="todo-comments-heading"><h3>Comments${said.length ? ` <span>${said.length}</span>` : ""}</h3>${checking ? '<p class="todo-meta" role="status">Getting the newest comments...</p>' : ""}</div>${detailError ? problem(`${detailError} These comments and files may be out of date.`) : ""}${said.length ? `<ul class="todo-events">${said.map((event) => eventMarkup(event, full.files)).join("")}</ul>` : '<p class="todo-meta">No comments yet.</p>'}
         <form class="todo-field" data-todo-form="comment" data-attach novalidate><label class="catalog-visually-hidden" for="todoComment">Write a comment</label><textarea id="todoComment" data-comment rows="3" maxlength="20000" placeholder="Write a comment">${escapeHtml(writing.text)}</textarea>${attachHint}${attachedMarkup("comment")}${errorText(commentError)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Add comment</button>${attachButton("comment")}</div></form></section>
         <section><h3>Files</h3><ul class="todo-files">${full.files.filter((file) => !file.commentId).map(fileMarkup).join("")}<li><label class="todo-add-files">Add files<input type="file" multiple data-todo-files id="todoAddFiles"></label></li></ul></section>
         <details class="todo-history" data-todo-history${historyOpen ? " open" : ""}><summary id="todoHistory">History</summary><ul class="todo-events">${full.events.filter((event) => event.kind !== "note").map((event) => eventMarkup(event)).join("")}</ul></details>`
-      : detailError ? `<div role="alert">${errorText(detailError)}${button("reload-detail", "Try again")}</div>` : '<p class="todo-meta" role="status">Loading comments and files...</p>';
+      : detailError ? problem(detailError) : '<p class="todo-meta" role="status">Loading comments and files...</p>';
     return `<article class="catalog-card todo-detail" aria-labelledby="todoDetailTitle">${back}${header}
       <div class="todo-form-row">${item.closedBy ? field("todoStatus", "Status", [["done", "Closed, not needed"]], "done", true) : field("todoStatus", "Status", statuses, item.status)}${field("todoPriority", "Priority", Object.entries(TODO_PRIORITIES), item.priority)}${field("todoOwner", "Who has it", data.people.map((entry) => [entry.id, entry.id === data.me.id ? `${entry.name} (you)` : entry.name]), item.ownerId)}</div>
       ${edit ? "" : `<div class="todo-details">${item.details ? `<p class="todo-text">${linked(item.details)}</p>` : '<p class="todo-meta">No details yet.</p>'}<button type="button" class="catalog-link-button" data-todo-action="edit">Edit</button>${item.status === "done" || closing ? "" : '<button type="button" class="catalog-link-button" data-todo-action="close-item" id="todoCloseItem">Close, not needed</button>'}</div>`}
@@ -497,7 +517,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   const actions = {
     reload() { void refreshAll(); },
     "toggle-done"() { showDone = !showDone; render(); },
-    "reload-detail"() { detailError = ""; render(); void loadDetail(); },
+    "reload-detail"() { detailError = ""; render(); focusTitle(); void loadDetail(); },
     new() { draft = blankDraft(); render(); root.querySelector("#todoNewTitle")?.focus(); },
     "cancel-new"() { forgetPreviews(draft.files); draft = null; render(); root.querySelector("#todoAdd")?.focus(); },
     "leave-out"({ form, index }) { forgetPreviews(attachDraft(form).files.splice(Number(index), 1)); setAttachError(form, ""); render(); root.querySelector(`#${FILE_INPUTS[form]}`)?.focus(); },
@@ -562,7 +582,11 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       void act({ title: `Saving ${label}`, description: current().title, failure: "Unable to save the change." }, { action: "update", changes: { [target.dataset.todoChange]: target.value } }, () => { if (target.dataset.todoChange === "status") dropSendBack(id); });
     }
   });
-  root.addEventListener("toggle", (event) => { if (event.target.dataset?.todoHistory !== undefined && event.target.isConnected) historyOpen = event.target.open; }, true);
+  root.addEventListener("toggle", ({ target }) => {
+    if (!target.isConnected) return;
+    if (target.dataset?.todoHistory !== undefined) historyOpen = target.open;
+    if (target.dataset?.todoPlan !== undefined) planOpen = target.open;
+  }, true);
   root.addEventListener("paste", (event) => {
     const form = event.target.closest?.("[data-attach]")?.dataset.todoForm;
     const files = [...(event.clipboardData?.files || [])];
@@ -620,14 +644,16 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     refresh,
     async open(itemId = null) {
       const number = /^\d{1,9}$/.test(itemId || "") ? Number(itemId) : null;
-      if (number !== selected) { selected = number; edit = null; closing = null; detailError = ""; commentError = ""; historyOpen = false; }
+      if (number !== selected) show(number);
+      markUnchecked();
       render();
-      await refresh();
+      // The list reads the open item too, unless the list could not be used.
+      if (await refresh() === false || error) void loadDetail();
     },
     reset() {
       epoch += 1;
       data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; refreshing = false; selected = null; draft = null; edit = null; closing = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
-      details = new Map(); comments = new Map(); commentError = ""; historyOpen = false; showDone = false;
+      details = new Map(); unchecked = new Set(); comments = new Map(); commentError = ""; historyOpen = false; planOpen = false; showDone = false;
       root.innerHTML = "";
       onChange(0);
     },
