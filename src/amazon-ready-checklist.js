@@ -6,13 +6,14 @@ const formatTime = (value) => new Date(value).toLocaleString("en-US", { month: "
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const LABELS = { done: "Done", missing: "Missing", unchecked: "Not checked yet" };
 const TONES = { done: "good", missing: "draft", unchecked: "neutral" };
-// Advice from seller guides, not an Amazon rule, so a longer title only gets a warning.
-export const TITLE_ADVICE = 75;
+// Amazon's rule since July 27, 2026, for everything except media. A person may still save a longer title, with a warning.
+export const TITLE_LIMIT = 75;
 const SELLER_CENTRAL = "https://sellercentral.amazon.com/inventory";
 
+export const titleLength = (title) => title.trim().length;
 export const titleWarning = (title) => {
-  const { length } = title.trim();
-  return length > TITLE_ADVICE ? `The title is ${length} characters, counting spaces. Seller guides advise ${TITLE_ADVICE} or fewer. You can still use it.` : "";
+  const length = titleLength(title);
+  return length > TITLE_LIMIT ? `The title is ${length} characters, counting spaces. Amazon's limit is ${TITLE_LIMIT}. Shorten it before you send it to Amazon.` : "";
 };
 /** Who ticked the customization box, and when. */
 export const customizationCheckText = ({ by, at }) => `Marked done${by ? ` by ${by}` : ""} on ${formatTime(at)}.`;

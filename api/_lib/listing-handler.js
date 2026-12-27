@@ -1,7 +1,7 @@
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { resolveProductionBatchAuth } from "./production-batch-auth.js";
 import { cleanCopyPrompt, createListingStore, draftQuantity, listingError, parseEtsyListingSource } from "./listing-store.js";
-import { getListingCapabilities, generateListingCopy, prepareListingImage, ListingProviderError } from "./listing-providers.js";
+import { getListingCapabilities, generateListingCopy, prepareListingImage, withoutCopyFindings, ListingProviderError } from "./listing-providers.js";
 import { createListingImportService } from "./listing-import-service.js";
 import { getEtsyConnectionCredentials } from "./etsy-connection-store.js";
 import { createEtsyClient } from "./etsy-client.js";
@@ -223,7 +223,7 @@ export function createListingsHandler({
           const generated = await generateCopy({ draft, prompt, images, env: process.env, fetchImpl: fetch });
           return store.updateDraft({ workspaceId, id: draft.id, revision: draft.revision,
             changes: { title: generated.title, description: generated.description, bullets: generated.bullets },
-            internalWarnings: [...new Set([...draft.warnings, ...(generated.warnings || [])])],
+            internalWarnings: [...new Set([...withoutCopyFindings(draft.warnings), ...(generated.warnings || [])])],
           });
         } });
         return res.status(200).json({ draft: await withSandbox(saved) });

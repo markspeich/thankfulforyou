@@ -88,7 +88,7 @@ describe("listing preparation API", () => {
   });
   it("keeps copy persistence inside its operation claim and retains source warnings", async () => {
     deps.getCapabilities = () => ({ copyGeneration: true });
-    deps.store.getDraft.mockResolvedValue({ ...draft, warnings: ["Check size"] });
+    deps.store.getDraft.mockResolvedValue({ ...draft, warnings: ["Check size", "Missing from the generated copy: An earlier copy's problem."] });
     deps.generateCopy = vi.fn(async () => ({ title: "Generated", description: "Copy", bullets: ["1", "2", "3", "4", "5"], warnings: ["Check material"] }));
     let inClaim = false;
     deps.store.runOperation = vi.fn(async ({ run }) => { inClaim = true; try { return await run(); } finally { inClaim = false; } });

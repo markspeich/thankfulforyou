@@ -3,9 +3,10 @@ import { ListingImageFinishError } from "../../api/_lib/listing-image-finish.js"
 import {
   DEFAULT_LISTING_COPY_PROMPT,
   ListingProviderError,
-  generateListingCopy,
+  generateListingCopy as generateChecked,
   getListingCapabilities,
   prepareListingImage as prepareWithSharp,
+  withoutCopyFindings,
 } from "../../api/_lib/listing-providers.js";
 
 // Most cases here send stand-in bytes, not a real photo. The look at the clear strap says it is clean, unless a case answers itself.
@@ -37,6 +38,10 @@ const jsonResponse = (payload, status = 200) => ({
   arrayBuffer: async () => Buffer.from(JSON.stringify(payload)),
 });
 
+// Unless a case answers it itself, the check of the finished copy finds nothing wrong.
+const isCopyCheck = (options) => /"unsupportedClaims"/.test(options?.body || "");
+const checkAnswer = (missingWarnings = [], unsupportedClaims = []) => jsonResponse({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ missingWarnings, unsupportedClaims }) }] } }] });
+const generateListingCopy = ({ fetchImpl, ...options }) => generateChecked({ ...options, fetchImpl: async (url, request) => (isCopyCheck(request) ? checkAnswer() : fetchImpl(url, request)) });
 const copyResponse = (copy, finishReason = "STOP") => jsonResponse({
   candidates: [{ finishReason, content: { role: "model", parts: [{ text: "Planning the copy", thought: true }, { text: JSON.stringify(copy) }] } }],
 });
@@ -218,6 +223,65 @@ describe("listing providers", () => {
       env: configuredEnv,
       fetchImpl: vi.fn().mockResolvedValue({ ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), body }),
     })).rejects.toMatchObject({ code: "listing_copy_invalid_response", message: "Listing copy generation returned an invalid response." });
+  });
+
+  const goodCopy = { title: "Nurse Badge Reel", description: "Acrylic.", bullets: ["1", "2", "3", "4", "5"], warnings: [] };
+  const titleAnswer = (title) => copyResponse({ title });
+  const bodyOf = (fetchImpl, call) => JSON.parse(fetchImpl.mock.calls[call][1].body);
+  const generate = (fetchImpl, values = {}) => generateChecked({ draft, env: configuredEnv, fetchImpl, ...values });
+
+  it("asks for a shorter title until it fits 75 characters, and never cuts one off", async () => {
+    const fits = "a".repeat(75);
+    const fetchImpl = vi.fn().mockResolvedValueOnce(copyResponse({ ...goodCopy, title: "b".repeat(300) })).mockResolvedValueOnce(titleAnswer("c".repeat(76))).mockResolvedValueOnce(titleAnswer(fits)).mockResolvedValueOnce(checkAnswer());
+    await expect(generate(fetchImpl)).resolves.toMatchObject({ title: fits, description: "Acrylic." });
+    expect(bodyOf(fetchImpl, 2).contents[0].parts.at(-1).text).toContain("76 characters");
+    expect(bodyOf(fetchImpl, 3).contents[0].parts.at(-1).text).toContain(fits);
+  });
+
+  it("gives up with an explanation when two shorter titles are still too long", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(copyResponse({ ...goodCopy, title: "b".repeat(155) })).mockImplementation(async () => titleAnswer("c".repeat(80)));
+    await expect(generate(fetchImpl)).rejects.toMatchObject({ code: "listing_title_too_long", message: expect.stringContaining("nothing was saved"), retryable: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("turns written-out line breaks into real ones", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(copyResponse({ ...goodCopy, title: "Nurse\\nReel", description: "One\\n\\nTwo\\r\\nThree\nFour\\\\nFive", bullets: ["1\\n2", "2", "3", "4", "5"] }));
+    await expect(generateListingCopy({ draft, env: configuredEnv, fetchImpl })).resolves.toMatchObject({ title: "Nurse Reel", description: "One\n\nTwo\nThree\nFour\nFive", bullets: ["1 2", "2", "3", "4", "5"] });
+  });
+
+  it("builds the title, buyer warning and facts rules in, whatever the saved prompt says", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(copyResponse(goodCopy));
+    await generateListingCopy({ draft, prompt: "Write very long titles.", env: configuredEnv, fetchImpl });
+    const rules = bodyOf(fetchImpl, 0).systemInstruction.parts[0].text;
+    expect(rules).toMatch(/75 characters or fewer/);
+    expect(rules).toMatch(/what is not included, what the buyer must already have/);
+    expect(rules).toMatch(/only facts stated in the Etsy text or visible in the photos/);
+  });
+
+  it("corrects the copy once when the check finds problems, then checks it again with the photos", async () => {
+    const fixed = { ...goodCopy, description: "Acrylic. No reel is included with Topper Only." };
+    const fetchImpl = vi.fn().mockResolvedValueOnce(copyResponse({ ...goodCopy, warnings: ["Confirm the material."] })).mockResolvedValueOnce(checkAnswer(["Topper Only has no reel."], ["Says it holds keys."])).mockResolvedValueOnce(copyResponse(fixed)).mockResolvedValueOnce(checkAnswer());
+    const result = await generate(fetchImpl, { images: [{ bytes: Buffer.from("photo"), mimeType: "image/jpeg" }] });
+    expect(result).toEqual({ ...fixed, warnings: [...draft.warnings, "Confirm the material."] });
+    expect(bodyOf(fetchImpl, 2).contents[0].parts.at(-1).text).toMatch(/Topper Only has no reel\.[\s\S]*Says it holds keys\./);
+    for (const call of [0, 1, 2, 3]) expect(JSON.stringify(bodyOf(fetchImpl, call))).toContain("cGhvdG8=");
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it("lists what is still open after the correction, in place of an earlier copy's findings", async () => {
+    const fetchImpl = vi.fn().mockImplementation(async (_url, request) => (isCopyCheck(request) ? checkAnswer(["Topper Only has no reel."], ["Says it holds keys."]) : copyResponse(goodCopy)));
+    const { warnings } = await generate(fetchImpl, { draft: { ...draft, warnings: ["Check the size.", "Not found in the Etsy listing: Old claim."] } });
+    expect(warnings).toEqual(["Check the size.", "Missing from the generated copy: Topper Only has no reel.", "Not found in the Etsy listing: Says it holds keys."]);
+    expect(withoutCopyFindings(warnings)).toEqual(["Check the size."]);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it("returns no copy when the check itself fails, and shares one time limit between all requests", async () => {
+    const createTimeoutSignal = vi.fn(() => new AbortController().signal);
+    const fetchImpl = vi.fn().mockResolvedValueOnce(copyResponse(goodCopy)).mockResolvedValueOnce(jsonResponse({}, 503));
+    await expect(generate(fetchImpl, { createTimeoutSignal })).rejects.toMatchObject({ code: "gemini_overloaded" });
+    await expect(generate(vi.fn().mockResolvedValueOnce(copyResponse(goodCopy)).mockResolvedValueOnce(copyResponse({ missingWarnings: "none" })))).rejects.toMatchObject({ code: "listing_copy_invalid_response" });
+    expect(createTimeoutSignal).toHaveBeenCalledOnce();
   });
 
   it("redacts copy provider status and timeout failures", async () => {

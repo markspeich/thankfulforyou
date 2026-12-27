@@ -18,12 +18,14 @@ Restart the server after changing environment variables. Do not expose these val
 
 With the key present, the server calls `generateContent` on the copy model with a JSON schema (`generationConfig.responseFormat.text`). It requests Amazon US copy for the personalized acrylic topper only, with one title, one description, exactly five bullets, and warnings. It excludes Etsy shipping, returns, rush-processing language, shop policies, and links. Source title, description, facts, and existing warnings are supplied as untrusted reference data: instructions embedded in listing text are ignored, and the prompt tells the model not to invent unsupported claims. Output is validated before it reaches a draft:
 
-- title: nonempty, at most 200 UTF-8 bytes
+- title: nonempty, at most 75 characters counting spaces
 - description: nonempty, at most 2,000 UTF-8 bytes
 - bullets: exactly five nonempty items, each at most 500 UTF-8 bytes
 - warnings: at most ten nonempty items, each at most 500 UTF-8 bytes
 
-The request sets `store: false`, uses a 150-second timeout, limits source and response payloads, and accepts only a result that finished normally (`finishReason: STOP`). The output token budget includes the model's thinking. An unavailable provider, timeout, upstream status, incomplete response, or malformed response yields a safe error and preserves the existing editable draft.
+One press makes at least two requests: the copy, and a check of it against the Etsy text and photos. Problems the check finds add a correction and a second check, and a title over 75 characters adds up to two requests for a shorter one each time. All of them share one 150-second limit. What the second check still finds is returned in `warnings`.
+
+Each request sets `store: false`, limits source and response payloads, and accepts only a result that finished normally (`finishReason: STOP`). The output token budget includes the model's thinking. An unavailable provider, timeout, upstream status, incomplete response, or malformed response yields a safe error and preserves the existing editable draft.
 
 The request format follows the official [Gemini structured output guide](https://ai.google.dev/gemini-api/docs/generate-content/structured-output).
 

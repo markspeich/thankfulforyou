@@ -15,6 +15,7 @@ describe("the go-live checklist", () => {
     const { copy } = lines({ draft: draft({ title: "a ".repeat(40) + "b" }) });
     expect(copy.status).toBe("done");
     expect(copy.warning).toContain("81 characters, counting spaces");
+    expect(copy.warning).toContain("Amazon's limit is 75");
   });
   it("names what is missing before the listing is created", () => {
     const { copy, approved, photos } = lines({ draft: draft({ title: " ", bullets: ["1", "", "3", "4", " "], copyApproved: false, images: [photo, { selected: true, main: false, approved: false }] }) });
