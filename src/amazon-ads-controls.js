@@ -8,11 +8,12 @@ const STATUS = {
   ready: ["Waiting for Confirm", "draft"], sending: ["Sending", "draft"], accepted: ["Sent, not showing yet", "draft"], applied: ["On Amazon", "good"],
   failed: ["Not changed", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
 };
-const LABELS = { state: "Status", budget: "Daily budget", limit: "Total daily budget limit", bid: "Bid", default_bid: "Default bid" };
+const LABELS = { state: "Status", target_state: "Status", budget: "Daily budget", limit: "Total daily budget limit", bid: "Bid", default_bid: "Default bid" };
 const isBid = (field) => ["bid", "default_bid"].includes(field);
 // A keyword without its own bid uses its ad group's default bid.
-const showValue = (field, value) => (field === "state" ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "the default bid" : money(value));
-const summary = ({ field, before, after, item }) => (field === "state" ? (after === "PAUSED" ? "Pause" : "Restart") : `${field === "bid" ? `Bid on ${item}` : field === "default_bid" ? item : LABELS[field]} from ${showValue(field, before)} to ${showValue(field, after)}`);
+const isState = (field) => ["state", "target_state"].includes(field);
+const showValue = (field, value) => (isState(field) ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "the default bid" : money(value));
+const summary = ({ field, before, after, item }) => (isState(field) ? `${after === "PAUSED" ? "Pause" : "Restart"}${field === "target_state" ? ` ${item}` : ""}` : `${field === "bid" ? `Bid on ${item}` : field === "default_bid" ? item : LABELS[field]} from ${showValue(field, before)} to ${showValue(field, after)}`);
 
 /** Whole cents from what was typed, or null when it is not an amount. */
 export function centsFrom(text) {
@@ -33,6 +34,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   function currentValue({ field, campaignId, itemId }) {
     if (field === "bid") return findTarget(itemId)?.bidCents;
     if (field === "default_bid") return findGroup(itemId)?.bidCents;
+    if (field === "target_state") return findTarget(itemId)?.state;
     const campaign = find(campaignId);
     return campaign && !campaign.ended ? (field === "state" ? campaign.state : campaign.budgetCents) : undefined;
   }
@@ -78,15 +80,16 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     if (!change || change.problem || change.moved) return;
     const focus = `[data-change="${id}"]`;
     const forBid = isBid(change.field);
+    const forItem = Boolean(change.itemId);
     const month = results(change);
     const inReview = (value) => (value === null ? `Default bid, ${money(change.defaultCents)}` : showValue(change.field, value));
-    const dialog = openDialog("Send this change to Amazon?", `<p><strong>${escapeHtml(change.campaign)}</strong>${forBid ? `, ${escapeHtml(change.item)}` : ""}. This changes real ad spending right away.</p>
+    const dialog = openDialog("Send this change to Amazon?", `<p><strong>${escapeHtml(change.campaign)}</strong>${forItem ? `, ${escapeHtml(change.item)}` : ""}. This changes real ad spending right away.</p>
       <table class="amazon-comparison"><thead><tr><th scope="col">Field</th><th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>
         <tr><th scope="row">${LABELS[change.field]}</th><td data-label="Now">${inReview(change.before)}</td><td data-label="After"><strong>${inReview(change.after)}</strong></td></tr>
-        ${forBid ? "" : `<tr><th scope="row">All running budgets, per day</th><td data-label="Now">${money(change.totalBefore)}</td><td data-label="After">${money(change.totalAfter)}</td></tr>`}</tbody></table>
+        ${forItem ? "" : `<tr><th scope="row">All running budgets, per day</th><td data-label="Now">${money(change.totalBefore)}</td><td data-label="After">${money(change.totalAfter)}</td></tr>`}</tbody></table>
       ${month ? `<p>Last 30 days: ${money(month.spendCents)} spent, ${money(month.salesCents)} in ad sales, ${month.orders.toLocaleString("en-US")} ${month.orders === 1 ? "order" : "orders"}.</p>` : ""}
       ${change.field === "default_bid" ? `<p>${change.usedBy ? `${change.usedBy} without a bid of ${change.usedBy === 1 ? "its" : "their"} own will use this.` : "Everything in this ad group has its own bid, so this changes nothing there now."}</p>` : ""}
-      <p>${forBid ? "A bid is the most you offer for one click. Some campaign settings let Amazon go higher for certain shoppers or placements." : `Your limit is ${money(controls.limitCents)} a day. Amazon averages budgets over the month, so a single day can cost more.`}</p>
+      <p>${change.field === "target_state" ? (change.after === "PAUSED" ? "Shoppers stop seeing your ad for this keyword. Its bid and results stay, and you can restart it here. The campaign's budget goes to its other keywords." : "Your ad can show for this keyword again, with the bid it has now.") : forBid ? "A bid is the most you offer for one click. Some campaign settings let Amazon go higher for certain shoppers or placements." : `Your limit is ${money(controls.limitCents)} a day. Amazon averages budgets over the month, so a single day can cost more.`}</p>
       ${change.isLarge ? `<label class="amazon-review-check"><input type="checkbox" data-large-change /> This is more than double the ${forBid ? "bid" : "budget"}. The amount is right.</label>` : ""}`, "Confirm and send", focus, async (_, close) => {
       const largeChange = Boolean(tick?.checked);
       close({ focus: false });
@@ -94,7 +97,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       if (!result) return;
       take(result);
       const status = controls.changes.find((entry) => entry.id === id)?.status || result.status;
-      message = status === "applied" ? `Amazon now shows ${forBid ? change.item : change.campaign} with the new value.` : status === "accepted" ? "Amazon accepted the change but does not show it yet. Reload the page in a few minutes to check." : "";
+      message = status === "applied" ? `Amazon now shows ${forItem ? change.item : change.campaign} with the new ${isState(change.field) ? "status" : "value"}.` : status === "accepted" ? "Amazon accepted the change but does not show it yet. Reload the page in a few minutes to check." : "";
       render();
       if (["failed", "unknown"].includes(status)) showError(new Error(`${status === "unknown" ? "It is not clear whether Amazon got this change. The app checks before anything is sent again." : ""} ${result.message || ""}`.trim()), "Unable to send the change.");
       else if (!result.controls) await reload();
@@ -138,6 +141,11 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       const isSame = suggested.cents === (bidCents ?? findGroup(findTarget(id).adGroupId)?.bidCents);
       return `<span>${isSame ? money(suggested.cents) : `<button type="button" class="ads-budget" data-ads-action="bid" data-suggested data-item="${escapeHtml(id)}" aria-label="Use the suggested bid of ${money(suggested.cents)} on ${escapeHtml(name)}">${money(suggested.cents)}</button>`}<span class="catalog-sku">${money(suggested.lowCents)} to ${money(suggested.highCents)}</span></span>`;
     },
+    /** The last cell of a keyword's row, which pauses or restarts it. */
+    targetAction({ id, state }, name) {
+      const label = state === "PAUSED" ? "Restart" : "Pause";
+      return `<td role="cell" class="ads-row-actions"><button type="button" class="catalog-button" data-ads-action="target_state" data-item="${escapeHtml(id)}" aria-label="${label} ${escapeHtml(name)}">${label}</button></td>`;
+    },
     /** Results for the period, plus campaigns that had no activity in it. */
     rows(reported) {
       const ids = new Set(reported.map((row) => row.id));
@@ -175,6 +183,10 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       const change = controls?.changes.find((entry) => entry.id === changeId);
       if (action === "retry") { failure = ""; render(); await reload(); }
       if (action === "state") await prepare({ campaignId, field: "state", value: campaign.state === "ENABLED" ? "PAUSED" : "ENABLED", focus: `[data-ads-action="state"][data-campaign="${CSS.escape(campaignId)}"]` });
+      if (action === "target_state") {
+        const target = findTarget(button.dataset.item);
+        await prepare({ campaignId: findGroup(target.adGroupId).campaignId, itemId: target.id, field: action, value: target.state === "PAUSED" ? "ENABLED" : "PAUSED", focus: `[data-ads-action="target_state"][data-item="${CSS.escape(target.id)}"]` });
+      }
       if (action === "budget") {
         const focus = `[data-ads-action="budget"][data-campaign="${CSS.escape(campaignId)}"]`;
         openAmount({ title: "Change daily budget", text: `${escapeHtml(campaign.name)}. You review the change before it is sent.`, label: "Daily budget in dollars", cents: campaign.budgetCents, submitLabel: "Review change", focus, onAmount: (value) => prepare({ campaignId, field: "budget", value, focus }) });

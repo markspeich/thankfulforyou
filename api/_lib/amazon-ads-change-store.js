@@ -6,7 +6,7 @@ const HISTORY_LIMIT = 50;
 function check({ data, error }) { if (error) throw error; return data; }
 // A keyword without its own bid uses its ad group's default bid.
 const DEFAULT_BID = "default";
-const toValue = (field, value) => (field === "state" ? value : value === DEFAULT_BID ? null : Number(value));
+const toValue = (field, value) => (["state", "target_state"].includes(field) ? value : value === DEFAULT_BID ? null : Number(value));
 const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 const toChange = (row) => row && ({
   id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,
@@ -16,6 +16,7 @@ const toChange = (row) => row && ({
 
 export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
   const table = () => supabase.from("amazon_ads_changes");
+  const suggestions = () => supabase.from("amazon_ads_suggested_bids");
   const connections = () => supabase.from("amazon_ads_connections");
   const insert = async ({ workspaceId, accountId, campaignId = null, campaign = "", itemId = null, item = "", field, before, after, userId, ...values }) => toChange(check(await table().insert({
     workspace_id: workspaceId, advertiser_account_id: accountId, campaign_id: campaignId, campaign_name: campaign, item_id: itemId, item_name: item, field, before_value: fromValue(before), after_value: fromValue(after), created_by: userId, created_at: now(), ...values,
@@ -24,6 +25,20 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async isConfirmer({ workspaceId, userId }) {
       if (!userId) return false;
       return Boolean(check(await supabase.from("amazon_ads_confirmers").select("user_id").eq("workspace_id", workspaceId).eq("user_id", userId).maybeSingle()));
+    },
+    /** Suggested bids by target id, as { lowCents, cents, highCents, fetchedAt }. */
+    async listSuggestions({ workspaceId, accountId, since }) {
+      const found = {};
+      // The database gives at most 1,000 rows at a time.
+      for (let from = 0; ; from += 1000) {
+        const rows = check(await suggestions().select("target_id, low_cents, suggested_cents, high_cents, fetched_at").eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).gte("fetched_at", since).order("target_id").range(from, from + 999));
+        for (const row of rows) found[row.target_id] = { lowCents: row.low_cents, cents: row.suggested_cents, highCents: row.high_cents, fetchedAt: row.fetched_at };
+        if (rows.length < 1000) return found;
+      }
+    },
+    async saveSuggestions({ workspaceId, accountId, suggestions: found }) {
+      const rows = Object.entries(found).map(([id, { lowCents, cents, highCents }]) => ({ workspace_id: workspaceId, advertiser_account_id: accountId, target_id: id, low_cents: lowCents, suggested_cents: cents, high_cents: highCents, fetched_at: now() }));
+      if (rows.length) check(await suggestions().upsert(rows));
     },
     async getLimit({ workspaceId }) {
       return check(await connections().select("daily_budget_limit_cents").eq("workspace_id", workspaceId).maybeSingle())?.daily_budget_limit_cents ?? null;

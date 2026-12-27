@@ -6,9 +6,11 @@ import { databaseErrorLogFields } from "../_lib/database-error-log.js";
 import { isAuthorizedCronRequest } from "./import-orders.js";
 
 export const SCHEDULED_AMAZON_ADS_JOB_NAME = "scheduled_amazon_ads_refresh";
+const SUGGESTIONS_MS = 200_000;
 const DAILY_MS = 20 * 60 * 60 * 1000;
 
-// Runs hourly: collects reports Amazon has finished, and asks for new ones once a day.
+// Runs hourly: collects reports Amazon has finished, asks for new ones once a day,
+// and fills in suggested bids.
 export function createScheduledAmazonAdsHandler({
   env = process.env, listWorkspaces = listWorkspacesForScheduledImport, createStore = createAmazonAdsStore, createService = createAmazonAdsService,
   recordRun = recordBackgroundJobRun, now = () => new Date(), logError = console.error,
@@ -26,6 +28,9 @@ export function createScheduledAmazonAdsHandler({
       for (const { id: workspaceId } of await listWorkspaces()) {
         const connection = await store.getConnection({ workspaceId });
         if (connection?.status !== "connected" || !connection.accountId) continue;
+        const suggestUntil = now().getTime() + SUGGESTIONS_MS;
+        try { await service.changes().refreshSuggestions({ workspaceId, isTimeLeft: () => now().getTime() < suggestUntil }); }
+        catch (failure) { logError("Scheduled Amazon Ads suggested bids failed", databaseErrorLogFields(failure)); }
         const report = await store.getReport({ workspaceId });
         if (!report?.pending && report?.lastAttemptAt && now() - new Date(report.lastAttemptAt) < DAILY_MS) continue;
         const startedAt = now();

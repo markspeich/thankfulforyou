@@ -182,16 +182,19 @@ describe("Amazon Ads routes", () => {
   });
   it("asks for new results once a day and collects waiting ones every hour", async () => {
     const now = () => new Date("2026-12-23T20:45:00Z");
+    // A failure here must not stop the reports.
+    const refreshSuggestions = vi.fn(async () => { throw new Error("busy"); });
     const run = async (report) => {
-      const scheduled = { start: vi.fn(async () => ({ error: null })), collect: vi.fn(async () => ({ error: null })) };
+      const scheduled = { start: vi.fn(async () => ({ error: null })), collect: vi.fn(async () => ({ error: null })), changes: () => ({ refreshSuggestions }) };
       const res = response();
-      await createScheduledAmazonAdsHandler({ env, now, listWorkspaces: async () => [{ id: "w" }], createStore: () => fakeStore(undefined, report), createService: () => scheduled, recordRun: async () => {} })({ method: "GET", headers: { authorization: "Bearer s" } }, res);
+      await createScheduledAmazonAdsHandler({ env, now, listWorkspaces: async () => [{ id: "w" }], createStore: () => fakeStore(undefined, report), createService: () => scheduled, recordRun: async () => {}, logError: () => {} })({ method: "GET", headers: { authorization: "Bearer s" } }, res);
       return [scheduled.start.mock.calls.length, scheduled.collect.mock.calls.length, res.statusCode];
     };
     expect(await run(null)).toEqual([1, 0, 200]);
     expect(await run({ pending: {}, lastAttemptAt: "2026-12-23T19:45:00Z" })).toEqual([0, 1, 200]);
     expect(await run({ lastAttemptAt: "2026-12-23T19:45:00Z" })).toEqual([0, 0, 200]);
     expect(await run({ lastAttemptAt: "2026-12-22T20:45:00Z" })).toEqual([1, 0, 200]);
+    expect(refreshSuggestions).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -225,14 +228,15 @@ describe("Amazon Ads changes", () => {
 
   function changeStore({ limit = null, confirmers = ["mark"] } = {}) {
     const rows = [];
+    const suggestions = {};
     let time = 0;
     return {
-      rows, limit: () => limit,
+      rows, suggestions, listSuggestions: async () => ({ ...suggestions }), saveSuggestions: async ({ suggestions: found }) => { Object.assign(suggestions, found); }, limit: () => limit,
       isConfirmer: async ({ userId }) => confirmers.includes(userId), getLimit: async () => limit,
       startLimit: async ({ limitCents }) => { limit ??= limitCents; },
       setLimit: async ({ before, after }) => { if (limit !== before) return false; limit = after; return true; },
       listChanges: async () => rows.map((row) => ({ ...row })).reverse(), getChange: async (query) => { const row = rows.find((entry) => entry.id === query.id); return row && { ...row }; },
-      addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.itemId === change.itemId && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
+      addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.itemId === change.itemId && (!change.itemId || row.field === change.field) && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
       claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
@@ -256,6 +260,7 @@ describe("Amazon Ads changes", () => {
       if (!url.includes("/update/")) throw new Error(`unexpected ${url}`);
       updates.push(Object.values(body)[0]);
       if (answer) return answer();
+      if (body.targets?.[0].state) { targets.find((entry) => entry.targetId === body.targets[0].targetId).state = body.targets[0].state; return json({ success: [{ index: 0 }], error: [] }, 207); }
       if (body.targets) { const found = targets.find((entry) => entry.targetId === body.targets[0].targetId); found.bid = { currencyCode: "USD", ...(body.targets[0].bid.bid === null ? {} : body.targets[0].bid) }; return json({ success: [{ index: 0 }], error: [] }, 207); }
       if (body.adGroups) { Object.assign(adGroups.find((entry) => entry.adGroupId === body.adGroups[0].adGroupId).bid, body.adGroups[0].bid); return json({ success: [{ index: 0 }], error: [] }, 207); }
       const [{ campaignId, state, budgets }] = body.campaigns;
@@ -393,6 +398,7 @@ describe("Amazon Ads changes", () => {
     expect((await changes.describe(who)).bids).toEqual({
       adGroups: [{ id: "g1", campaignId: "1", name: "Group g1", state: "ENABLED", bidCents: 50 }],
       targets: [{ id: "k1", adGroupId: "g1", name: "keyword k1", kind: "Broad match", state: "ENABLED", bidCents: 70, delivery: "", suggestionTarget: { type: "KEYWORD_BROAD_MATCH", value: "keyword k1" } }, expect.objectContaining({ id: "k2", bidCents: null }), expect.objectContaining({ id: "k3", name: "Close match", kind: "Automatic targeting" })],
+      suggestions: {},
     });
     expect(requests.filter(({ url }) => url.includes("/query/")).slice(1).every(({ headers }) => headers["Amazon-Advertising-API-Scope"] === "8")).toBe(true);
   });
@@ -425,6 +431,21 @@ describe("Amazon Ads changes", () => {
     await expect(setupChanges({ suggest, wait }).changes.suggestions({ ...who, itemIds: ["k1"] })).rejects.toThrow(/limiting requests/);
     expect(suggest).toHaveBeenCalledTimes(7);
   });
+  it("fills in missing suggested bids every hour, past a refused ad group and until time is up", async () => {
+    const refused = new Set(["g1"]);
+    const suggest = vi.fn((body) => (refused.has(body.adGroupId) ? new Response("{}", { status: 429 }) : json({ bidRecommendations: [{ theme: "CONVERSION_OPPORTUNITIES", bidRecommendationsForTargetingExpressions: body.targetingExpressions.map((targetingExpression) => ({ targetingExpression, bidValues: [0.4, 0.5, 0.6].map((suggestedBid) => ({ suggestedBid })) })) }] })));
+    const targets = [adsTarget("k1", "g1"), ...Array.from({ length: 101 }, (_, index) => adsTarget(`n${index}`, "g2"))];
+    const { changes, store } = setupChanges({ suggest, targets, adGroups: [adsGroup("g1", "1", 0.5), adsGroup("g2", "2", 0.5)] });
+    expect(await changes.refreshSuggestions({ workspaceId: "w" })).toEqual({ saved: 101 });
+    expect((await changes.describe(who)).bids.suggestions.n7).toEqual({ lowCents: 40, cents: 50, highCents: 60 });
+    refused.clear();
+    suggest.mockClear();
+    await changes.refreshSuggestions({ workspaceId: "w", isTimeLeft: () => false });
+    expect(suggest).not.toHaveBeenCalled();
+    await changes.refreshSuggestions({ workspaceId: "w" });
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(store.suggestions.k1.cents).toBe(50);
+  });
   it("says why a keyword is not delivering", async () => {
     const { changes } = setupChanges({ targets: [{ ...adsTarget("k1", "g1"), status: { deliveryStatus: "NOT_DELIVERING", deliveryReasons: ["CAMPAIGN_OUT_OF_BUDGET"] } }, { ...adsTarget("k2", "g1"), status: { deliveryStatus: "DELIVERING" } }] });
     expect((await changes.describe(who)).bids.targets.map(({ delivery }) => delivery)).toEqual(["Not delivering: campaign out of budget", "Delivering"]);
@@ -438,6 +459,22 @@ describe("Amazon Ads changes", () => {
     await send(changes, (await bid(changes, "k2", null)).changeId);
     expect(updates).toEqual([[{ targetId: "k2", bid: { bid: 0.6 } }], [{ targetId: "k2", bid: { bid: null } }]]);
     expect(store.rows.map(({ status }) => status)).toEqual(["applied", "applied"]);
+  });
+  it("pauses one keyword and restarts it, without touching its bid or the budgets", async () => {
+    const { changes, updates, store } = setupChanges();
+    const set = (value, itemId = "k1") => bid(changes, itemId, value, "target_state");
+    for (const value of ["ARCHIVED", null, 70]) await expect(set(value)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(set("PAUSED", "g1")).rejects.toThrow(/no longer lists/);
+    await expect(set("ENABLED")).rejects.toThrow(/already has this value/);
+    const waitingBid = await bid(changes, "k1", 80);
+    const { changeId, controls } = await set("PAUSED");
+    expect(controls.changes[0]).toMatchObject({ field: "target_state", item: "keyword k1, Broad match", before: "ENABLED", after: "PAUSED", isLarge: false, moved: false });
+    await expect(changes.confirm({ ...who, userId: "assistant", id: changeId, confirmed: true })).rejects.toMatchObject({ statusCode: 403 });
+    const { controls: after } = await send(changes, changeId);
+    expect(after.totalCents).toBe(1500);
+    expect(store.rows.find(({ id: rowId }) => rowId === waitingBid.changeId).status).toBe("ready");
+    await send(changes, (await set("ENABLED")).changeId);
+    expect(updates).toEqual([[{ targetId: "k1", state: "PAUSED" }], [{ targetId: "k1", state: "ENABLED" }]]);
   });
   it("changes a default bid and says how many keywords use it", async () => {
     const { changes, updates } = setupChanges();
@@ -478,7 +515,7 @@ describe("Amazon Ads changes", () => {
     const { changes, updates } = setupChanges({ store, bidsFail: true });
     expect((await changes.describe(who)).bids.problem).toMatch(/Not today/);
     expect(store.rows[0].status).toBe("unknown");
-    await expect(bid(changes, "k1", 80)).rejects.toThrow(/Bids could not be read/);
+    await expect(bid(changes, "k1", 80)).rejects.toThrow(/Keywords and bids could not be read/);
     await send(changes, (await prepare(changes, "1", "state", "PAUSED")).changeId);
     expect(updates).toHaveLength(1);
   });

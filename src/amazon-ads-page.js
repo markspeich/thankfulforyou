@@ -61,8 +61,8 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   /** The last 30 days for what a change is about, or null when there are no results for it. */
   function monthResults({ field, campaignId, itemId }) {
     const month = data?.periods?.find((entry) => entry.days === 30);
-    if (!month || field === "default_bid" || (field === "bid" && !month.targets)) return null;
-    return (field === "bid" ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0 };
+    if (!month || field === "default_bid" || (["bid", "target_state"].includes(field) && !month.targets)) return null;
+    return (["bid", "target_state"].includes(field) ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0 };
   }
 
   // While Amazon prepares a report, look for it once a minute. The hourly job also collects it.
@@ -108,6 +108,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       const result = await send((accessToken) => runAmazonAdsAction({ action: "controls", accessToken }));
       if (requestEpoch !== epoch) return;
       controls.take(result);
+      for (const [id, found] of Object.entries(controls.bids().suggestions || {})) suggestions.set(id, found);
     } catch (error) {
       if (requestEpoch !== epoch) return;
       if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
@@ -206,13 +207,13 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const row = (title, notes, { campaign, group }, cells) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(title)}</span><span class="catalog-sku">${escapeHtml(notes.filter(Boolean).join(" · "))}</span>${groups.length > 1 ? `<span class="catalog-sku">${escapeHtml(campaign.name)}, ${escapeHtml(group.name)}</span>` : ""}</th>${cells}</tr>`;
     const none = { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 };
     return [
-      ...groups.map((entry) => ({ html: row("Default bid", [`Used by ${count(entry.bids.filter(({ bidCents }) => bidCents === null).length)} of ${count(entry.bids.length)}`, paused(entry.group) && "Ad group paused"], entry, `<td role="cell"></td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(entry.group, entry.group.name, true)}</td>${targets ? `<td role="cell" colspan="${bidMetricHeads.length}"></td>` : ""}`) })),
+      ...groups.map((entry) => ({ html: row("Default bid", [`Used by ${count(entry.bids.filter(({ bidCents }) => bidCents === null).length)} of ${count(entry.bids.length)}`, paused(entry.group) && "Ad group paused"], entry, `<td role="cell"></td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(entry.group, entry.group.name, true)}</td>${targets ? `<td role="cell" colspan="${bidMetricHeads.length}"></td>` : ""}<td role="cell"></td>`) })),
       ...groups.flatMap((entry) => entry.bids.map((bid) => ({ entry, bid, metrics: results.get(bid.id) || none })))
         .sort((a, b) => b.metrics.spendCents - a.metrics.spendCents || b.metrics.clicks - a.metrics.clicks || b.metrics.impressions - a.metrics.impressions || a.bid.name.localeCompare(b.bid.name))
         .map(({ entry, bid, metrics }) => {
           const name = [bid.name, bid.kind].filter(Boolean).join(", ");
           const isLoading = bid.suggestionTarget && !suggestions.has(bid.id) && !suggestionProblem;
-          return { bid, html: row(bid.name, [bid.kind, paused(bid) || bid.delivery], entry, `<td role="cell" data-label="Suggested bid" class="is-num">${isLoading ? '<span class="catalog-muted">Reading...</span>' : controls.suggestedBid(bid, name)}</td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(bid, name)}</td>${targets ? bidMetricCells(metrics) : ""}`) };
+          return { bid, html: row(bid.name, [bid.kind, paused(bid) || bid.delivery], entry, `<td role="cell" data-label="Suggested bid" class="is-num">${isLoading ? '<span class="catalog-muted">Reading...</span>' : controls.suggestedBid(bid, name)}</td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(bid, name)}</td>${targets ? bidMetricCells(metrics) : ""}${controls.targetAction(bid, name)}`) };
         }),
     ];
   }
@@ -254,9 +255,9 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const missing = targets ? "" : `<p class="ads-intro">${data.targetError ? `Results per keyword are missing. ${escapeHtml(data.targetError)}` : "Results per keyword come with the next update from Amazon. Use Refresh to ask for it now."}</p>`;
     // Suggested bids arrive later, so keep the keyboard where it was.
     const focused = node.contains(document.activeElement) ? document.activeElement : null;
-    const focusSelector = focused?.dataset.item ? `[data-item="${CSS.escape(focused.dataset.item)}"]${focused.hasAttribute("data-suggested") ? "[data-suggested]" : ":not([data-suggested])"}` : focused?.hasAttribute("data-all-bids") ? "[data-all-bids]" : "";
+    const focusSelector = focused?.dataset.item ? `[data-ads-action="${focused.dataset.adsAction}"][data-item="${CSS.escape(focused.dataset.item)}"]${focused.hasAttribute("data-suggested") ? "[data-suggested]" : ":not([data-suggested])"}` : focused?.hasAttribute("data-all-bids") ? "[data-all-bids]" : "";
     const scrolled = node.querySelector(".catalog-table-wrap")?.scrollLeft || 0;
-    node.innerHTML = missing + (suggestionProblem ? `<p class="ads-intro">Some suggested bids could not be read. ${escapeHtml(suggestionProblem)}</p>` : "") + (rows.length ? table("Keywords and bids", `<th scope="col" role="columnheader">Keyword</th>${head("Suggested bid", "What Amazon says similar ads win with, and its range")}${head("Bid")}${targets ? bidMetricHeads.map(([label, title]) => head(label, title)).join("") : ""}`, shown.map(({ html }) => html).join(""), { hasMetrics: false }) + (canShorten ? `<div class="ads-more"><p class="catalog-muted">Showing ${count(shown.length)} of ${count(rows.length)}${targets && !allBids ? ", most spend first" : ""}.</p><button type="button" class="catalog-button" data-all-bids aria-expanded="${allBids}">${allBids ? "Show fewer" : "Show all"}</button></div>` : "") : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
+    node.innerHTML = missing + (suggestionProblem ? `<p class="ads-intro">Some suggested bids are missing. The app asks Amazon for them again every hour. ${escapeHtml(suggestionProblem)}</p>` : "") + (rows.length ? table("Keywords and bids", `<th scope="col" role="columnheader">Keyword</th>${head("Suggested bid", "What Amazon says similar ads win with, and its range")}${head("Bid")}${targets ? bidMetricHeads.map(([label, title]) => head(label, title)).join("") : ""}`, shown.map(({ html }) => html).join(""), { hasMetrics: false, lastHeads: '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Pause or restart</span></th>' }) + (canShorten ? `<div class="ads-more"><p class="catalog-muted">Showing ${count(shown.length)} of ${count(rows.length)}${targets && !allBids ? ", most spend first" : ""}.</p><button type="button" class="catalog-button" data-all-bids aria-expanded="${allBids}">${allBids ? "Show fewer" : "Show all"}</button></div>` : "") : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
     if (scrolled) node.querySelector(".catalog-table-wrap").scrollLeft = scrolled;
     if (focusSelector) node.querySelector(focusSelector)?.focus({ preventScroll: true });
   }

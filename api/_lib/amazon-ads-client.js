@@ -1,7 +1,7 @@
 import { gunzipSync } from "node:zlib";
 
 // The Amazon Ads API is separate from the Selling Partner API: it has its own app,
-// sign-in, and host. updateCampaign, updateBid, and
+// sign-in, and host. updateCampaign, updateTargetState, updateBid, and
 // updateDefaultBid are the only calls here that change ads. Creating a
 // report asks Amazon to prepare results; it does not change campaigns, bids, or budgets.
 const AUTHORIZE_URL = "https://www.amazon.com/ap/oa";
@@ -238,6 +238,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     updateCampaign: ({ campaignId, state, budgetCents, ...account }) => update("campaigns", account, { campaignId, ...(state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] }) }),
     /** Without an amount the target goes back to its ad group's default bid. */
     updateBid: ({ targetId, cents, ...account }) => update("targets", account, { targetId, bid: { bid: cents === null ? null : cents / 100 } }),
+    updateTargetState: ({ targetId, state, ...account }) => update("targets", account, { targetId, state }),
     updateDefaultBid: ({ adGroupId, cents, ...account }) => update("adGroups", account, { adGroupId, bid: { defaultBid: cents / 100 } }),
     async createReport({ accessToken, advertiserAccountId, startDate, endDate, fields }) {
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {
