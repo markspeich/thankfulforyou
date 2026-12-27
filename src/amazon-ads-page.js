@@ -3,6 +3,8 @@ import { createAmazonAdsControls } from "./amazon-ads-controls.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const CHECK_INTERVAL_MS = 60_000;
+// A campaign can have over a hundred keywords, and the search terms come after them.
+const SHORT_BID_COUNT = 10;
 const AD_TYPES = { SPONSORED_PRODUCTS: "Sponsored Products", SPONSORED_BRANDS: "Sponsored Brands", SPONSORED_DISPLAY: "Sponsored Display", SPONSORED_TELEVISION: "Sponsored TV" };
 const CONNECTION_PROBLEMS = {
   failed: "Amazon Ads was not connected. Try again. If it keeps failing, check that the return URL is saved in your Login with Amazon app.",
@@ -40,6 +42,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   let search = "";
   let noOrders = false;
   const pickedCampaigns = new Set();
+  let allBids = false;
   let busy = false;
   let active = false;
   let epoch = 0;
@@ -184,13 +187,14 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const results = new Map((targets || []).map((row) => [row.id, row]));
     const paused = ({ state }) => (state === "PAUSED" ? "Paused" : "");
     const row = (title, notes, campaign, group, button, metrics) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(title)}</span><span class="catalog-sku">${escapeHtml(notes.filter(Boolean).join(" · "))}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(campaign.name)}<span class="catalog-sku">${escapeHtml(group.name)}</span></span></td><td role="cell" data-label="Bid" class="is-num">${button}</td>${metrics}</tr>`;
-    return campaigns.flatMap((campaign) => adGroups.filter(({ campaignId }) => campaignId === campaign.id).flatMap((group) => {
-      const own = bids.filter(({ adGroupId }) => adGroupId === group.id).map((bid) => ({ ...bid, results: results.get(bid.id) || { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 } }))
-        .sort((a, b) => b.results.spendCents - a.results.spendCents || b.results.clicks - a.results.clicks || a.name.localeCompare(b.name));
-      const users = own.filter(({ bidCents }) => bidCents === null).length;
-      return [row("Default bid", [`Used by ${count(users)} of ${count(own.length)}`, paused(group) && "Ad group paused"], campaign, group, controls.bidButton(group, group.name, true), targets ? '<td role="cell" colspan="6" class="ads-no-results"></td>' : ""),
-        ...own.map((bid) => row(bid.name, [bid.kind, paused(bid)], campaign, group, controls.bidButton(bid, [bid.name, bid.kind].filter(Boolean).join(", ")), targets ? metricCells(bid.results) : ""))];
-    }));
+    const groups = campaigns.flatMap((campaign) => adGroups.filter(({ campaignId }) => campaignId === campaign.id).map((group) => ({ campaign, group, bids: bids.filter(({ adGroupId }) => adGroupId === group.id) })));
+    const none = { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 };
+    return [
+      ...groups.map(({ campaign, group, bids: own }) => row("Default bid", [`Used by ${count(own.filter(({ bidCents }) => bidCents === null).length)} of ${count(own.length)}`, paused(group) && "Ad group paused"], campaign, group, controls.bidButton(group, group.name, true), targets ? '<td role="cell" colspan="6"></td>' : "")),
+      ...groups.flatMap(({ campaign, group, bids: own }) => own.map((bid) => ({ campaign, group, bid, metrics: results.get(bid.id) || none })))
+        .sort((a, b) => b.metrics.spendCents - a.metrics.spendCents || b.metrics.clicks - a.metrics.clicks || a.bid.name.localeCompare(b.bid.name))
+        .map(({ campaign, group, bid, metrics }) => row(bid.name, [bid.kind, paused(bid)], campaign, group, controls.bidButton(bid, [bid.name, bid.kind].filter(Boolean).join(", ")), targets ? metricCells(metrics) : "")),
+    ];
   }
   function renderBids(campaigns) {
     const node = view.querySelector("[data-bids]");
@@ -200,8 +204,10 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     if (problem || !adGroups) { node.innerHTML = `<p class="catalog-empty">Bids could not be read from Amazon. ${escapeHtml(problem || "")}</p>`; return; }
     if (!campaigns.length) { node.innerHTML = '<p class="catalog-empty">Click a campaign above to see its keywords and change bids.</p>'; return; }
     const rows = bidRows(campaigns, targets);
+    const canShorten = rows.length > SHORT_BID_COUNT + 1;
+    const shown = canShorten && !allBids ? rows.slice(0, SHORT_BID_COUNT) : rows;
     const missing = targets ? "" : `<p class="ads-intro">${data.targetError ? `Results per keyword are missing. ${escapeHtml(data.targetError)}` : "Results per keyword come with the next update from Amazon. Use Refresh to ask for it now."}</p>`;
-    node.innerHTML = missing + (rows.length ? table("Keywords and bids", '<th scope="col" role="columnheader">Keyword</th><th scope="col" role="columnheader">Campaign</th><th scope="col" role="columnheader" class="is-num">Bid</th>', rows.join(""), { hasMetrics: Boolean(targets) }) : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
+    node.innerHTML = missing + (rows.length ? table("Keywords and bids", '<th scope="col" role="columnheader">Keyword</th><th scope="col" role="columnheader">Campaign</th><th scope="col" role="columnheader" class="is-num">Bid</th>', shown.join(""), { hasMetrics: Boolean(targets) }) + (canShorten ? `<div class="ads-more"><p class="catalog-muted">Showing ${count(shown.length)} of ${count(rows.length)}${targets && !allBids ? ", most spend first" : ""}.</p><button type="button" class="catalog-button" data-all-bids aria-expanded="${allBids}">${allBids ? "Show fewer" : "Show all"}</button></div>` : "") : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
   }
   function renderPicked() {
     const campaigns = picked();
@@ -274,6 +280,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       renderPicked();
     }
     if (!button) return;
+    if (button.hasAttribute("data-all-bids")) { allBids = !allBids; renderPicked(); const toggle = view.querySelector("[data-all-bids]"); toggle.focus({ preventScroll: true }); if (!allBids) toggle.scrollIntoView({ block: "center" }); }
     if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderPicked(); view.querySelector("[data-terms-heading]").focus(); }
     if (button.dataset.adsAction) void controls.onClick(button);
     if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
@@ -292,6 +299,6 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   return {
     open() { active = true; takeConnectionResult(); render(); return load(); },
     close() { active = false; connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; pickedCampaigns.clear(); controls.reset(); render(); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; controls.reset(); render(); },
   };
 }

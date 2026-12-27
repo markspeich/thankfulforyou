@@ -160,6 +160,23 @@ test("lists a picked campaign's bids and changes one after a review", async ({ p
   ]);
 });
 
+test("a long keyword list starts short", async ({ page }, testInfo) => {
+  const many = { ...bids, targets: Array.from({ length: 30 }, (_, index) => ({ id: `m${index}`, adGroupId: "g2", name: `keyword ${index}`, kind: "Exact match", state: "ENABLED", bidCents: 70 })) };
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ bids: many }) } }) });
+  await dismiss(page);
+  await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
+  const rows = page.getByRole("table", { name: "Keywords and bids" }).getByRole("rowheader");
+  await expect(rows).toHaveCount(10);
+  await expect(page.getByText("Showing 10 of 31, most spend first.")).toBeVisible();
+  await page.getByRole("button", { name: "Show all", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("bids-short.png") });
+  await page.getByRole("button", { name: "Show all", exact: true }).click();
+  await expect(rows).toHaveCount(31);
+  await page.getByRole("button", { name: "Show fewer" }).click();
+  await expect(rows).toHaveCount(10);
+  await expect(page.getByRole("button", { name: "Show all", exact: true })).toBeInViewport();
+});
+
 test("a default bid shows who uses it, and missing results or bids say so", async ({ page }, testInfo) => {
   const ready = change({ field: "default_bid", itemId: "g2", item: "Default bid of Main", before: 50, after: 45, usedBy: 1, defaultCents: 50 });
   const view = connected({ targetError: "Amazon did not accept the report request." });
