@@ -239,7 +239,8 @@ describe("Amazon Ads changes", () => {
   it("reads the US campaigns and starts the limit at the running total", async () => {
     const { changes, requests, connections, service } = setupChanges();
     expect(await changes.describe(who)).toMatchObject({ totalCents: 1500, limitCents: 1500, canConfirm: true, campaigns: [{ id: "1", budgetCents: 1000, state: "ENABLED" }, { id: "2" }, { id: "3", state: "PAUSED" }] });
-    expect(requests.at(-1).headers).toMatchObject({ "Amazon-Ads-AccountId": "a1", "Amazon-Advertising-API-Scope": "8" });
+    expect(requests.at(-1).headers).toMatchObject({ "Amazon-Advertising-API-Scope": "8" });
+    expect(requests.at(-1).headers).not.toHaveProperty("Amazon-Ads-AccountId");
     await changes.describe(who);
     expect(connections.saveAccounts).toHaveBeenCalledTimes(1);
     expect((await service.describe({ workspaceId: "w" })).accounts).toEqual([{ id: "a1", name: "Shop" }]);

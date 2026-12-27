@@ -84,8 +84,11 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     if (response.status === 429) throw new AmazonAdsError("Amazon Ads is limiting requests right now. Try again in a few minutes.");
     throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500 });
   }
-  // The profile keeps a worldwide account to its United States campaigns.
-  const accountHeaders = ({ accountId, profileId }) => ({ "Amazon-Ads-AccountId": accountId, ...(profileId ? { "Amazon-Advertising-API-Scope": profileId } : {}) });
+  // The profile is one account in the United States. The account id covers every country, and Amazon refuses to list campaigns that way.
+  const profileHeader = ({ profileId }) => {
+    if (!profileId) throw new AmazonAdsError("Amazon did not say which US profile this ads account uses, so ads can't be changed here.");
+    return { "Amazon-Advertising-API-Scope": profileId };
+  };
 
   function campaignFrom(campaign) {
     const budget = campaign?.budgets?.[0];
@@ -142,7 +145,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
       const campaigns = [];
       let nextToken = null;
       for (let page = 0; page < MAX_CAMPAIGN_PAGES; page += 1) {
-        const payload = await post("/adsApi/v1/query/campaigns", accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, maxResults: 100, ...(nextToken ? { nextToken } : {}) }, accountHeaders(account));
+        const payload = await post("/adsApi/v1/query/campaigns", accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, maxResults: 100, ...(nextToken ? { nextToken } : {}) }, profileHeader(account));
         campaigns.push(...(payload.campaigns || []).map(campaignFrom));
         nextToken = payload.nextToken || null;
         if (!nextToken) return campaigns;
@@ -152,7 +155,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     /** Changes one campaign. Only the given value is sent, so nothing else on it can change. */
     async updateCampaign({ accessToken, campaignId, state, budgetCents, ...account }) {
       const change = state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] };
-      const payload = await post("/adsApi/v1/update/campaigns", accessToken, { campaigns: [{ campaignId, ...change }] }, accountHeaders(account));
+      const payload = await post("/adsApi/v1/update/campaigns", accessToken, { campaigns: [{ campaignId, ...change }] }, profileHeader(account));
       if (payload.success?.length) return { status: "accepted", message: null };
       const reasons = (payload.error || []).flatMap((entry) => entry?.errors || []).map((entry) => safeReason(entry?.message || entry?.code)).filter(Boolean);
       if (payload.error?.length) return { status: "failed", message: withReason("Amazon did not accept the change.", reasons.join(" ")) };
