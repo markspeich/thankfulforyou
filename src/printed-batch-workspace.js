@@ -858,6 +858,8 @@ export function createPrintedBatchWorkspace(deps) {
     }).join("");
   }
 
+  let renderedOrderId = null;
+
   function render() {
     const list = groups();
     pruneState(list);
@@ -866,6 +868,9 @@ export function createPrintedBatchWorkspace(deps) {
     const refreshing = isRefreshBusy();
     const refreshDisabled = isRefreshDisabled();
     const selectedCount = state.checkedOrderIds.size;
+    const queueScroll = root.querySelector(".printed-batch-queue")?.scrollTop || 0;
+    const editorScroll = state.selectedId === renderedOrderId ? root.querySelector(".printed-batch-editor")?.scrollTop || 0 : 0;
+    renderedOrderId = state.selectedId;
     root.innerHTML = `
       <section class="printed-batch-workspace">
         <aside class="printed-batch-queue" aria-label="3D printed batch orders">
@@ -963,6 +968,8 @@ export function createPrintedBatchWorkspace(deps) {
         </section>
       </section>`;
     syncSelectionUi(list);
+    root.querySelector(".printed-batch-queue").scrollTop = queueScroll;
+    root.querySelector(".printed-batch-editor").scrollTop = editorScroll;
   }
 
   root.addEventListener("click", (event) => {

@@ -5233,6 +5233,11 @@ img.database-order-row-thumbnail {
 .printed-row-status.is-ready { color: #0a7e80; }
 .printed-row-status.is-warning { color: #7a5200; }
 .printed-batch-editor { min-width: 0; overflow: auto; container-type: inline-size; }
+/* Computers: the order list and the open order each scroll by themselves. Phones scroll the whole page. */
+@media (min-width: 821px) {
+  .printed-batch-workspace { grid-template-rows: minmax(0, 1fr); height: 100%; min-height: 0; }
+  .printed-batch-queue, .printed-batch-editor { position: relative; min-height: 0; overflow-y: auto; }
+}
 .printed-editor-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 24px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
 .printed-editor-header h2 { margin: 0; }
 .printed-editor-header p { margin: 5px 0 0; color: var(--muted); }

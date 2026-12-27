@@ -66,6 +66,7 @@ async function installPrintedBatch(page, {
   failStatus = null,
   waitForRelease = null,
   shipStationTagging = null,
+  extraOrders = 0,
 } = {}) {
   await installSupabaseSession(page);
 
@@ -79,6 +80,7 @@ async function installPrintedBatch(page, {
       buildPrintedItem({ id: "item-1b", orderNumber: "1001", buyerName: "Alice", name: "Mason", listingId: "555" }),
       buildPrintedItem({ id: "item-2a", orderNumber: "1002", buyerName: "Bob", name: "Chloe", listingId: "555" }),
       buildPrintedItem({ id: "item-3a", orderNumber: "1003", buyerName: "Cara", name: "Noah", listingId: "999" }),
+      ...Array.from({ length: extraOrders }, (_, index) => buildPrintedItem({ id: `extra-${index}`, orderNumber: String(2000 + index), buyerName: "Dana", name: `Name ${index}`, listingId: "555" })),
     ],
   };
   const requests = [];
@@ -140,7 +142,7 @@ async function installPrintedBatch(page, {
   });
 
   await page.goto("/3d-printed-batch");
-  await expect(page.locator("#printedBatchWorkspace .printed-order-row")).toHaveCount(3);
+  await expect(page.locator("#printedBatchWorkspace .printed-order-row")).toHaveCount(3 + extraOrders);
   return requests;
 }
 
@@ -486,3 +488,33 @@ test("3D printed batch Refresh button performs a full workspace refresh with uns
   await expect(ws.locator(".printed-issue")).toHaveCount(0);
   await expect(refreshButton).toBeFocused();
 });
+
+for (const [name, viewport] of [["computer", { width: 1300, height: 640 }], ["phone", { width: 390, height: 844 }]]) {
+  test(`a long 3D printed batch scrolls to its last order on a ${name}`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    await installPrintedBatch(page, { extraOrders: 30 });
+    const last = page.locator(".printed-order-button").last();
+    await page.locator(".printed-order-button").first().hover();
+    await page.mouse.wheel(0, 20_000);
+    await expect(last).toBeInViewport({ ratio: 1 });
+    const queueScroll = () => page.locator(".printed-batch-queue").evaluate((node) => node.scrollTop);
+    const before = await queueScroll();
+    await last.click();
+    await expect(last).toHaveAttribute("aria-pressed", "true");
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+    if (name === "phone") return;
+    expect(before).toBeGreaterThan(500);
+    expect(await queueScroll()).toBe(before);
+    await expect(page.getByRole("heading", { name: "Order 2029" })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(viewport.height);
+    await page.locator(".printed-batch-editor").hover();
+    await page.mouse.wheel(0, 20_000);
+    await expect.poll(() => page.locator(".printed-batch-editor").evaluate((node) => Math.ceil(node.scrollTop + node.clientHeight) >= node.scrollHeight)).toBe(true);
+    expect(await queueScroll()).toBe(before);
+    await page.locator(".printed-batch-queue").evaluate((node) => { node.scrollTop = 0; });
+    await page.locator(".printed-batch-queue .printed-tools-menu summary").click();
+    await expect(page.locator(".printed-batch-queue .batch-tools-popover")).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath("menu.png") });
+  });
+}
