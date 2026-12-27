@@ -16,18 +16,21 @@ const MAX_REPORT_BYTES = 24 * 1024 * 1024;
 const MAX_ACCOUNT_PAGES = 10;
 const MAX_LIST_PAGES = 10;
 // Waits between tries when Amazon says there are too many requests. Only reads are repeated.
-const BUSY_WAITS_MS = [1_000, 3_000, 8_000, 15_000];
+const BUSY_WAITS_MS = [1_000, 3_000];
 const MAX_BUSY_WAIT_MS = 30_000;
-const SUGGESTIONS_PER_REQUEST = 100;
-const SUGGESTED_BID_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
+// Amazon can answer "Too Many Requests" to the first suggested bid request already, so each
+// try asks in another way: fewer keywords, then an older version. The one that works is kept.
+const SUGGESTION_TRIES = [{ version: 5, size: 100 }, { version: 5, size: 10 }, { version: 4, size: 10 }, { version: 3, size: 10 }, { version: 3, size: 1 }];
+const SUGGESTION_WAIT_MS = 2_000;
 
 export class AmazonAdsError extends Error {
-  constructor(message, { statusCode = 502, reconnect = false, uncertain = false } = {}) {
+  constructor(message, { statusCode = 502, reconnect = false, uncertain = false, amazonStatus = null } = {}) {
     super(message);
     this.name = "AmazonAdsError";
     this.statusCode = statusCode;
     this.expose = true;
     this.reconnect = reconnect;
+    this.amazonStatus = amazonStatus;
     // True when Amazon may have received the request, so a change must not be called refused.
     this.uncertain = uncertain;
   }
@@ -91,8 +94,8 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     }
     const reason = payload?.message || payload?.details;
     if (response.status === 401 || response.status === 403) throw new AmazonAdsError(withReason("Amazon refused access to the ads account. Check that Amazon approved this app for the Ads API and that the person who connected it can open the ads account.", reason));
-    if (response.status === 429) throw new AmazonAdsError(withReason("Amazon Ads is limiting requests right now. Try again in a few minutes.", reason));
-    throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500 });
+    if (response.status === 429) throw new AmazonAdsError(withReason("Amazon Ads is limiting requests right now. Try again in a few minutes.", reason), { amazonStatus: 429 });
+    throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500, amazonStatus: response.status });
   }
   // The profile is one account in the United States. The account id covers every country, and Amazon refuses to list campaigns that way.
   const profileHeader = ({ profileId }) => {
@@ -148,7 +151,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     const items = [];
     let nextToken = null;
     for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-      const payload = await post(path, account.accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, ...filters, ...(nextToken ? { nextToken } : {}) }, profileHeader(account), BUSY_WAITS_MS.slice(0, 2));
+      const payload = await post(path, account.accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, ...filters, ...(nextToken ? { nextToken } : {}) }, profileHeader(account), BUSY_WAITS_MS);
       items.push(...(payload[key] || []));
       nextToken = payload.nextToken || null;
       if (!nextToken) return items;
@@ -219,10 +222,23 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     /** Amazon's suggested bid for one ad group's targets, by target id, with the range it gives. Reads only. */
     async suggestBids({ accessToken, profileId, campaignId, adGroupId, targets }) {
       const found = {};
-      for (let start = 0; start < targets.length; start += SUGGESTIONS_PER_REQUEST) {
-        const batch = targets.slice(start, start + SUGGESTIONS_PER_REQUEST);
-        const payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: batch.map((target) => target.suggestionTarget) },
-          { ...profileHeader({ profileId }), "Amazon-Advertising-API-ClientId": clientId, "Content-Type": SUGGESTED_BID_TYPE, Accept: SUGGESTED_BID_TYPE }, BUSY_WAITS_MS);
+      let attempt = 0;
+      for (let start = 0; start < targets.length;) {
+        const { version, size } = SUGGESTION_TRIES[attempt];
+        const batch = targets.slice(start, start + size);
+        const type = `application/vnd.spthemebasedbidrecommendation.v${version}+json`;
+        let payload;
+        try {
+          payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: batch.map((target) => target.suggestionTarget) },
+            { ...profileHeader({ profileId }), "Amazon-Advertising-API-ClientId": clientId, "Content-Type": type, Accept: type });
+        } catch (error) {
+          // 406 and 415 mean Amazon does not take this version.
+          if (![406, 415, 429].includes(error?.amazonStatus) || attempt === SUGGESTION_TRIES.length - 1) throw error;
+          attempt += 1;
+          await wait(SUGGESTION_WAIT_MS);
+          continue;
+        }
+        start += batch.length;
         const themes = payload.bidRecommendations || [];
         // Other themes are for events such as Prime Day.
         const usual = themes.find(({ theme }) => theme === "CONVERSION_OPPORTUNITIES") || themes[0];
