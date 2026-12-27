@@ -415,16 +415,16 @@ describe("Amazon Ads changes", () => {
     expect(updates).toEqual([]);
     await expect(changes.suggestions({ ...who, campaignId: "nope" })).rejects.toMatchObject({ statusCode: 404 });
   });
-  it("asks for suggested bids in another way when Amazon refuses, then gives up", async () => {
-    const busy = () => new Response("{}", { status: 429 });
-    const suggest = vi.fn(() => json({ bidRecommendations: [] })).mockImplementationOnce(busy);
-    const { changes, requests } = setupChanges({ suggest, targets: Array.from({ length: 12 }, (_, index) => adsTarget(`k${index}`, "g1")) });
-    await expect(changes.suggestions({ ...who, campaignId: "1" })).resolves.toEqual({});
-    expect(suggest.mock.calls.map(([body]) => body.targetingExpressions.length)).toEqual([12, 10, 2]);
-    expect(requests.slice(-3).map(({ headers }) => headers.Accept.at(-6))).toEqual(["3", "5", "5"]);
-    suggest.mockImplementation(busy);
-    await expect(setupChanges({ suggest }).changes.suggestions({ ...who, campaignId: "1" })).rejects.toThrow(/limiting requests/);
-    expect(suggest).toHaveBeenCalledTimes(6);
+  it("waits when Amazon is busy with suggested bids, then gives up", async () => {
+    const busy = (headers) => new Response("{}", { status: 429, headers });
+    const wait = vi.fn(async () => {});
+    const suggest = vi.fn(() => json({ bidRecommendations: [] })).mockImplementationOnce(() => busy({ "Retry-After": "12" }));
+    const targets = Array.from({ length: 101 }, (_, index) => adsTarget(`k${index}`, "g1"));
+    await expect(setupChanges({ suggest, wait, targets }).changes.suggestions({ ...who, campaignId: "1" })).resolves.toEqual({});
+    expect(wait.mock.calls).toEqual([[12_000], [3_000]]);
+    suggest.mockImplementation(() => busy());
+    await expect(setupChanges({ suggest, wait }).changes.suggestions({ ...who, campaignId: "1" })).rejects.toThrow(/limiting requests/);
+    expect(suggest).toHaveBeenCalledTimes(8);
   });
   it("says why a keyword is not delivering", async () => {
     const { changes } = setupChanges({ targets: [{ ...adsTarget("k1", "g1"), status: { deliveryStatus: "NOT_DELIVERING", deliveryReasons: ["CAMPAIGN_OUT_OF_BUDGET"] } }, { ...adsTarget("k2", "g1"), status: { deliveryStatus: "DELIVERING" } }] });
