@@ -149,6 +149,7 @@ The current browser-rendered preview confirms that the modified Candlepin font c
 - On mobile and narrow screens (`≤ 820px`), the navigation replaces the multi-row top grid with a compact sticky top bar showing a menu toggle button (`#mobileNavToggleButton`) and the active workspace title (`#mobileNavCurrentLabel`), opening a grouped slide-out navigation drawer (`#workspaceNav`) with backdrop dismissal, Escape-to-close with focus restoration, visible section headings and full labels (even if desktop nav collapse is saved), and automatic dismissal when selecting a workspace (added December 17, 2026).
 - Each top-level left navigation item and the logout action should use a compact, semantically recognizable icon that represents the destination or action, including a standard door/arrow-style logout icon.
 - The app should open the `Orders` workspace by default on initial page load.
+- On screens wider than 820 px, a long page scrolls inside its own area. The whole page never scrolls, so the left navigation bar stays in place (operator, December 26, 2026). If the window is too short for the whole menu, the menu scrolls by itself.
 - The left navigation bar should be collapsible between an expanded icon-plus-label state and a collapsed icon-only state.
 - The left navigation bar should remember its expanded or collapsed state across browser refreshes.
 - Top-level workspaces must have meaningful bookmarkable URLs: `/orders`, `/production-batch`, `/presets`, `/fonts`, `/fixed-designs`, and `/size-guides`.

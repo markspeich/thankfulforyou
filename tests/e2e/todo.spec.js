@@ -450,3 +450,16 @@ for (const failing of ["list", "item"]) test(`keeps the list and says so when th
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.locator(".todo-view > .catalog-notices")).toHaveCount(0);
 });
+
+test("a long item scrolls by itself in a short window, and the side menu stays put", async ({ page }) => {
+  await page.setViewportSize({ width: 1300, height: 640 });
+  const events = Array.from({ length: 30 }, (_, index) => ({ id: `e${index}`, personId: "mark", kind: "note", text: `Comment ${index}`, createdAt: time }));
+  await openApp(page, "/to-do/1", { items: [item(1, { title: "Long item", details: "One more line.\n".repeat(40), events })] });
+  await expect(detail(page)).toContainText("Comment 29");
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(640);
+  await detail(page).getByRole("heading", { name: "Long item" }).hover();
+  await page.mouse.wheel(0, 20_000);
+  await expect(detail(page).getByText("History", { exact: true })).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  expect(await page.locator("#workspaceNav").evaluate((node) => node.getBoundingClientRect().top)).toBe(0);
+});
