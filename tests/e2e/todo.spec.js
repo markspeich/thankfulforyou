@@ -192,6 +192,19 @@ test("keeps an unsent comment when adding it fails", async ({ page }) => {
   await expect(detail(page).getByLabel("Write a comment")).toHaveValue("Two sheets of white");
 });
 
+test("adds a general task and filters by that type", async ({ page }) => {
+  const state = await openApp(page, "/to-do");
+  await page.getByRole("button", { name: "Add item" }).click();
+  await expect(page.getByLabel("Type", { exact: true })).toHaveValue("new_design");
+  await page.getByLabel("What is it?").fill("Call the supplier");
+  await page.getByLabel("Type", { exact: true }).selectOption({ label: "General Task" });
+  await page.getByRole("button", { name: "Add to the list" }).click();
+  await expect.poll(() => state.posts[0]).toMatchObject({ action: "create", type: "general_task", title: "Call the supplier" });
+  await page.getByRole("button", { name: "General Tasks 1" }).click();
+  await expect(page.locator(".todo-row")).toHaveCount(1);
+  await expect(row(page, "Call the supplier")).toContainText("General Task, from you");
+});
+
 test("filters, searches, and remembers the board", async ({ page }) => {
   await openApp(page, "/to-do");
   await page.getByRole("button", { name: "Graphic Design 1" }).click();
@@ -311,7 +324,7 @@ test("fits the top into three rows on a phone, with the filters in one dropdown"
     expect(middles[2] - middles[1]).toBeGreaterThan(30);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
-  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "Graphic Design 1", "App changes 1", "Other 1"]);
+  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "Graphic Design 1", "App changes 1", "General Tasks 0", "Other 1"]);
   await choice.focus();
   await choice.selectOption("mine");
   await expect(page.locator(".todo-row")).toHaveCount(2);

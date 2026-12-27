@@ -39,6 +39,10 @@ describe("To-Do persistence", () => {
     expect(numbers.at(-1) - numbers[0]).toBe(4);
     expect(items[0]).toMatchObject({ ownerId: developer.id, status: "new", events: [{ kind: "change", text: "Added this." }] });
   });
+  it("gives a general task to the Claude that handles them", async () => {
+    const assistant = must(await admin.from("todo_people").insert({ workspace_id: workspaceId, name: "Assistant", kind: "claude", handles_type: "general_task" }).select("id").single());
+    expect(await add({ type: "general_task" })).toMatchObject({ type: "general_task", ownerId: assistant.id, status: "new" });
+  });
   it("saves a whole round: plan, approval, work, check, done", async () => {
     let item = await add();
     const step = async (action, me, payload = {}) => { ({ item } = await todo[action]({ workspaceId, me, id: item.id, revision: item.revision, ...payload })); };

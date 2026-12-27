@@ -138,6 +138,12 @@ describe("To-Do approvals", () => {
     expect(todo.store.createItem).toHaveBeenCalledWith(expect.objectContaining({ personId: "partner", item: { type: "new_design", title: "Sunflower", details: "", priority: "normal", ownerId: "assistant" } }));
     await todo.as(partner).create({ type: "other", title: "Order acrylic" });
     expect(todo.store.createItem.mock.lastCall[0].item.ownerId).toBe("partner");
+    const helper = { ...assistant, id: "helper", handlesType: "general_task" };
+    todo.store.listPeople = async () => [mark, partner, assistant, developer, helper];
+    await todo.as(partner).create({ type: "general_task", title: "Call the supplier" });
+    expect(todo.store.createItem.mock.lastCall[0].item).toMatchObject({ type: "general_task", ownerId: "helper" });
+    await todo.as(partner).create({ type: "general_task", title: "Call the bank", ownerId: "mark" });
+    expect(todo.store.createItem.mock.lastCall[0].item.ownerId).toBe("mark");
   });
 });
 
