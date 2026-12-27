@@ -240,7 +240,7 @@ describe("Amazon Ads changes", () => {
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
-  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest } = {}) {
+  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest, wait = vi.fn(async () => {}) } = {}) {
     const updates = [];
     const requests = [];
     const fetchImpl = async (url, options) => {
@@ -266,7 +266,7 @@ describe("Amazon Ads changes", () => {
     };
     const connections = fakeStore({ status: "connected", accounts: accounts || [{ id: "a1", name: "Shop" }], accountId: "a1" });
     connections.saveAccounts = vi.fn(async (values) => { connections.state.connection = { ...connections.state.connection, accounts: values.accounts }; });
-    const service = createAmazonAdsService({ env, store: connections, changeStore: store, now, client: createAmazonAdsClient({ env, fetchImpl }) });
+    const service = createAmazonAdsService({ env, store: connections, changeStore: store, now, client: createAmazonAdsClient({ env, fetchImpl, wait }) });
     return { changes: service.changes(), service, store, updates, requests, campaigns, connections };
   }
   const prepare = (changes, campaignId, field, value, userId = "mark") => changes.prepare({ ...who, userId, campaignId, field, value });
@@ -414,6 +414,16 @@ describe("Amazon Ads changes", () => {
     expect(requests.at(-1).headers).toMatchObject({ "Amazon-Advertising-API-Scope": "8", "Content-Type": expect.stringContaining("spthemebasedbidrecommendation") });
     expect(updates).toEqual([]);
     await expect(changes.suggestions({ ...who, campaignId: "nope" })).rejects.toMatchObject({ statusCode: 404 });
+  });
+  it("waits when Amazon is busy with suggested bids, then gives up", async () => {
+    const busy = () => new Response("{}", { status: 429, headers: { "Retry-After": "5" } });
+    const wait = vi.fn(async () => {});
+    const suggest = vi.fn(() => json({ bidRecommendations: [] })).mockImplementationOnce(busy);
+    await expect(setupChanges({ suggest, wait }).changes.suggestions({ ...who, campaignId: "1" })).resolves.toEqual({});
+    expect(wait.mock.calls).toEqual([[5000]]);
+    suggest.mockImplementation(busy);
+    await expect(setupChanges({ suggest, wait }).changes.suggestions({ ...who, campaignId: "1" })).rejects.toThrow(/limiting requests/);
+    expect(suggest).toHaveBeenCalledTimes(7);
   });
   it("says why a keyword is not delivering", async () => {
     const { changes } = setupChanges({ targets: [{ ...adsTarget("k1", "g1"), status: { deliveryStatus: "NOT_DELIVERING", deliveryReasons: ["CAMPAIGN_OUT_OF_BUDGET"] } }, { ...adsTarget("k2", "g1"), status: { deliveryStatus: "DELIVERING" } }] });

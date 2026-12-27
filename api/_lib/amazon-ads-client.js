@@ -15,6 +15,9 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_REPORT_BYTES = 24 * 1024 * 1024;
 const MAX_ACCOUNT_PAGES = 10;
 const MAX_LIST_PAGES = 10;
+// Waits between tries when Amazon says there are too many requests. Only reads are repeated.
+const BUSY_WAITS_MS = [1_000, 3_000, 8_000, 15_000];
+const MAX_BUSY_WAIT_MS = 30_000;
 const SUGGESTIONS_PER_REQUEST = 100;
 const SUGGESTED_BID_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
 
@@ -56,7 +59,7 @@ async function readBytes(response, maximum, tooLarge) {
   }
 }
 
-export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } = {}) {
+export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wait = (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }) } = {}) {
   const clientId = configuredValue(env, "AMAZON_ADS_CLIENT_ID");
   const clientSecret = configuredValue(env, "AMAZON_ADS_CLIENT_SECRET");
 
@@ -78,13 +81,17 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     throw new AmazonAdsError("Amazon sign-in failed. Try again in a few minutes.");
   }
 
-  async function post(path, accessToken, body, headers = {}) {
+  async function post(path, accessToken, body, headers = {}, waits = []) {
     const response = await send(`${API_URL}${path}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Amazon-Ads-ClientId": clientId, "Content-Type": "application/json", Accept: "application/json", ...headers }, body: JSON.stringify(body) });
     const payload = await readJson(response);
     if (response.ok && payload) return payload;
+    if (response.status === 429 && waits.length) {
+      await wait(Math.min(Math.max(waits[0], (Number(response.headers.get("retry-after")) || 0) * 1000), MAX_BUSY_WAIT_MS));
+      return post(path, accessToken, body, headers, waits.slice(1));
+    }
     const reason = payload?.message || payload?.details;
     if (response.status === 401 || response.status === 403) throw new AmazonAdsError(withReason("Amazon refused access to the ads account. Check that Amazon approved this app for the Ads API and that the person who connected it can open the ads account.", reason));
-    if (response.status === 429) throw new AmazonAdsError("Amazon Ads is limiting requests right now. Try again in a few minutes.");
+    if (response.status === 429) throw new AmazonAdsError(withReason("Amazon Ads is limiting requests right now. Try again in a few minutes.", reason));
     throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500 });
   }
   // The profile is one account in the United States. The account id covers every country, and Amazon refuses to list campaigns that way.
@@ -141,7 +148,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     const items = [];
     let nextToken = null;
     for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-      const payload = await post(path, account.accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, ...filters, ...(nextToken ? { nextToken } : {}) }, profileHeader(account));
+      const payload = await post(path, account.accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, ...filters, ...(nextToken ? { nextToken } : {}) }, profileHeader(account), BUSY_WAITS_MS.slice(0, 2));
       items.push(...(payload[key] || []));
       nextToken = payload.nextToken || null;
       if (!nextToken) return items;
@@ -215,7 +222,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
       for (let start = 0; start < targets.length; start += SUGGESTIONS_PER_REQUEST) {
         const batch = targets.slice(start, start + SUGGESTIONS_PER_REQUEST);
         const payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: batch.map((target) => target.suggestionTarget) },
-          { ...profileHeader({ profileId }), "Amazon-Advertising-API-ClientId": clientId, "Content-Type": SUGGESTED_BID_TYPE, Accept: SUGGESTED_BID_TYPE });
+          { ...profileHeader({ profileId }), "Amazon-Advertising-API-ClientId": clientId, "Content-Type": SUGGESTED_BID_TYPE, Accept: SUGGESTED_BID_TYPE }, BUSY_WAITS_MS);
         const themes = payload.bidRecommendations || [];
         // Other themes are for events such as Prime Day.
         const usual = themes.find(({ theme }) => theme === "CONVERSION_OPPORTUNITIES") || themes[0];

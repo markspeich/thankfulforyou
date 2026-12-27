@@ -144,11 +144,13 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       const { adGroups, targets } = await client.listBids(account);
       const groups = adGroups.filter((group) => group.campaignId === campaignId);
       if (!groups.length) throw refuse(404, "Amazon no longer lists that campaign. Reload the page.");
-      const answers = await Promise.all(groups.map(async ({ id }) => {
+      const found = {};
+      // One at a time: Amazon allows few of these requests at once.
+      for (const { id } of groups) {
         const own = targets.filter((target) => target.adGroupId === id && target.suggestionTarget);
-        return own.length ? client.suggestBids({ ...account, campaignId, adGroupId: id, targets: own }) : {};
-      }));
-      return Object.assign({}, ...answers);
+        if (own.length) Object.assign(found, await client.suggestBids({ ...account, campaignId, adGroupId: id, targets: own }));
+      }
+      return found;
     },
     /** Saves a change for review. Nothing is sent to Amazon. */
     async prepare({ workspaceId, userId, campaignId, itemId = null, field, value }) {
