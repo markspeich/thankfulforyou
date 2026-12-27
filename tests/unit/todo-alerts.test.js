@@ -3,9 +3,10 @@ import { ALERT_WAIT_MS, claudeTurns, createTodoAlerts, whoToAlert } from "../../
 import { createTodoService } from "../../api/_lib/todo-service.js";
 
 const mark = { id: "mark", name: "Mark", kind: "person", canApprove: true, handlesType: null };
-const assistant = { id: "assistant", name: "Assistant", kind: "claude", canApprove: false, handlesType: "new_design" };
+const assistant = { id: "assistant", name: "Assistant", kind: "claude", canApprove: false, handlesType: null };
 const developer = { id: "developer", name: "Developer", kind: "claude", canApprove: false, handlesType: "app_change" };
-const people = [mark, assistant, developer];
+const designer = { id: "designer", name: "Graphic Designer", kind: "claude", canApprove: false, handlesType: "new_design" };
+const people = [mark, assistant, developer, designer];
 const by = (...ids) => ids.map((personId) => ({ personId, kind: "change", text: "x" }));
 const item = (values = {}) => ({ id: "1", ownerId: "developer", status: "new", events: [], ...values });
 const change = (values = {}) => ({ workspaceId: "w", me: mark, ownerBefore: "developer", item: item(), ...values });
@@ -74,6 +75,14 @@ describe("sending To-Do alerts", () => {
     alert(change());
     await pass(ALERT_WAIT_MS);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+  it("starts Graphic Designer's own task with its own token", async () => {
+    const { alert, fetchImpl, pass } = setup({ env: { TODO_ALERT_TOKEN_GRAPHIC_DESIGNER: "designer-token" } });
+    alert(change({ item: item({ ownerId: "designer" }) }));
+    await pass(ALERT_WAIT_MS);
+    const [url, options] = fetchImpl.mock.calls[0];
+    expect(url).toBe("https://api.anthropic.com/v1/claude_code/routines/trig_01VHrTwvWXJXi6pdapVFiKX2/fire");
+    expect(options.headers.Authorization).toBe("Bearer designer-token");
   });
   it("does nothing without that Claude's token", async () => {
     const { alert, fetchImpl, waiting } = setup();
