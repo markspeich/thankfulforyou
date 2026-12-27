@@ -2,7 +2,8 @@ import { fetchTodo, fetchTodoDownload, fetchTodoItem, runTodoAction, sendTodoFil
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 import { linkTodoText } from "./todo-links.js";
 
-export const TODO_TYPES = { new_design: "New design", app_change: "App change", other: "Other" };
+// Items keep the saved name new_design from before the type was called Graphic Design.
+export const TODO_TYPES = { new_design: "Graphic Design", app_change: "App change", other: "Other" };
 export const TODO_PRIORITIES = { high: "High", normal: "Normal", low: "Low" };
 const STATUS_ORDER = ["new", "needs_ok", "approved", "in_progress", "ready_to_check", "done"];
 const LIST_ORDER = ["needs_ok", "ready_to_check", "new", "in_progress", "approved", "done"];
@@ -469,8 +470,8 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const focusId = focused?.id;
     const range = focused && "selectionStart" in focused && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
     const scrolls = [".todo-view", ".todo-board"].map((name) => { const node = root.querySelector(name); return [name, node?.scrollTop || 0, node?.scrollLeft || 0]; });
-    const filters = data ? [["all", "All", data.items.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries({ new_design: "New designs", app_change: "App changes", other: "Other" }).map(([id, label]) => [id, label, data.items.filter((item) => item.type === id).length])] : [];
-    root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><div class="todo-title"><h1 tabindex="-1">To-Do</h1>${refreshButton()}</div><p>New designs, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
+    const filters = data ? [["all", "All", data.items.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries({ new_design: "Graphic Design", app_change: "App changes", other: "Other" }).map(([id, label]) => [id, label, data.items.filter((item) => item.type === id).length])] : [];
+    root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><div class="todo-title"><h1 tabindex="-1">To-Do</h1>${refreshButton()}</div><p>Graphic design, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
       ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}${data ? " What you see below may be out of date." : ""}</p><p>${button("reload", "Try again", "", `id="todoReload"${refreshing ? " disabled" : ""}`)}</p></div>` : ""}
       ${!data ? (error ? "" : '<p class="catalog-empty" role="status">Loading the To-Do list...</p>') : `${draft ? addForm() : ""}
       <div class="todo-toolbar"><div class="catalog-filters">${filters.map(([id, label, count]) => `<button type="button" id="todoFilter-${id}" data-todo-filter="${id}" aria-pressed="${filter === id}">${label} ${count}</button>`).join("")}</div>

@@ -163,7 +163,7 @@ test("keeps an unsent comment when adding it fails", async ({ page }) => {
 
 test("filters, searches, and remembers the board", async ({ page }) => {
   await openApp(page, "/to-do");
-  await page.getByRole("button", { name: "New designs 1" }).click();
+  await page.getByRole("button", { name: "Graphic Design 1" }).click();
   await expect(page.locator(".todo-row")).toHaveCount(1);
   await page.getByRole("button", { name: "All 3" }).click();
   await page.getByLabel("Search the list").pressSequentially("acrylic");
@@ -234,7 +234,7 @@ test("fits the top into three rows on a phone, with the filters in one dropdown"
     expect(middles[2] - middles[1]).toBeGreaterThan(30);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
-  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "New designs 1", "App changes 1", "Other 1"]);
+  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "Graphic Design 1", "App changes 1", "Other 1"]);
   await choice.focus();
   await choice.selectOption("mine");
   await expect(page.locator(".todo-row")).toHaveCount(2);
@@ -395,7 +395,7 @@ test("shows a pasted capture in a new item, on a phone", async ({ page }) => {
 test("refreshes the list and the open item, and keeps everything that is not sent yet", async ({ page }) => {
   const state = await openApp(page, "/to-do/2");
   await page.getByRole("button", { name: "Board", exact: true }).click();
-  await page.getByRole("button", { name: "New designs 1" }).click();
+  await page.getByRole("button", { name: "Graphic Design 1" }).click();
   await page.getByLabel("Search the list").fill("reel");
   await page.getByRole("button", { name: "Add item" }).click();
   await page.locator("#todoNewTitle").fill("Half an item");
@@ -424,7 +424,7 @@ test("refreshes the list and the open item, and keeps everything that is not sen
   await expect(page.locator(".todo-comments .todo-event")).toContainText("Just added");
   await expect(page).toHaveURL(/\/to-do\/2$/);
   await expect(page.getByRole("button", { name: "Board", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "New designs 2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Graphic Design 2" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Search the list")).toHaveValue("reel");
   await expect(page.locator("#todoNewTitle")).toHaveValue("Half an item");
   await expect(page.getByLabel("What should change?")).toHaveValue("Half a reason");
