@@ -19,8 +19,8 @@ const MAX_LIST_PAGES = 10;
 const BUSY_WAITS_MS = [1_000, 3_000];
 const MAX_BUSY_WAIT_MS = 30_000;
 // Amazon can answer "Too Many Requests" to the first suggested bid request already, so each
-// try asks in another way: fewer keywords, then an older version. The one that works is kept.
-const SUGGESTION_TRIES = [{ version: 5, size: 100 }, { version: 5, size: 10 }, { version: 4, size: 10 }, { version: 3, size: 10 }, { version: 3, size: 1 }];
+// try asks in another way. The first is Amazon's own published example. The one that works is kept.
+const SUGGESTION_TRIES = [{ version: 3, size: 100 }, { version: 5, size: 10 }, { version: 3, size: 1 }];
 const SUGGESTION_WAIT_MS = 2_000;
 
 export class AmazonAdsError extends Error {
@@ -85,7 +85,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
   }
 
   async function post(path, accessToken, body, headers = {}, waits = []) {
-    const response = await send(`${API_URL}${path}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Amazon-Ads-ClientId": clientId, "Content-Type": "application/json", Accept: "application/json", ...headers }, body: JSON.stringify(body) });
+    const response = await send(`${API_URL}${path}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, [path.startsWith("/sp/") ? "Amazon-Advertising-API-ClientId" : "Amazon-Ads-ClientId"]: clientId, "Content-Type": "application/json", Accept: "application/json", ...headers }, body: JSON.stringify(body) });
     const payload = await readJson(response);
     if (response.ok && payload) return payload;
     if (response.status === 429 && waits.length) {
@@ -230,7 +230,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
         let payload;
         try {
           payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: batch.map((target) => target.suggestionTarget) },
-            { ...profileHeader({ profileId }), "Amazon-Advertising-API-ClientId": clientId, "Content-Type": type, Accept: type });
+            { ...profileHeader({ profileId }), ...(version === 3 ? {} : { "Content-Type": type }), Accept: type });
         } catch (error) {
           // 406 and 415 mean Amazon does not take this version.
           if (![406, 415, 429].includes(error?.amazonStatus) || attempt === SUGGESTION_TRIES.length - 1) throw error;

@@ -411,20 +411,20 @@ describe("Amazon Ads changes", () => {
     expect(["k1", "category", "other"].filter((key) => found[key])).toEqual([]);
     expect(asked.map(({ targetingExpressions, ...rest }) => [targetingExpressions.length, rest])).toEqual([100, 2].map((length) => [length, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId: "1", adGroupId: "g1" }]));
     expect(asked[1].targetingExpressions.at(-1)).toEqual({ type: "SUBSTITUTES" });
-    expect(requests.at(-1).headers).toMatchObject({ "Amazon-Advertising-API-Scope": "8", "Content-Type": expect.stringContaining("spthemebasedbidrecommendation") });
+    expect(requests.at(-1).headers).toMatchObject({ "Amazon-Advertising-API-Scope": "8", "Amazon-Advertising-API-ClientId": expect.any(String), Accept: expect.stringContaining("spthemebasedbidrecommendation") });
     expect(updates).toEqual([]);
     await expect(changes.suggestions({ ...who, campaignId: "nope" })).rejects.toMatchObject({ statusCode: 404 });
   });
   it("asks for suggested bids in another way when Amazon refuses, then gives up", async () => {
     const busy = () => new Response("{}", { status: 429 });
-    const suggest = vi.fn(() => json({ bidRecommendations: [] })).mockImplementationOnce(busy).mockImplementationOnce(busy);
+    const suggest = vi.fn(() => json({ bidRecommendations: [] })).mockImplementationOnce(busy);
     const { changes, requests } = setupChanges({ suggest, targets: Array.from({ length: 12 }, (_, index) => adsTarget(`k${index}`, "g1")) });
     await expect(changes.suggestions({ ...who, campaignId: "1" })).resolves.toEqual({});
-    expect(suggest.mock.calls.map(([body]) => body.targetingExpressions.length)).toEqual([12, 10, 10, 2]);
-    expect(requests.slice(-4).map(({ headers }) => headers.Accept.at(-6))).toEqual(["5", "5", "4", "4"]);
+    expect(suggest.mock.calls.map(([body]) => body.targetingExpressions.length)).toEqual([12, 10, 2]);
+    expect(requests.slice(-3).map(({ headers }) => headers.Accept.at(-6))).toEqual(["3", "5", "5"]);
     suggest.mockImplementation(busy);
     await expect(setupChanges({ suggest }).changes.suggestions({ ...who, campaignId: "1" })).rejects.toThrow(/limiting requests/);
-    expect(suggest).toHaveBeenCalledTimes(9);
+    expect(suggest).toHaveBeenCalledTimes(6);
   });
   it("says why a keyword is not delivering", async () => {
     const { changes } = setupChanges({ targets: [{ ...adsTarget("k1", "g1"), status: { deliveryStatus: "NOT_DELIVERING", deliveryReasons: ["CAMPAIGN_OUT_OF_BUDGET"] } }, { ...adsTarget("k2", "g1"), status: { deliveryStatus: "DELIVERING" } }] });
