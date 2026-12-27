@@ -48,6 +48,11 @@ const NURSE_LVN_PX_TO_MM = PX_TO_MM * 1.16344;
 // Nurse stethoscope badge reel: its sample "RN" is Barn House at 26.851 mm
 // (ink 16.57 mm tall, 20.86 mm wide), centred at x 26.25 on baseline 18.185.
 const BADGE_REEL_STETHOSCOPE_PX_TO_MM = 26.851 / 100;
+// DR: its sample is "Sinclair-Parris" on two lines of 8.206 mm Somekind, 6.1 mm
+// apart, centred across the stem of the D at x = 7.70.
+const DR_TWO_LINE_MM = 8.2063;
+const DR_LINE_PITCH = 6.1 / DR_TWO_LINE_MM; // baseline to baseline, per mm of font size
+const DR_ONE_LINE_MM = 14.468; // one-line names start at the LVN name size
 
 /**
  * Every design, in the order the design menu lists them (keychains, gift
@@ -104,6 +109,25 @@ export const KEYCHAIN_DESIGNS = {
     centerX: 20.85,
     baseline: (font, size) => -7.155 - font.inkHeight("Ac", size) / 2,
     region: openingsRegion(1.0, 2.0),
+  },
+  dr: {
+    key: "dr",
+    label: "Keychain - DR",
+    filePrefix: "dr",
+    font: "Somekind.ttf",
+    // DR.step from Fusion, turned face-up (it was modelled standing on its
+    // edge) with its sample name cut off. The stethoscope stays raised.
+    template: "dr_blank.step",
+    fontPx: DR_ONE_LINE_MM,
+    pxToMm: 1,
+    rotation: 90, // reads bottom to top up the stem of the D
+    textHeight: 2.0,
+    centerX: 21.536, // the sample's centre along the stem
+    baseline: (font, size) => -7.70 - font.inkHeight("Ac", size) / 2,
+    // A name with a space or hyphen goes on two lines when that prints larger.
+    twoLines: { fontMm: DR_TWO_LINE_MM, pitch: DR_LINE_PITCH },
+    region: (top, g) => openingsRegion(0.9, 0.8)(top, g)
+      .difference(g.point(-0.607, 42.879).buffer(4.0 + 2.0, 32)), // clear of the keyring hole
   },
   pt: {
     key: "pt",
@@ -196,6 +220,22 @@ export const KEYCHAIN_ASSETS = {
   fonts: [...new Set(Object.values(KEYCHAIN_DESIGNS).map((d) => d.font))],
   templates: Object.values(KEYCHAIN_DESIGNS).map((d) => d.template).filter(Boolean),
 };
+
+/**
+ * The ways a name may be laid out on a template design: on one line, and for a
+ * `twoLines` design also split at each space (dropped) or hyphen (kept).
+ */
+export function nameLayouts(design, name) {
+  const layouts = [{ lines: [name], full: design.fontPx * (design.pxToMm ?? PX_TO_MM), pitch: 0 }];
+  if (!design.twoLines) return layouts;
+  for (const { index } of name.matchAll(/[\s-]/g)) {
+    const lines = [name.slice(0, index + 1).trim(), name.slice(index + 1).trim()];
+    if (lines.every((line) => /[^\s-]/.test(line))) {
+      layouts.push({ lines, full: design.twoLines.fontMm, pitch: design.twoLines.pitch });
+    }
+  }
+  return layouts;
+}
 
 /** Area where letters may go: inset from the edge, clear of every opening. */
 function openingsRegion(edgeMargin, holeMargin) {
@@ -379,20 +419,12 @@ export function createKeychainBuilder(libs, loadAsset) {
     const g = scope();
     try {
       const region = design.region(top, g);
-      const full = design.fontPx * (design.pxToMm ?? PX_TO_MM);
-      let size = full;
-      let contours;
-      let shapes;
-      for (;;) {
-        contours = layout(kfont, name, size, design.centerX, design.baseline(kfont, size));
-        if (design.rotation) contours = rotateContours(contours, design.rotation);
-        shapes = contourShapes(contours, g);
-        if (region.contains(shapes.ink)) break;
-        size *= SHRINK_STEP;
-        if (size < full * 0.2) {
-          throw new KeychainFitError(`"${name}" does not fit on the ${design.label} design even at 20% size.`);
-        }
+      const fits = nameLayouts(design, name).map((option) => fitName(design, kfont, option, region, g)).filter(Boolean);
+      if (!fits.length) {
+        throw new KeychainFitError(`"${name}" does not fit on the ${design.label} design even at 20% size.`);
       }
+      // The layout with the largest letters; the earlier one (one line) on a tie.
+      const { size, full, contours, shapes } = fits.reduce((best, fit) => (fit.size > best.size ? fit : best));
       const letters = contourFaces(contours, shapes).map((f) => extrude(f, design.textHeight));
       let body = fuseAll(blank, letters);
       try {
@@ -406,6 +438,25 @@ export function createKeychainBuilder(libs, loadAsset) {
     } finally {
       g.free();
     }
+  }
+
+  /** Largest size, in shrink steps, at which the name fits; null below 20%. */
+  function fitName(design, kfont, { lines, full, pitch }, region, g) {
+    for (let size = full; size >= full * 0.2; size *= SHRINK_STEP) {
+      const middle = design.baseline(kfont, size);
+      let glyphs = 0;
+      let contours = lines.flatMap((line, i) => {
+        const baseline = middle + ((lines.length - 1) / 2 - i) * pitch * size;
+        // Glyph numbers carry on from line to line, so letters stay distinct.
+        const placed = layout(kfont, line, size, design.centerX, baseline).map((c) => ({ ...c, gi: c.gi + glyphs }));
+        glyphs += kfont.glyphRun(line).length;
+        return placed;
+      });
+      if (design.rotation) contours = rotateContours(contours, design.rotation);
+      const shapes = contourShapes(contours, g);
+      if (region.contains(shapes.ink)) return { size, full, contours, shapes };
+    }
+    return null;
   }
 
   function layout(kfont, name, size, centerX, baseline) {

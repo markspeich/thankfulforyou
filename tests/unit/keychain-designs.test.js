@@ -3,10 +3,10 @@
 import { describe, expect, it } from "vitest";
 import reference from "../fixtures/keychain-reference.json" with { type: "json" };
 import { nodeKeychainBuilder } from "./helpers/keychain-node-libs.js";
-import { KEYCHAIN_DESIGN_KEYS, KeychainFitError, MissingCharacterError } from "../../src/keychains/keychain-designs.js";
+import { KEYCHAIN_DESIGN_KEYS, KEYCHAIN_DESIGNS, KeychainFitError, MissingCharacterError, nameLayouts } from "../../src/keychains/keychain-designs.js";
 
 // Designs added in the app only, checked against their sample models below.
-const APP_ONLY_DESIGNS = ["nurse_lvn", "badge_reel_nurse_stethoscope"];
+const APP_ONLY_DESIGNS = ["nurse_lvn", "dr", "badge_reel_nurse_stethoscope"];
 
 const cases = Object.entries(reference).flatMap(([design, names]) =>
   Object.entries(names).map(([name, expected]) => [design, name, expected]));
@@ -51,6 +51,34 @@ describe("nurse (LVN) matches the sample LVN.step", () => {
     expect(result.fontScale).toBeLessThan(0.5);
     expect(result.fontScale).toBeGreaterThan(0.4);
   }, 120_000);
+});
+
+describe("DR matches the sample DR.step", () => {
+  it("rebuilds the sample name on two lines at full size with the sample's volume", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("dr", "Sinclair-Parris");
+    expect(result.fontScale).toBe(1);
+    // DR.step (with SINCLAIR- / PARRIS) measured 8311.63 mm3 once turned face-up.
+    expect(Math.abs(result.volume - 8311.63) / 8311.63).toBeLessThan(0.0002);
+    // Sample size: 82.416 x 48.541 x 5 mm.
+    [82.416, 48.541, 5].forEach((v, i) => expect(Math.abs(result.bbox[i] - v)).toBeLessThan(0.02));
+  }, 120_000);
+
+  it("keeps a single name on one line, larger than the two-line size", async () => {
+    const builder = await nodeKeychainBuilder();
+    const result = await builder.build("dr", "Sarah");
+    expect(result.fontScale).toBeGreaterThan(0.8);
+    expect(result.fontScale).toBeLessThan(1);
+  }, 120_000);
+
+  it("splits names at spaces and hyphens only, and only on this design", () => {
+    const lines = (design, name) => nameLayouts(KEYCHAIN_DESIGNS[design], name).map((option) => option.lines);
+    expect(lines("dr", "Sarah")).toEqual([["Sarah"]]);
+    expect(lines("dr", "Sinclair-Parris")).toEqual([["Sinclair-Parris"], ["Sinclair-", "Parris"]]);
+    expect(lines("dr", "Mary Ann Lee")).toEqual([["Mary Ann Lee"], ["Mary", "Ann Lee"], ["Mary Ann", "Lee"]]);
+    expect(lines("dr", "Sarah -")).toEqual([["Sarah -"]]);
+    expect(lines("nurse_rn", "Mary Ann")).toEqual([["Mary Ann"]]);
+  });
 });
 
 describe("nurse stethoscope badge reel matches the sample Nurse Badge Reel - RN.step", () => {
