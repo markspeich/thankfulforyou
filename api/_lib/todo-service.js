@@ -83,10 +83,17 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     return { item: { ...item, events, files: await filesWithLinks(files) } };
   }
 
-  async function save({ workspaceId, me, item, revision, values, events }) {
+  /** A move to somebody else always shows in the history, right after the change that caused it. */
+  function withHandover({ item, values, events, people }) {
+    if (!values.owner_id || values.owner_id === item.ownerId) return events;
+    const line = { kind: "change", text: `Handed this to ${requirePerson(people, values.owner_id).name}.` };
+    return [...events.filter((event) => event.kind === "change"), line, ...events.filter((event) => event.kind !== "change")];
+  }
+
+  async function save({ workspaceId, me, item, people, revision, values, events }) {
     const changed = "This item changed while you had it open. Check the latest version, then try again.";
     if (Number(revision) !== item.revision) throw todoError(409, changed);
-    const saved = await store.saveItem({ workspaceId, personId: me.id, id: item.id, revision: item.revision, values, events });
+    const saved = await store.saveItem({ workspaceId, personId: me.id, id: item.id, revision: item.revision, values, events: withHandover({ item, values, events, people }) });
     if (!saved) throw todoError(409, changed);
     const result = await detail({ workspaceId, id: item.id });
     if (Object.keys(values).some((key) => key !== "priority")) alert({ workspaceId, me, ownerBefore: item.ownerId, item: result.item });
@@ -126,7 +133,9 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     if (item.status === "needs_ok" && !me.canApprove) throw todoError(403, "This item is waiting for an OK.");
     const approved = needsOk ? approval(me) : {};
     if (status === "in_progress") {
-      const worker = me.kind === "claude" ? me.id : workerFor(item, people);
+      // A Claude claims work this way. For a person the item stays where it is, unless whoever has it was only checking it.
+      const checking = ["needs_ok", "ready_to_check"].includes(item.status) || (needsOk && type === "app_change");
+      const worker = me.kind === "claude" ? me.id : checking ? workerFor(item, people) : item.ownerId;
       return { status, ...approved, worker_id: worker, owner_id: worker };
     }
     return { status, ...approved, owner_id: item.createdBy };
@@ -174,10 +183,10 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       if (differs("ownerId")) {
         const owner = requirePerson(people, changes.ownerId);
         values.owner_id = owner.id;
-        history.push(`Handed this to ${owner.name}.`);
+        if (values.status === "in_progress" && me.kind !== "claude") values.worker_id = owner.id;
       }
-      if (!history.length) return detail({ workspaceId, id });
-      return save({ workspaceId, me, item, revision, values, events: history.map((line) => ({ kind: "change", text: line })) });
+      if (!Object.keys(values).length) return detail({ workspaceId, id });
+      return save({ workspaceId, me, item, people, revision, values, events: history.map((line) => ({ kind: "change", text: line })) });
     },
     /** Sends a plan for approval. A new plan always needs a new OK. */
     async sendPlan({ workspaceId, me, id, revision, plan }) {
@@ -185,13 +194,13 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       if (item.status === "done") throw todoError(409, item.closedBy ? "This item is closed. Reopen it first." : "This item is done. Move it back to New first.");
       const clean = Object.fromEntries(Object.entries(PLAN_PARTS).map(([key, label]) => [key, text(plan?.[key], label, { max: 6000, required: key === "what" })]));
       const values = { ...noApproval, status: "needs_ok", owner_id: firstApprover(people).id, worker_id: me.id, plan: { ...clean, by: me.id, at: now() } };
-      return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.plan ? "Sent a new plan for approval." : "Sent a plan for approval." }] });
+      return save({ workspaceId, me, item, people, revision, values, events: [{ kind: "change", text: item.plan ? "Sent a new plan for approval." : "Sent a plan for approval." }] });
     },
     async approve({ workspaceId, me, id, revision }) {
       if (!me.canApprove) throw todoError(403, "Your sign-in can't approve items.");
       const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
       if (item.status !== "needs_ok") throw todoError(409, "This item is not waiting for an OK any more.");
-      return save({ workspaceId, me, item, revision, values: moveTo("approved", { item, type: item.type, me, people }), events: [{ kind: "change", text: item.plan ? "Approved the plan." : "Approved this." }] });
+      return save({ workspaceId, me, item, people, revision, values: moveTo("approved", { item, type: item.type, me, people }), events: [{ kind: "change", text: item.plan ? "Approved the plan." : "Approved this." }] });
     },
     /** Needs a comment: either its text, or one of the sender's own that was saved just before because it has files. */
     async sendBack({ workspaceId, me, id, revision, note, commentId = null }) {
@@ -204,22 +213,22 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       const worker = workerFor(item, people);
       const values = item.status === "needs_ok" ? { status: "new", ...noApproval, owner_id: worker } : { status: "in_progress", owner_id: worker, worker_id: worker };
       // Work that got this far without an OK, such as a research task, just goes on.
-      return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.status === "needs_ok" ? "Sent the plan back." : "Sent this back for changes." }, ...(comment ? [{ kind: "note", text: comment }] : [])] });
+      return save({ workspaceId, me, item, people, revision, values, events: [{ kind: "change", text: item.status === "needs_ok" ? "Sent the plan back." : "Sent this back for changes." }, ...(comment ? [{ kind: "note", text: comment }] : [])] });
     },
     /** Takes an item that is not needed any more off the open list. It counts as done, but shows that it was closed. */
     async close({ workspaceId, me, id, revision, note }) {
-      const item = await requireItem(workspaceId, id);
+      const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
       const reason = text(note, "The reason", { max: 6000 });
       if (item.status === "done") throw todoError(409, item.closedBy ? "This item is already closed." : "This item is already done.");
       if (me.kind === "claude" && item.createdBy !== me.id) throw todoError(403, "Only a person or whoever added this item can close it.");
-      return save({ workspaceId, me, item, revision, values: { status: "done", closed_by: me.id }, events: [{ kind: "change", text: "Closed this, not needed." }, ...(reason ? [{ kind: "note", text: reason }] : [])] });
+      return save({ workspaceId, me, item, people, revision, values: { status: "done", closed_by: me.id }, events: [{ kind: "change", text: "Closed this, not needed." }, ...(reason ? [{ kind: "note", text: reason }] : [])] });
     },
     /** Puts a closed item back to New, with whoever was working on it. It needs a new OK. */
     async reopen({ workspaceId, me, id, revision }) {
       const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
       if (!item.closedBy) throw todoError(409, "This item is not closed.");
       if (me.kind === "claude" && (item.createdBy !== me.id || people.find((entry) => entry.id === item.closedBy)?.kind !== "claude")) throw todoError(403, "Only a person can reopen this item.");
-      return save({ workspaceId, me, item, revision, values: { status: "new", ...noApproval, closed_by: null, owner_id: item.workerId || item.ownerId }, events: [{ kind: "change", text: "Reopened this." }] });
+      return save({ workspaceId, me, item, people, revision, values: { status: "new", ...noApproval, closed_by: null, owner_id: item.workerId || item.ownerId }, events: [{ kind: "change", text: "Reopened this." }] });
     },
     /**
      * Adds a comment. Its files are either uploaded first with startUpload (fileIds), or sent

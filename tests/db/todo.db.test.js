@@ -49,7 +49,7 @@ describe("To-Do persistence", () => {
     await step("update", developer, { changes: { status: "ready_to_check" } });
     await step("update", owner, { changes: { status: "done" } });
     expect(item).toMatchObject({ status: "done", approvedBy: owner.id, doneAt: expect.any(String), revision: 6 });
-    expect(item.events).toHaveLength(6);
+    expect(item.events).toHaveLength(9);
   });
   it("closes an item with its reason, and clears the mark when it is reopened", async () => {
     let item = await add();

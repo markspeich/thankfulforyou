@@ -50,7 +50,8 @@ describe("To-Do approvals", () => {
     expect(todo.item).toMatchObject({ status: "ready_to_check", ownerId: "mark" });
     await todo.as(mark).update(setStatus("done"));
     expect(todo.item.status).toBe("done");
-    expect(todo.events.map((event) => event.personId)).toEqual(["developer", "mark", "developer", "developer", "mark"]);
+    expect(todo.events.map((event) => event.personId)).toEqual(["developer", "developer", "mark", "mark", "developer", "developer", "developer", "mark"]);
+    expect(todo.events.map((event) => event.text)).toEqual(["Sent a plan for approval.", "Handed this to Mark.", "Approved the plan.", "Handed this to Developer.", "Changed the status to In progress.", "Changed the status to Ready to check.", "Handed this to Mark.", "Changed the status to Done."]);
   });
   it.each([["a Claude", developer], ["a person who cannot approve", partner]])("never lets %s approve, or start work that was not approved", async (_label, me) => {
     const todo = setup({ status: "needs_ok", plan: { what: "x" }, ownerId: "mark" });
@@ -137,6 +138,53 @@ describe("To-Do approvals", () => {
     expect(todo.store.createItem).toHaveBeenCalledWith(expect.objectContaining({ personId: "partner", item: { type: "new_design", title: "Sunflower", details: "", priority: "normal", ownerId: "assistant" } }));
     await todo.as(partner).create({ type: "other", title: "Order acrylic" });
     expect(todo.store.createItem.mock.lastCall[0].item.ownerId).toBe("partner");
+  });
+});
+
+describe("Who has a To-Do item once work starts", () => {
+  const texts = (todo) => todo.events.map((event) => event.text);
+  it.each([["the Claude who has it", "developer"], ["the person who set it", "mark"]])("keeps it with %s when a person starts it, also after a later Send back", async (_label, ownerId) => {
+    const todo = setup({ type: "other", createdBy: "assistant", workerId: "partner", ownerId });
+    await todo.as(mark).update(setStatus("in_progress"));
+    expect(todo.item).toMatchObject({ status: "in_progress", ownerId, workerId: ownerId });
+    expect(texts(todo)).toEqual(["Changed the status to In progress."]);
+    await todo.as(mark).update(setStatus("ready_to_check"));
+    expect(todo.item.ownerId).toBe("assistant");
+    await todo.as(mark).sendBack({ note: "Again" });
+    expect(todo.item).toMatchObject({ status: "in_progress", ownerId });
+  });
+  it.each(["needs_ok", "ready_to_check"])("gives it to whoever does the work when a person starts it from %s", async (status) => {
+    const todo = setup({ type: "other", status, plan: { what: "x" }, approvedAt: status === "needs_ok" ? null : "2026-12-24T11:00:00Z", ownerId: "mark", workerId: "assistant", createdBy: "partner" });
+    await todo.as(mark).update(setStatus("in_progress"));
+    expect(todo.item).toMatchObject({ status: "in_progress", ownerId: "assistant", workerId: "assistant" });
+    expect(texts(todo)).toEqual(["Changed the status to In progress.", "Handed this to Assistant."]);
+  });
+  it("gives an app change that gets its OK this way to whoever does the work", async () => {
+    const todo = setup({ ownerId: "mark", createdBy: "assistant" });
+    await todo.as(mark).update(setStatus("in_progress"));
+    expect(todo.item).toMatchObject({ status: "in_progress", ownerId: "developer", workerId: "developer", approvedBy: "mark" });
+    expect(texts(todo).at(-1)).toBe("Handed this to Developer.");
+  });
+  it("still lets a Claude claim an item by starting it", async () => {
+    const todo = setup({ type: "other", ownerId: "mark" });
+    await todo.as(assistant).update(setStatus("in_progress"));
+    expect(todo.item).toMatchObject({ ownerId: "assistant", workerId: "assistant" });
+    expect(texts(todo)).toEqual(["Changed the status to In progress.", "Handed this to Assistant."]);
+  });
+  it("follows an owner chosen in the same change, and names them once", async () => {
+    const todo = setup({ type: "other", ownerId: "mark" });
+    await todo.as(mark).update({ changes: { status: "in_progress", ownerId: "partner" } });
+    expect(todo.item).toMatchObject({ ownerId: "partner", workerId: "partner" });
+    expect(texts(todo)).toEqual(["Changed the status to In progress.", "Handed this to Partner."]);
+    await todo.as(mark).update({ changes: { ownerId: "assistant" } });
+    expect(texts(todo).at(-1)).toBe("Handed this to Assistant.");
+  });
+  it("shows the handover of a plan or work that is sent back before the comment", async () => {
+    for (const status of ["needs_ok", "ready_to_check"]) {
+      const todo = setup({ status, ownerId: "mark", workerId: "developer", plan: { what: "x" } });
+      await todo.as(mark).sendBack({ note: "Smaller" });
+      expect(texts(todo).slice(1)).toEqual(["Handed this to Developer.", "Smaller"]);
+    }
   });
 });
 
