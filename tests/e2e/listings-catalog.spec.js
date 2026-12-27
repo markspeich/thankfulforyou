@@ -19,7 +19,7 @@ function catalog() {
     warnings: [],
   };
 }
-const draft = (id) => ({ id, revision: 1, title: "Draft title", description: "", bullets: ["", "", "", "", ""], basePriceCents: 1999, images: [], warnings: [], facts: {} });
+const draft = (id) => ({ id, revision: 1, etsyListingId: "4", title: "Draft title", description: "", bullets: ["", "", "", "", ""], basePriceCents: 1999, images: [], warnings: [], facts: {} });
 const live = { sku: "LVN 1/2", asin: "B0TEST", title: "LVN live title", productType: "BADGE_HOLDER", buyable: false, regularPriceCents: 1999, salePriceCents: 1699, saleStartsAt: "2026-12-01", saleEndsAt: "2026-12-31", saleState: "active", quantity: 0, fulfilledByAmazon: false, bullets: ["Clips on"], description: "Live description", images: [PIXEL], attributes: [{ name: "brand", value: "Generic" }], issues: [{ code: "1", severity: "ERROR", message: "Main image is missing.", attributes: ["main_image"] }], checkedAt: "2026-12-23T18:00:00Z", etsy: etsy("2"), draftId: "draft-9" };
 
 async function openApp(page, path, respond = {}) {
@@ -394,6 +394,48 @@ test("a draft page shows only its draft, without Etsy import controls", async ({
   await page.getByRole("link", { name: "Back to Listings" }).click();
   await expect(row(page, "Doctor Reel").getByRole("link", { name: "Draft, not sent" })).toBeVisible();
   await expect(page.getByRole("button", { name: /import etsy/i })).toHaveCount(0);
+});
+
+const withoutDraft = () => { const next = catalog(); next.rows[4].draft = null; return next; };
+
+test("Delete draft asks first, then opens Listings where the product can start again", async ({ page }, testInfo) => {
+  let deleted = false;
+  const posts = await openApp(page, "/listings", {
+    catalog: (route) => route.fulfill({ json: deleted ? withoutDraft() : catalog() }),
+    deleteDraft: (route) => { deleted = true; return route.fulfill({ json: { deleted: true } }); },
+  });
+  await expect(page.getByRole("button", { name: "Drafts 1" })).toBeVisible();
+  await row(page, "Doctor Reel").getByRole("link", { name: "Draft, not sent" }).click();
+  const button = page.getByRole("button", { name: "Delete draft" });
+  await page.screenshot({ path: testInfo.outputPath("delete-draft-page.png") });
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Delete this Amazon draft?" });
+  await expect(dialog).toContainText('The draft for "Draft title" is deleted for good');
+  await expect(dialog).toContainText("can't be undone");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath("delete-draft-confirm.png") });
+  await page.keyboard.press("Escape");
+  await expect(button).toBeFocused();
+  expect(posts).toEqual([]);
+  await button.click();
+  await dialog.getByRole("button", { name: "Delete draft" }).click();
+  await expect(page).toHaveURL(/\/listings$/);
+  await expect(page.getByRole("button", { name: "Drafts 0" })).toBeVisible();
+  await expect(row(page, "Doctor Reel").getByRole("button", { name: "Create Amazon Listing" })).toBeFocused();
+  expect(posts).toEqual([{ action: "deleteDraft", id: "draft-4", revision: 1, confirmDelete: true }]);
+  await page.screenshot({ path: testInfo.outputPath("after-delete.png") });
+});
+
+test("a refused draft delete says why and keeps the draft open", async ({ page }) => {
+  await openApp(page, "/listings/draft-4", { deleteDraft: (route) => route.fulfill({ status: 409, json: { error: "This draft changed. Reload it and try again." } }) });
+  await page.getByLabel("Title", { exact: true }).fill("Unsaved title");
+  await page.getByRole("button", { name: "Delete draft" }).click();
+  await page.getByRole("dialog", { name: "Delete this Amazon draft?" }).getByRole("button", { name: "Delete draft" }).click();
+  const failure = page.getByRole("dialog", { name: "Listing request failed" });
+  await expect(failure).toContainText("This draft changed. Reload it and try again.");
+  await failure.getByRole("button").first().click();
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Unsaved title");
+  await expect(page).toHaveURL(/draft-4$/);
 });
 
 test("the retired import address opens Listings", async ({ page }) => {

@@ -51,6 +51,21 @@ test("an uploaded photo that was never sent is deleted from the draft after one 
   expect(state.posts.at(-1)).toMatchObject({ action: "deleteImage", imageId: id(4), confirmDelete: true, revision: 1 });
 });
 
+test("Delete draft is offered only while nothing was sent", async ({ page }) => {
+  const state = await mount(page, draftWith());
+  const button = page.getByRole("button", { name: "Delete draft" });
+  await expect(button).toBeVisible();
+  const reopen = async (draft) => { state.draft = draft; await page.evaluate(async () => { window.workspace.reset(); await window.workspace.open(); }); };
+  const sent = (status) => draftWith({ attempts: [{ id: "a", revision: 1, sku: "SKU-1", action: "submit", status, issues: [], createdAt: "2026-12-27T00:00:00Z" }] });
+  for (const status of ["accepted", "unknown", "running"]) { await reopen(sent(status)); await expect(page.getByRole("heading", { name: "Amazon listing details" })).toBeVisible(); await expect(button).toHaveCount(0); }
+  await reopen(sent("invalid"));
+  await expect(button).toBeVisible();
+  // The history the page gets is cut off, so the server says whether anything was sent.
+  await reopen(draftWith({ amazonProduction: { sku: "SKU-1", attempts: [], localIssues: [], isSent: true } }));
+  await expect(page.getByRole("heading", { name: "Amazon listing details" })).toBeVisible();
+  await expect(button).toHaveCount(0);
+});
+
 test("a deleted Etsy photo stays in the Etsy details and can be put back, not included", async ({ page }, testInfo) => {
   await mount(page, draftWith(), (route, body, current) => {
     if (body.action === "checkPhotoRemoval") return route.fulfill({ json: { listings: [] } });

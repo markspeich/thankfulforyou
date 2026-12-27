@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { createSupabaseAdminClient } from "./supabase-admin.js";
-import { LISTING_ASSET_BUCKET, listingAssetPath, readBase64Raster, validateRasterBytes } from "./listing-assets.js";
+import { LISTING_ASSET_BUCKET, deleteFolderFiles, listingAssetFolder, listingAssetPath, readBase64Raster, validateRasterBytes } from "./listing-assets.js";
 import { DEFAULT_LISTING_COPY_PROMPT } from "./listing-copy-prompt.js";
 import { MAX_COLORS } from "../../src/amazon-colors.js";
 import { BADGE_HOLDER, NUMBER_KEYS, TEXT_KEYS, isAttributeName, isBlank, isProductType, productTypeOf } from "../../src/amazon-product-details.js";
@@ -292,6 +292,14 @@ export function createListingStore({ supabase = createSupabaseAdminClient(), now
         if (fileError) console.error("Listing photo file was not deleted", fileError.name || "Error");
       }
       return getDraft({ workspaceId, id: draftId });
+    },
+    /** Deletes a draft that was never sent to Amazon, for good. The database refuses when it was sent, or may have been. */
+    async deleteDraft({ workspaceId, id, revision }) {
+      const { data: deleted, error } = await supabase.rpc("delete_listing_draft_atomic", { p_workspace_id: workspaceId, p_draft_id: id, p_revision: revision });
+      if (error?.code === "P0001") throw listingError(409, error.message);
+      if (error) throw error;
+      if (!deleted) throw listingError(409, "This draft changed. Reload it and try again.");
+      await deleteFolderFiles(supabase.storage.from(LISTING_ASSET_BUCKET), listingAssetFolder({ workspaceId, draftId: id }));
     },
     async restoreAsset({ workspaceId, draftId, revision, imageId }) {
       const { data, error } = await supabase.rpc("restore_listing_asset_atomic", { p_workspace_id: workspaceId, p_draft_id: draftId, p_revision: revision, p_asset_id: imageId });

@@ -176,6 +176,15 @@ export function createListingsHandler({
         const { imagePreview } = await production.runImages({ workspaceId, draft, action: imageAction, confirmed: payload.confirmImages === true, sku: typeof payload.sku === "string" ? payload.sku : null });
         return res.status(200).json({ draft: await withSandbox(await store.getDraft({ workspaceId, id: draft.id })), imagePreview });
       }
+      if (payload.action === "deleteDraft") {
+        if (payload.confirmDelete !== true) throw listingError(400, "Confirm deleting this draft.");
+        const draft = await store.getDraft({ workspaceId, id: payload.id });
+        if (!draft) throw listingError(404, "Listing draft not found.");
+        if (Number(payload.revision) !== draft.revision) throw listingError(409, "This draft changed. Reload it and try again.");
+        await store.deleteDraft({ workspaceId, id: draft.id, revision: draft.revision });
+        await production?.deleteStagedPhotos({ workspaceId, draftId: draft.id });
+        return res.status(200).json({ deleted: true });
+      }
       if (["checkPhotoRemoval", "sendPhotoRemoval", "deleteImage", "restoreImage"].includes(payload.action)) {
         const { action, imageId, sku = null } = payload;
         if (typeof imageId !== "string" || !/^[0-9a-f-]{36}$/i.test(imageId)) throw listingError(400, "imageId is required.");

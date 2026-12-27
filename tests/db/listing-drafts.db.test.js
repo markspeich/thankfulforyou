@@ -92,6 +92,47 @@ describe("listing draft persistence", () => {
     const restored = await store.restoreAsset({ workspaceId, draftId: draft.id, revision: removed.revision, imageId: etsy.id });
     expect(restored.images.find((image) => image.id === etsy.id)).toMatchObject({ selected: false, main: false, approved: false });
   });
+  it("deletes a draft that was never sent, with its photo files, and lets the listing start again", async () => {
+    const source = { workspaceId, etsyShopId: "shop", etsyListingId: randomUUID(), source: { title: "Delete me", description: "", images: [{ bytes: Buffer.from(png.dataBase64, "base64"), mimeType: "image/png", main: true }] } };
+    const { draft: first } = await store.importDraft(source);
+    const draft = await store.uploadAsset({ workspaceId, draftId: first.id, revision: first.revision, file: png });
+    const files = must(await admin.from("listing_assets").select("storage_path").eq("draft_id", draft.id)).map((asset) => asset.storage_path);
+    expect(files).toHaveLength(2);
+    const kept = await store.uploadAsset({ workspaceId, draftId: (await createDraft()).id, revision: 1, file: png });
+    const attempts = createProductionAttemptStore({ supabase: admin });
+    const context = { workspaceId, draftId: draft.id, revision: draft.revision, hash: "delete-test", sellerId: "TEST-DELETE", sku: "DELETE-1" };
+    const remove = (values = {}) => store.deleteDraft({ workspaceId, id: draft.id, revision: draft.revision, ...values });
+    await expect(remove({ revision: first.revision })).rejects.toThrow(/This draft changed/);
+    await expect(remove({ workspaceId: otherWorkspaceId })).rejects.toMatchObject({ statusCode: 409 });
+    expect((await member.rpc("delete_listing_draft_atomic", { p_workspace_id: workspaceId, p_draft_id: draft.id, p_revision: draft.revision })).error).not.toBeNull();
+    const check = await attempts.claim({ ...context, action: "validate" });
+    await expect(remove()).rejects.toThrow(/still running/);
+    await attempts.finish({ workspaceId, id: check.id, status: "checked" });
+    // A send that Amazon refused left nothing there.
+    await attempts.finish({ workspaceId, id: (await attempts.claim({ ...context, action: "submit" })).id, status: "invalid" });
+    // A check that never got an answer does not lock the draft for good.
+    const stuck = await attempts.claim({ ...context, action: "validate" });
+    must(await admin.from("listing_amazon_production_attempts").update({ created_at: new Date(Date.now() - 6 * 60_000).toISOString() }).eq("id", stuck.id));
+    await remove();
+    expect(await store.getDraft({ workspaceId, id: draft.id })).toBeNull();
+    for (const table of ["listing_assets", "listing_amazon_production_attempts"]) expect(must(await admin.from(table).select("id").eq("draft_id", draft.id))).toEqual([]);
+    for (const path of files) expect((await admin.storage.from("listing-draft-assets").download(path)).error).not.toBeNull();
+    const { storage_path: keptPath } = must(await admin.from("listing_assets").select("storage_path").eq("draft_id", kept.id).single());
+    expect((await admin.storage.from("listing-draft-assets").download(keptPath)).error).toBeNull();
+    await expect(remove()).rejects.toMatchObject({ statusCode: 409 });
+    expect(await store.importDraft(source)).toMatchObject({ existing: false });
+  });
+  it.each(["accepted", "unknown", "running"])("keeps a draft whose send is %s", async (status) => {
+    const draft = await createDraft(); const attempts = createProductionAttemptStore({ supabase: admin });
+    const context = { workspaceId, draftId: draft.id, revision: draft.revision, hash: "keep-test", sellerId: "TEST-KEEP", sku: `KEEP-${status}` };
+    await attempts.finish({ workspaceId, id: (await attempts.claim({ ...context, action: "validate" })).id, status: "checked" });
+    const send = await attempts.claim({ ...context, action: "submit" });
+    if (status === "running") must(await admin.from("listing_amazon_production_attempts").update({ created_at: new Date(Date.now() - 60 * 60_000).toISOString() }).eq("id", send.id));
+    else await attempts.finish({ workspaceId, id: send.id, status });
+    await expect(store.deleteDraft({ workspaceId, id: draft.id, revision: draft.revision })).rejects.toThrow(/was sent to Amazon/);
+    expect(await store.getDraft({ workspaceId, id: draft.id })).not.toBeNull();
+    await attempts.finish({ workspaceId, id: send.id, status: "failed" });
+  });
   it("preserves manual edits when the same Etsy listing is imported again", async () => {
     const draft = await createDraft();
     await store.updateDraft({ workspaceId, id: draft.id, revision: draft.revision, changes: { title: "Manually edited" } });

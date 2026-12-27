@@ -54,6 +54,22 @@ describe("listing preparation API", () => {
     expect(store.deleteAsset).toHaveBeenCalledWith({ workspaceId: "workspace-1", draftId: "draft-1", revision: 3, imageId: other, isOffAmazon: true });
     expect((await post({ action: "restoreImage" })).statusCode).toBe(200);
   });
+  it("deletes a draft only when confirmed and unchanged, then the photo copies made for Amazon", async () => {
+    const store = { ...deps.store, deleteDraft: vi.fn() }; const deleteStagedPhotos = vi.fn();
+    const handler = createListingsHandler({ ...deps, store, productionService: { configured: () => true, describe: vi.fn(), deleteStagedPhotos } });
+    const post = async (body) => { const res = response(); await handler({ method: "POST", body: { action: "deleteDraft", id: "draft-1", revision: 3, confirmDelete: true, ...body } }, res); return res; };
+    expect((await post({ confirmDelete: undefined })).statusCode).toBe(400);
+    expect((await post({ revision: 2 })).body.error).toMatch(/Reload it/);
+    expect(store.deleteDraft).not.toHaveBeenCalled();
+    store.deleteDraft.mockRejectedValueOnce(Object.assign(new Error("This draft was sent to Amazon."), { statusCode: 409, expose: true }));
+    expect((await post()).statusCode).toBe(409);
+    expect(deleteStagedPhotos).not.toHaveBeenCalled();
+    expect(await post()).toMatchObject({ statusCode: 200, body: { deleted: true } });
+    expect(store.deleteDraft).toHaveBeenLastCalledWith({ workspaceId: "workspace-1", id: "draft-1", revision: 3 });
+    expect(deleteStagedPhotos).toHaveBeenCalledWith({ workspaceId: "workspace-1", draftId: "draft-1" });
+    store.getDraft.mockResolvedValueOnce(null);
+    expect((await post()).statusCode).toBe(404);
+  });
   it("does not expose draft data before authenticating", async () => {
     deps.resolveAuth.mockRejectedValue(Object.assign(new Error("Authentication required."), { statusCode: 401, expose: true }));
     const res = response();

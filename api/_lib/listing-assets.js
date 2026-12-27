@@ -152,4 +152,21 @@ async function cancelReader(reader) { try { await reader?.cancel?.(); } catch {}
 async function cancelResponse(response) { try { if (response?.body?.cancel) await response.body.cancel(); else await cancelReader(response?.body?.getReader?.()); } catch {} }
 function contentType(value) { return typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : ""; }
 
-export function listingAssetPath({ workspaceId, draftId, extension, id = crypto.randomUUID() }) { return `workspaces/${String(workspaceId).replace(/[^a-z0-9-]/gi, "")}/listing-drafts/${String(draftId).replace(/[^a-z0-9-]/gi, "")}/${id}.${extension}`; }
+export function listingAssetFolder({ workspaceId, draftId }) { return `workspaces/${String(workspaceId).replace(/[^a-z0-9-]/gi, "")}/listing-drafts/${String(draftId).replace(/[^a-z0-9-]/gi, "")}`; }
+export function listingAssetPath({ workspaceId, draftId, extension, id = crypto.randomUUID() }) { return `${listingAssetFolder({ workspaceId, draftId })}/${id}.${extension}`; }
+/** Deletes the files of a draft that is gone. One that can't be deleted stays private and is not shown anywhere, so it is only logged. */
+export async function deleteFolderFiles(bucket, folder) {
+  const PAGE = 1000;
+  try {
+    for (let listed = PAGE; listed === PAGE;) {
+      const { data, error } = await bucket.list(folder, { limit: PAGE });
+      if (error) throw error;
+      listed = data.length;
+      if (!listed) return;
+      const removed = await bucket.remove(data.map(({ name }) => `${folder}/${name}`));
+      if (removed.error) throw removed.error;
+      // Nothing deleted means that asking again would not help.
+      if (!removed.data?.length) throw new Error("No files were deleted.");
+    }
+  } catch (error) { console.error("Listing draft files were not deleted", error?.name || "Error"); }
+}

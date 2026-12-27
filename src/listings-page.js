@@ -106,7 +106,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     <section class="catalog-view" data-view="amazon" aria-label="Live Amazon listing" hidden></section>
     <div class="catalog-draft-view" data-view="draft" hidden><h1 class="catalog-visually-hidden">Amazon draft</h1><div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a><div data-draft-customization></div></div><div data-editor></div></div>`;
   const views = Object.fromEntries([...root.querySelectorAll("[data-view]")].map((node) => [node.dataset.view, node]));
-  const editor = createEditor({ root: root.querySelector("[data-editor]"), getAccessToken, onAccessToken, onAuthenticationRequired });
+  const editor = createEditor({ root: root.querySelector("[data-editor]"), getAccessToken, onAccessToken, onAuthenticationRequired, onDeleted: showDeletedDraft });
 
   let itemId = null;
   let catalog = null;
@@ -470,6 +470,19 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const payload = await runAction({ title: "Creating Amazon Draft", description: "Copying the text and photos from Etsy into a draft. Nothing is sent to Amazon.", progressLabel: "Reading the Etsy listing...", failure: "Unable to start the Amazon draft.", focus: `[data-create="${etsyListingId}"]` },
       (accessToken) => importEtsyListing({ source: etsyListingId, accessToken }));
     if (payload) navigate(payload.draft.id);
+  }
+
+  // The list from before the delete still has the draft, so it is read again. A read that is under way may be older.
+  async function showDeletedDraft({ etsyListingId }) {
+    const requestEpoch = epoch;
+    catalog = null;
+    catalogVersion += 1;
+    await loadingCatalog;
+    if (requestEpoch !== epoch) return;
+    navigate(null);
+    await loadingCatalog;
+    if (requestEpoch !== epoch || itemId) return;
+    (views.catalog.querySelector(`[data-create="${CSS.escape(etsyListingId)}"]`) || views.catalog.querySelector("[data-search]"))?.focus();
   }
 
   function downloadCsv() {

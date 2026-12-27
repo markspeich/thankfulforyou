@@ -6588,8 +6588,10 @@ img.database-order-row-thumbnail {
   .color-fields :is(label, .photo-picker-field), .color-fields label:nth-child(-n + 2) { grid-column: span 6; }
 }
 .amazon-photo-dialog { width: min(760px, calc(100vw - 32px)); }
-.listings-image .listings-image-delete { border: 1px solid #b42318; background: #fff; color: #b42318; box-shadow: none; }
-.listings-image .listings-image-delete:hover:not(:disabled) { background: #fef3f2; color: #b42318; }
+.listings-header-actions .listings-delete-draft { padding-inline: 14px; white-space: nowrap; }
+.listings-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.listings-image .listings-image-delete, .listings-header-actions .listings-delete-draft { border: 1px solid #b42318; background: #fff; color: #b42318; box-shadow: none; }
+.listings-image .listings-image-delete:hover:not(:disabled), .listings-header-actions .listings-delete-draft:hover:not(:disabled) { background: #fef3f2; color: #b42318; }
 .listings-source-photo { display: grid; align-content: start; gap: 6px; }
 .listings-source-photo.is-removed img { opacity: 0.5; }
 .listings-source-photo span { color: var(--muted); font-size: 0.8rem; }

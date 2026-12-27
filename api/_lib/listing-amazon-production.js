@@ -118,7 +118,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
   if(requested==null&&choices.length>1)throw listingError(400,'This Etsy listing has several SKUs. Choose the one this Amazon listing is for.');
   return requested??choices[0];
  }
- async function describe({workspaceId,draft}){if(colorsOf(draft))return describeGroup({workspaceId,draft});const {choices}=await readSkuChoices({workspaceId,draft});return {sku:choices.length===1?choices[0]:'',skuChoices:choices,notice:PRODUCTION_NOTICE,localIssues:[...localIssues(draft),...(choices.length?[]:[SKU_UNKNOWN])],attempts:await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})};}
+ async function describe({workspaceId,draft}){if(colorsOf(draft))return describeGroup({workspaceId,draft});const {submitted,choices}=await readSkuChoices({workspaceId,draft});return {isSent:Boolean(submitted),sku:choices.length===1?choices[0]:'',skuChoices:choices,notice:PRODUCTION_NOTICE,localIssues:[...localIssues(draft),...(choices.length?[]:[SKU_UNKNOWN])],attempts:await attempts.list({workspaceId,draftId:draft.id,sellerId:sellerId()})};}
  const sentEntries=({workspaceId,draft})=>attempts.sent({workspaceId,draftId:draft.id,sellerId:sellerId()});
  /** Each entry of a color group: whether it was sent, its last check, and what Amazon last said. */
  async function describeGroup({workspaceId,draft}){
@@ -133,7 +133,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
    const answer=wasSent?seen||send:[send,check].filter(Boolean).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];
    return {role:entry.role,index:entry.index,sku:entry.sku,name:entry.name,sent:wasSent,canSend:!wasSent||isLost,checked:check?.status==='checked',onAmazon:['inactive','buyable'].includes(seen?.status),answer:answer?{action:answer.action,status:answer.status,createdAt:answer.createdAt,issues:answer.issues||[]}:null};
   });
-  return {sku:'',skuChoices:[],notice:GROUP_NOTICE,localIssues:[...issues],attempts:log.slice(0,30),group:{entries}};
+  return {isSent:sent.length>0,sku:'',skuChoices:[],notice:GROUP_NOTICE,localIssues:[...issues],attempts:log.slice(0,30),group:{entries}};
  }
  // The entry a request is about, as a draft of its own.
  function findEntry({draft,sku}){
@@ -198,7 +198,7 @@ export function createListingAmazonProductionService({attempts=createProductionA
   return colors?withoutVariationFields(requirements):requirements;
  }
  const photoRemoval=createListingPhotoRemoval({attempts,api,sellerId,imageDelivery,...(fetchPhoto?{fetchPhoto}:{})});
- return {configured,describe,runImages,photoRemoval,submittedSku,sentEntries,suggestProductTypes,describeProductType,async run({workspaceId,draft:savedDraft,action,confirmed=false,sku:requestedSku=null}){
+ return {configured,describe,runImages,photoRemoval,deleteStagedPhotos:imageDelivery.deleteStaged,submittedSku,sentEntries,suggestProductTypes,describeProductType,async run({workspaceId,draft:savedDraft,action,confirmed=false,sku:requestedSku=null}){
   if(!configured())throw listingError(409,'Production Amazon credentials are not configured.');
   if(!['validate','submit','reconcile'].includes(action))throw listingError(400,'Unsupported production action.');
   if(action==='submit'&&confirmed!==true)throw listingError(400,'Confirm creation of a real Amazon product-only listing.');

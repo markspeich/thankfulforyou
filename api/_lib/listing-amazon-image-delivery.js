@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { validateRasterBytes } from "./listing-assets.js";
+import { deleteFolderFiles, validateRasterBytes } from "./listing-assets.js";
 
 export const AMAZON_IMAGE_BUCKET = "amazon-listing-delivery";
 const fail = message => Object.assign(new Error(message), { statusCode: 409, expose: true });
@@ -25,6 +25,12 @@ export function createAmazonImageDelivery({ env = process.env, source = null, de
       const cloud = destination || createClient(env.AMAZON_IMAGE_STORAGE_URL, env.AMAZON_IMAGE_STORAGE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
       const { data, error } = await cloud.storage.from(AMAZON_IMAGE_BUCKET).download(path);
       return error || !data ? null : Buffer.from(await data.arrayBuffer());
+    },
+    // Only for a draft that never went to Amazon. Otherwise Amazon may still need the files.
+    async deleteStaged({ workspaceId, draftId }) {
+      if (!configured()) return;
+      const cloud = destination || createClient(env.AMAZON_IMAGE_STORAGE_URL, env.AMAZON_IMAGE_STORAGE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+      await deleteFolderFiles(cloud.storage.from(AMAZON_IMAGE_BUCKET), `${workspaceId}/${draftId}`);
     },
     async prepare({ workspaceId, draft }) {
       if (!configured()) throw fail("Configure cloud image storage before production validation. Local image URLs cannot be fetched by Amazon.");

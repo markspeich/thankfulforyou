@@ -27,3 +27,15 @@ it("turns WebP into JPEG for Amazon, with transparent areas white, and leaves ot
  const png={bytes:Buffer.from("x"),mimeType:"image/png",extension:"png"};
  expect(await toAmazonRaster(png)).toBe(png);
 });
+it("deletes only the copies of one draft, and never fails the delete when storage does", async () => {
+ const bucket={list:vi.fn().mockResolvedValue({data:[{name:"a.jpg"},{name:"b.png"}]}),remove:vi.fn(async paths=>({data:paths}))};
+ const delivery=createAmazonImageDelivery({destination:{storage:{from:()=>bucket}}});
+ await delivery.deleteStaged({workspaceId:"workspace",draftId:"draft"});
+ expect(bucket.list.mock.calls).toEqual([["workspace/draft",{limit:1000}]]);
+ expect(bucket.remove.mock.calls).toEqual([[["workspace/draft/a.jpg","workspace/draft/b.png"]]]);
+ const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+ bucket.list.mockResolvedValueOnce({error:new Error("down")});
+ await expect(delivery.deleteStaged({workspaceId:"workspace",draftId:"draft"})).resolves.toBeUndefined();
+ expect(log).toHaveBeenCalledOnce();log.mockRestore();
+ await createAmazonImageDelivery({env:{}}).deleteStaged({workspaceId:"workspace",draftId:"draft"});
+});
