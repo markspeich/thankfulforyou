@@ -166,6 +166,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       if (values.type === "app_change" && !item.approvedAt && me.canApprove && ["in_progress", "ready_to_check"].includes(item.status)) Object.assign(values, approval(me));
       if (differs("priority")) { values.priority = choice(changes.priority, PRIORITIES, "Priority"); history.push(`Changed the priority to ${PRIORITIES[values.priority]}.`); }
       if (differs("status")) {
+        if (item.closedBy) throw todoError(409, "This item is closed. Reopen it first.");
         const status = choice(changes.status, STATUSES, "Status");
         Object.assign(values, moveTo(status, { item, type: values.type || item.type, me, people }));
         history.push(status === "approved" ? "Approved this." : `Changed the status to ${STATUSES[status]}.`);
@@ -181,7 +182,7 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
     /** Sends a plan for approval. A new plan always needs a new OK. */
     async sendPlan({ workspaceId, me, id, revision, plan }) {
       const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
-      if (item.status === "done") throw todoError(409, "This item is done. Move it back to New first.");
+      if (item.status === "done") throw todoError(409, item.closedBy ? "This item is closed. Reopen it first." : "This item is done. Move it back to New first.");
       const clean = Object.fromEntries(Object.entries(PLAN_PARTS).map(([key, label]) => [key, text(plan?.[key], label, { max: 6000, required: key === "what" })]));
       const values = { ...noApproval, status: "needs_ok", owner_id: firstApprover(people).id, worker_id: me.id, plan: { ...clean, by: me.id, at: now() } };
       return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.plan ? "Sent a new plan for approval." : "Sent a plan for approval." }] });
@@ -204,6 +205,21 @@ export function createTodoService({ store = createTodoStore(), now = () => new D
       const values = item.status === "needs_ok" ? { status: "new", ...noApproval, owner_id: worker } : { status: "in_progress", owner_id: worker, worker_id: worker };
       // Work that got this far without an OK, such as a research task, just goes on.
       return save({ workspaceId, me, item, revision, values, events: [{ kind: "change", text: item.status === "needs_ok" ? "Sent the plan back." : "Sent this back for changes." }, ...(comment ? [{ kind: "note", text: comment }] : [])] });
+    },
+    /** Takes an item that is not needed any more off the open list. It counts as done, but shows that it was closed. */
+    async close({ workspaceId, me, id, revision, note }) {
+      const item = await requireItem(workspaceId, id);
+      const reason = text(note, "The reason", { max: 6000 });
+      if (item.status === "done") throw todoError(409, item.closedBy ? "This item is already closed." : "This item is already done.");
+      if (me.kind === "claude" && item.createdBy !== me.id) throw todoError(403, "Only a person or whoever added this item can close it.");
+      return save({ workspaceId, me, item, revision, values: { status: "done", closed_by: me.id }, events: [{ kind: "change", text: "Closed this, not needed." }, ...(reason ? [{ kind: "note", text: reason }] : [])] });
+    },
+    /** Puts a closed item back to New, with whoever was working on it. It needs a new OK. */
+    async reopen({ workspaceId, me, id, revision }) {
+      const [item, people] = await Promise.all([requireItem(workspaceId, id), store.listPeople({ workspaceId })]);
+      if (!item.closedBy) throw todoError(409, "This item is not closed.");
+      if (me.kind === "claude" && (item.createdBy !== me.id || people.find((entry) => entry.id === item.closedBy)?.kind !== "claude")) throw todoError(403, "Only a person can reopen this item.");
+      return save({ workspaceId, me, item, revision, values: { status: "new", ...noApproval, closed_by: null, owner_id: item.workerId || item.ownerId }, events: [{ kind: "change", text: "Reopened this." }] });
     },
     /**
      * Adds a comment. Its files are either uploaded first with startUpload (fileIds), or sent

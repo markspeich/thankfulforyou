@@ -6,7 +6,7 @@ const people = [
   { id: "partner", name: "Partner", kind: "person", canApprove: false, handlesType: null },
   { id: "developer", name: "Developer", kind: "claude", canApprove: false, handlesType: "app_change" },
 ];
-const item = (number, values = {}) => ({ id: `item-${number}`, number, type: "app_change", title: `Item ${number}`, details: "", status: "new", priority: "normal", ownerId: "developer", createdBy: "mark", workerId: null, plan: null, approvedBy: null, approvedAt: null, doneAt: null, revision: 1, files: [], events: [{ id: "e1", personId: "mark", kind: "change", text: "Added this.", createdAt: time }], ...values });
+const item = (number, values = {}) => ({ id: `item-${number}`, number, type: "app_change", title: `Item ${number}`, details: "", status: "new", priority: "normal", ownerId: "developer", createdBy: "mark", workerId: null, plan: null, approvedBy: null, approvedAt: null, doneAt: null, closedBy: null, revision: 1, files: [], events: [{ id: "e1", personId: "mark", kind: "change", text: "Added this.", createdAt: time }], ...values });
 const startingItems = () => [
   item(1, { title: "Filter <b>orders</b>", status: "needs_ok", ownerId: "mark", workerId: "developer", plan: { what: "Add a Design filter.", notAdvised: "", risks: "None known." } }),
   item(2, { title: "Sunflower reel", type: "new_design", status: "ready_to_check", ownerId: "mark", priority: "high" }),
@@ -36,6 +36,8 @@ async function openApp(page, path, { me = "mark", items = startingItems(), respo
     if (body.action === "finishUpload") target.files.push({ id: "file-1", name: "sketch.txt", type: "text/plain", size: 5, thumb: null, view: null });
     if (body.action === "approve") Object.assign(target, { status: "approved", ownerId: "developer", approvedBy: "mark", approvedAt: time });
     if (body.action === "sendBack") Object.assign(target, { status: "new", ownerId: "developer" });
+    if (body.action === "close") Object.assign(target, { status: "done", closedBy: me, doneAt: time });
+    if (body.action === "reopen") Object.assign(target, { status: "new", closedBy: null, doneAt: null, approvedBy: null, approvedAt: null });
     if (body.action === "update") Object.assign(target, body.changes);
     if (body.note) target.events.push({ id: `e${target.events.length + 1}`, personId: me, kind: "note", text: body.note, createdAt: time });
     for (const id of body.fileIds || []) target.files.push({ id, name: "sketch.txt", mimeType: "text/plain", size: 5, thumb: null, view: null, commentId: `e${target.events.length}` });
@@ -194,6 +196,52 @@ test("hides done items until asked, in the list and on the board", async ({ page
   await page.reload();
   await expect(toggle("Show")).toBeVisible();
   await expect(row(page, "Old label fix")).toHaveCount(0);
+});
+
+test("closes an item that is not needed, and reopens it", async ({ page }) => {
+  const items = [...startingItems(), item(4, { title: "Old label fix", status: "in_progress", ownerId: "developer", workerId: "developer", approvedBy: "mark", approvedAt: time })];
+  const state = await openApp(page, "/to-do/4", { items });
+  const open = detail(page).getByRole("button", { name: "Close, not needed" });
+  await open.click();
+  await expect(detail(page).getByLabel("Why is this not needed?")).toBeFocused();
+  await expect(detail(page)).toContainText("Tell the Developer project to stop, too.");
+  await detail(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(open).toBeFocused();
+  await open.click();
+  await detail(page).getByLabel("Why is this not needed?").fill("Labels are gone");
+  await detail(page).getByRole("button", { name: "Close item" }).click();
+  await expect(detail(page).locator(".todo-closed")).toContainText("You closed this");
+  await expect(detail(page).getByLabel("Status")).toBeDisabled();
+  await expect(open).toHaveCount(0);
+  await expect(detail(page).locator(".todo-comments")).toContainText("Labels are gone");
+  await expect(row(page, "Old label fix")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show done items" }).click();
+  await expect(row(page, "Old label fix")).toContainText("Closed, not needed");
+  await detail(page).getByRole("button", { name: "Reopen" }).click();
+  await expect(detail(page).getByLabel("Status")).toHaveValue("new");
+  expect(state.posts).toEqual([{ action: "close", id: "item-4", revision: 1, note: "Labels are gone" }, { action: "reopen", id: "item-4", revision: 2 }]);
+});
+
+test("keeps the reason when closing fails, and closes without one", async ({ page }) => {
+  let failing = true;
+  const state = await openApp(page, "/to-do/1", { respond: { close: (route, body) => {
+    if (failing) return route.fulfill({ status: 500, json: { error: "Unable to use the To-Do list right now." } });
+    const target = state.items.find((entry) => entry.id === body.id);
+    Object.assign(target, { status: "done", closedBy: "mark", doneAt: time, revision: 2 });
+    return route.fulfill({ json: { item: target } });
+  } } });
+  await detail(page).getByRole("button", { name: "Close, not needed" }).click();
+  await expect(detail(page)).not.toContainText("already started");
+  await detail(page).getByLabel("Why is this not needed?").fill("Changed my mind");
+  await detail(page).getByRole("button", { name: "Close item" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Unable to use the To-Do list right now.");
+  await page.getByRole("dialog").getByRole("button").last().click();
+  await expect(detail(page).getByLabel("Why is this not needed?")).toHaveValue("Changed my mind");
+  failing = false;
+  await detail(page).getByLabel("Why is this not needed?").fill("");
+  await detail(page).getByRole("button", { name: "Close item" }).click();
+  await expect(detail(page).locator(".todo-closed")).toBeVisible();
+  await expect(nav(page, "To-Do, 1 for you")).toBeVisible();
 });
 
 test("shows one thing at a time on a phone", async ({ page }) => {

@@ -11,7 +11,7 @@ const developer = { id: "developer", name: "Developer", kind: "claude", canAppro
 const people = [mark, partner, assistant, developer];
 const workspaceId = "w";
 const ID = "11111111-1111-4111-8111-111111111111";
-const FIELDS = { owner_id: "ownerId", worker_id: "workerId", approved_by: "approvedBy", approved_at: "approvedAt" };
+const FIELDS = { owner_id: "ownerId", worker_id: "workerId", approved_by: "approvedBy", approved_at: "approvedAt", closed_by: "closedBy" };
 
 /** Keeps one item in memory the way the database function saves it. */
 function setup(values = {}) {
@@ -93,6 +93,38 @@ describe("To-Do approvals", () => {
     const own = setup({ type: "other", status: "in_progress", createdBy: "assistant" });
     await own.as(assistant).update(setStatus("done"));
     expect(own.item.status).toBe("done");
+  });
+  it("closes an item from any open status, with an optional reason, and reopens it to New without its OK", async () => {
+    const approved = { approvedBy: "mark", approvedAt: "2026-12-24T11:00:00Z" };
+    for (const values of [{}, { status: "needs_ok", ownerId: "mark" }, { status: "approved", ...approved }, { status: "in_progress", ...approved }, { status: "ready_to_check", ownerId: "mark", ...approved }]) {
+      const todo = setup({ workerId: "developer", plan: { what: "x" }, ...values });
+      await todo.as(partner).close();
+      expect(todo.item).toMatchObject({ status: "done", closedBy: "partner", plan: { what: "x" } });
+      expect(todo.events).toMatchObject([{ kind: "change", personId: "partner" }]);
+      await expect(todo.as(mark).close()).rejects.toMatchObject({ statusCode: 409 });
+      await expect(todo.as(mark).update(setStatus("in_progress"))).rejects.toMatchObject({ statusCode: 409 });
+      await expect(todo.as(developer).sendPlan({ plan: { what: "y" } })).rejects.toMatchObject({ statusCode: 409 });
+      await todo.as(mark).reopen();
+      expect(todo.item).toMatchObject({ status: "new", closedBy: null, approvedBy: null, approvedAt: null, ownerId: "developer" });
+      await expect(todo.as(developer).update(setStatus("in_progress"))).rejects.toMatchObject({ statusCode: 403 });
+    }
+    const todo = setup();
+    await todo.as(mark).close({ note: " Not selling these " });
+    expect(todo.events.at(-1)).toMatchObject({ kind: "note", text: "Not selling these", personId: "mark" });
+    const done = setup({ status: "done" });
+    await expect(done.as(mark).close()).rejects.toMatchObject({ statusCode: 409 });
+    await expect(done.as(mark).reopen()).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("lets a Claude close only an item it added, and never reopen one a person closed", async () => {
+    await expect(setup().as(developer).close()).rejects.toMatchObject({ statusCode: 403 });
+    const own = setup({ createdBy: "developer" });
+    await own.as(developer).close();
+    await expect(own.as(assistant).reopen()).rejects.toMatchObject({ statusCode: 403 });
+    await own.as(developer).reopen();
+    await own.as(partner).close();
+    await expect(own.as(developer).reopen()).rejects.toMatchObject({ statusCode: 403 });
+    await expect(own.as(developer).update(setStatus("new"))).rejects.toMatchObject({ statusCode: 409 });
+    expect(own.item.closedBy).toBe("partner");
   });
   it("refuses a change made from an old copy of the item", async () => {
     const todo = setup({ revision: 4 });

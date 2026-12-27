@@ -51,6 +51,15 @@ describe("To-Do persistence", () => {
     expect(item).toMatchObject({ status: "done", approvedBy: owner.id, doneAt: expect.any(String), revision: 6 });
     expect(item.events).toHaveLength(6);
   });
+  it("closes an item with its reason, and clears the mark when it is reopened", async () => {
+    let item = await add();
+    ({ item } = await todo.close({ workspaceId, me: owner, id: item.id, revision: item.revision, note: "Not selling these" }));
+    expect(item).toMatchObject({ status: "done", closedBy: owner.id, doneAt: expect.any(String) });
+    expect(item.events.at(-1)).toMatchObject({ kind: "note", text: "Not selling these" });
+    ({ item } = await todo.reopen({ workspaceId, me: owner, id: item.id, revision: item.revision }));
+    expect(item).toMatchObject({ status: "new", closedBy: null, doneAt: null });
+    expect((await admin.from("todo_items").update({ closed_by: owner.id }).eq("id", item.id)).error?.code).toBe("23514");
+  });
   it("books one alert at a time for a Claude", async () => {
     const at = (seconds) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
     const claim = (from) => store.claimAlert({ personId: developer.id, dueAt: at(from + 60), now: at(from) });

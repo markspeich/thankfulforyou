@@ -52,6 +52,7 @@ export function namePastedFiles(files, takenNames = []) {
     return new File([file], `Screenshot ${number}.${ending}`, { type: file.type, lastModified: file.lastModified });
   });
 }
+const CLOSED_PILL = '<span class="catalog-pill is-neutral">Closed, not needed</span>';
 const blankDraft = () => ({ title: "", details: "", type: "new_design", priority: "normal", files: [] });
 
 export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onChange = () => {}, onSelect = () => {}, dialogs = {} }) {
@@ -71,6 +72,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let view = readView();
   let draft = null; // the open Add item form
   let edit = null; // the open Edit form
+  let closing = null; // the open Close item form
   let sendBacks = new Map(); // Send back forms not sent yet, by item
   let comments = new Map(); // comments not added yet, by item
   let commentError = "";
@@ -353,7 +355,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
 
   function select(number, { focus = true, route = true } = {}) {
     selected = number;
-    edit = null; detailError = ""; commentError = ""; historyOpen = false;
+    edit = null; closing = null; detailError = ""; commentError = ""; historyOpen = false;
     if (route) onSelect(number == null ? null : String(number));
     render();
     if (focus) (root.querySelector("#todoDetailTitle") || root.querySelector("h1"))?.focus({ preventScroll: number != null && window.innerWidth > 900 });
@@ -388,11 +390,11 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const high = item.priority === "high" && item.status !== "done";
     return `<li><button type="button" class="todo-row${item.number === selected ? " is-selected" : ""}" data-todo-open="${item.number}" id="todoRow${item.number}" ${item.number === selected ? 'aria-current="true"' : ""}>
       ${item.cover ? picture(item.cover, "todo-cover") : ""}<span class="todo-row-text"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(metaLine(item))}</span></span>
-      ${high ? '<span class="catalog-pill is-bad">High</span>' : ""}<span class="todo-owner"><span class="catalog-visually-hidden">Who has it: </span>${escapeHtml(personName(item.ownerId))}</span></button></li>`;
+      ${item.closedBy ? CLOSED_PILL : ""}${high ? '<span class="catalog-pill is-bad">High</span>' : ""}<span class="todo-owner"><span class="catalog-visually-hidden">Who has it: </span>${escapeHtml(personName(item.ownerId))}</span></button></li>`;
   }
   function card(item) {
     return `<li><button type="button" class="todo-row todo-board-card${item.number === selected ? " is-selected" : ""}" data-todo-open="${item.number}" id="todoRow${item.number}" ${item.number === selected ? 'aria-current="true"' : ""}>
-      ${item.cover ? picture(item.cover, "todo-board-cover") : ""}<strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(personName(item.ownerId))}${item.priority === "high" && item.status !== "done" ? ", high priority" : ""}</span></button></li>`;
+      ${item.cover ? picture(item.cover, "todo-board-cover") : ""}<strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(personName(item.ownerId))}${item.priority === "high" && item.status !== "done" ? ", high priority" : ""}</span>${item.closedBy ? CLOSED_PILL : ""}</button></li>`;
   }
 
   function planMarkup(item) {
@@ -421,6 +423,13 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     return `<li class="todo-event${event.kind === "change" ? " is-change" : ""}"><span class="todo-avatar" aria-hidden="true"${who?.kind === "claude" ? ' data-claude=""' : ""}>${escapeHtml((who?.name || "?")[0].toUpperCase())}</span><div><strong>${escapeHtml(personName(event.personId))}</strong> <time datetime="${escapeHtml(event.createdAt)}">${escapeHtml(formatTime(event.createdAt))}</time><p class="todo-text">${event.kind === "note" ? linked(event.text) : escapeHtml(event.text)}</p>${attached.length ? `<ul class="todo-files">${attached.map(fileMarkup).join("")}</ul>` : ""}</div></li>`;
   }
 
+  function closeForm(item) {
+    const worker = item.workerId && item.workerId !== data.me.id ? person(item.workerId) : null;
+    const started = item.status !== "in_progress" ? "" : `<p class="todo-close-warning">Closing this doesn't stop work that has already started.${worker ? ` Tell ${escapeHtml(worker.kind === "claude" ? `the ${worker.name} project` : worker.name)} to stop, too.` : ""}</p>`;
+    return `<form class="todo-field todo-close-form" data-todo-form="close" novalidate><label for="todoCloseReason">Why is this not needed? (optional)</label><textarea id="todoCloseReason" rows="3" maxlength="6000" data-close-reason>${escapeHtml(closing.text)}</textarea>${started}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Close item</button>${button("cancel-close-item", "Cancel")}</div></form>`;
+  }
+  const closedMarkup = (item) => `<section class="todo-closed"><p><strong>Closed, not needed.</strong> ${escapeHtml(personName(item.closedBy))} closed this ${escapeHtml(formatTime(item.doneAt).replace(/^(Today)?/, (today) => (today ? "today" : "on ")))}.${item.approvedAt ? " If you reopen it, it needs approval again." : ""}</p><div class="catalog-actions">${button("reopen", "Reopen")}</div></section>`;
+
   function detailMarkup() {
     const item = current();
     const back = `<button type="button" class="catalog-button todo-back" data-todo-action="close">Back to the list</button>`;
@@ -432,8 +441,8 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const statuses = STATUS_ORDER.filter((status) => status !== "approved" || data.me.canApprove || item.status === "approved").map((status) => [status, labels[status]]);
     const header = edit
       ? `<form class="todo-form" data-todo-form="edit" novalidate><div class="todo-field"><label for="todoEditTitle">What is it?</label><input id="todoEditTitle" data-edit="title" maxlength="200" value="${escapeHtml(edit.title)}"></div><div class="todo-field"><label for="todoEditDetails">Details</label><textarea id="todoEditDetails" data-edit="details" rows="6" maxlength="20000">${escapeHtml(edit.details)}</textarea></div><div class="todo-field"><label for="todoEditType">Type</label><select id="todoEditType" data-edit="type">${options(Object.entries(TODO_TYPES), edit.type)}</select></div>${errorText(edit.error)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Save</button>${button("cancel-edit", "Cancel")}</div></form>`
-      : `<div class="todo-detail-heading"><div><p class="todo-meta">#${item.number}, ${escapeHtml(metaLine({ ...item, fileCount: 0 }))}</p><h2 id="todoDetailTitle" tabindex="-1">${escapeHtml(item.title)}</h2></div><button type="button" class="listings-error-dialog-close todo-close" data-todo-action="close" aria-label="Close this item">&#215;</button></div>`;
-    const field = (id, label, choices, value) => `<div class="todo-field"><label for="${id}">${label}</label><select id="${id}" data-todo-change="${id === "todoStatus" ? "status" : id === "todoPriority" ? "priority" : "ownerId"}">${options(choices, value)}</select></div>`;
+      : `<div class="todo-detail-heading"><div><p class="todo-meta">#${item.number}, ${escapeHtml(metaLine({ ...item, fileCount: 0 }))}</p><h2 id="todoDetailTitle" tabindex="-1">${escapeHtml(item.title)}</h2></div><button type="button" class="listings-error-dialog-close todo-close" data-todo-action="close" aria-label="Back to the list">&#215;</button></div>`;
+    const field = (id, label, choices, value, disabled = false) => `<div class="todo-field"><label for="${id}">${label}</label><select id="${id}"${disabled ? " disabled" : ""} data-todo-change="${id === "todoStatus" ? "status" : id === "todoPriority" ? "priority" : "ownerId"}">${options(choices, value)}</select></div>`;
     const check = item.status === "ready_to_check" ? `<div class="todo-check">${sendBackDraft()?.open ? sendBackForm() : `<div class="catalog-actions">${button("finish", "Looks good, mark done", "is-primary")}${button("open-send-back", "Send back")}</div>`}</div>` : "";
     const body = full
       ? `<section class="todo-comments"><h3>Comments${said.length ? ` <span>${said.length}</span>` : ""}</h3>${said.length ? `<ul class="todo-events">${said.map((event) => eventMarkup(event, full.files)).join("")}</ul>` : '<p class="todo-meta">No comments yet.</p>'}
@@ -442,8 +451,9 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
         <details class="todo-history" data-todo-history${historyOpen ? " open" : ""}><summary id="todoHistory">History</summary><ul class="todo-events">${full.events.filter((event) => event.kind !== "note").map((event) => eventMarkup(event)).join("")}</ul></details>`
       : detailError ? `<div role="alert">${errorText(detailError)}${button("reload-detail", "Try again")}</div>` : '<p class="todo-meta" role="status">Loading comments and files...</p>';
     return `<article class="catalog-card todo-detail" aria-labelledby="todoDetailTitle">${back}${header}
-      <div class="todo-form-row">${field("todoStatus", "Status", statuses, item.status)}${field("todoPriority", "Priority", Object.entries(TODO_PRIORITIES), item.priority)}${field("todoOwner", "Who has it", data.people.map((entry) => [entry.id, entry.id === data.me.id ? `${entry.name} (you)` : entry.name]), item.ownerId)}</div>
-      ${edit ? "" : `<div class="todo-details">${item.details ? `<p class="todo-text">${linked(item.details)}</p>` : '<p class="todo-meta">No details yet.</p>'}<button type="button" class="catalog-link-button" data-todo-action="edit">Edit</button></div>`}
+      <div class="todo-form-row">${item.closedBy ? field("todoStatus", "Status", [["done", "Closed, not needed"]], "done", true) : field("todoStatus", "Status", statuses, item.status)}${field("todoPriority", "Priority", Object.entries(TODO_PRIORITIES), item.priority)}${field("todoOwner", "Who has it", data.people.map((entry) => [entry.id, entry.id === data.me.id ? `${entry.name} (you)` : entry.name]), item.ownerId)}</div>
+      ${edit ? "" : `<div class="todo-details">${item.details ? `<p class="todo-text">${linked(item.details)}</p>` : '<p class="todo-meta">No details yet.</p>'}<button type="button" class="catalog-link-button" data-todo-action="edit">Edit</button>${item.status === "done" || closing ? "" : '<button type="button" class="catalog-link-button" data-todo-action="close-item" id="todoCloseItem">Close, not needed</button>'}</div>`}
+      ${item.closedBy ? closedMarkup(item) : closing && item.status !== "done" ? closeForm(item) : ""}
       ${planMarkup(item)}${check}${body}</article>`;
   }
 
@@ -501,6 +511,9 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       if (answer.commentId) answer.open = false; else dropSendBack(current().id);
       render(); root.querySelector("#todoDetailTitle")?.focus();
     },
+    "close-item"() { closing = { text: "" }; render(); root.querySelector("#todoCloseReason")?.focus(); },
+    "cancel-close-item"() { closing = null; render(); (root.querySelector("#todoCloseItem") || root.querySelector("#todoDetailTitle"))?.focus(); },
+    reopen() { void act({ title: "Reopening Item", description: current().title, failure: "Unable to reopen this." }, { action: "reopen" }).then(focusTitle); },
     finish() { void act({ title: "Marking Done", description: current().title, failure: "Unable to mark this done." }, { action: "update", changes: { status: "done" } }).then(focusTitle); },
     download({ file }) { void download(file); },
     "remove-file"({ file, name }) {
@@ -534,6 +547,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     if (target.dataset.draft) draft[target.dataset.draft] = target.value;
     else if (target.dataset.edit) edit[target.dataset.edit] = target.value;
     else if (target.dataset.comment !== undefined) commentDraft(current().id).text = target.value;
+    else if (target.dataset.closeReason !== undefined) closing.text = target.value;
     else if (target.dataset.sendBack !== undefined) sendBackDraft().text = target.value;
     else if (target.dataset.todoSearch !== undefined) { search = target.value; render(); }
   });
@@ -595,6 +609,10 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       void act({ title: "Saving Item", description: title, failure: "Unable to save the item." }, { action: "update", changes: { title: title.trim(), details: text.trim(), type } }, () => { edit = null; }).then((saved) => { if (saved) focusTitle(); });
     }
     if (form === "send-back") void sendItemBack();
+    if (form === "close") {
+      const { id, title } = current();
+      void act({ title: "Closing Item", description: title, failure: "Unable to close this." }, { action: "close", note: closing.text }, () => { closing = null; dropSendBack(id); }).then((saved) => { if (saved) focusTitle(); });
+    }
     if (form === "comment") void addComment();
   });
 
@@ -602,13 +620,13 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     refresh,
     async open(itemId = null) {
       const number = /^\d{1,9}$/.test(itemId || "") ? Number(itemId) : null;
-      if (number !== selected) { selected = number; edit = null; detailError = ""; commentError = ""; historyOpen = false; }
+      if (number !== selected) { selected = number; edit = null; closing = null; detailError = ""; commentError = ""; historyOpen = false; }
       render();
       await refresh();
     },
     reset() {
       epoch += 1;
-      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; refreshing = false; selected = null; draft = null; edit = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
+      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; refreshing = false; selected = null; draft = null; edit = null; closing = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
       details = new Map(); comments = new Map(); commentError = ""; historyOpen = false; showDone = false;
       root.innerHTML = "";
       onChange(0);

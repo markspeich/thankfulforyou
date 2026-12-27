@@ -6690,7 +6690,9 @@ img.database-order-row-thumbnail {
 .todo-detail-heading h2 { margin-top: 2px; font-size: 1.2rem; line-height: 1.3; overflow-wrap: anywhere; }
 .todo-close { flex: none; }
 .todo-back { display: none; justify-self: start; }
-.todo-details .catalog-link-button { font-size: 0.86rem; }
+.todo-details .catalog-link-button { display: inline-block; margin-right: 20px; font-size: 0.86rem; }
+.todo-closed, .todo-close-form { padding: 16px; border-radius: 10px; background: #eceff2; }
+.todo-board-card .catalog-pill { justify-self: start; align-self: flex-start; white-space: normal; }
 .todo-plan { display: grid; gap: 12px; padding: 16px; border-radius: 10px; background: #eef6f6; }
 .todo-plan summary { font-weight: 700; cursor: pointer; }
 .todo-plan[open] > * + * { margin-top: 12px; }

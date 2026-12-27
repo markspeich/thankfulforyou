@@ -12,7 +12,7 @@ function readBody(req) {
   return payload;
 }
 
-const ACTIONS = new Set(["create", "update", "sendPlan", "approve", "sendBack", "addNote", "startUpload", "finishUpload", "uploadFile", "removeFile"]);
+const ACTIONS = new Set(["create", "update", "sendPlan", "approve", "sendBack", "close", "reopen", "addNote", "startUpload", "finishUpload", "uploadFile", "removeFile"]);
 
 function defaultService() {
   const store = createTodoStore();

@@ -8,13 +8,13 @@ const PAGE_SIZE = 1000;
 
 function check({ data, error }) { if (error) throw error; return data; }
 
-const ITEM_COLUMNS = "id, number, type, title, details, status, priority, owner_id, created_by, worker_id, plan, approved_by, approved_at, revision, created_at, updated_at, done_at";
+const ITEM_COLUMNS = "id, number, type, title, details, status, priority, owner_id, created_by, worker_id, plan, approved_by, approved_at, revision, created_at, updated_at, done_at, closed_by";
 const FILE_COLUMNS = "id, item_id, person_id, name, mime_type, size_bytes, path, thumb_path, ready, comment_id, created_at";
 const toPerson = (row) => ({ id: row.id, name: row.name, kind: row.kind, canApprove: row.can_approve, handlesType: row.handles_type });
 const toItem = (row) => ({
   id: row.id, number: row.number, type: row.type, title: row.title, details: row.details, status: row.status, priority: row.priority,
   ownerId: row.owner_id, createdBy: row.created_by, workerId: row.worker_id, plan: row.plan, approvedBy: row.approved_by, approvedAt: row.approved_at,
-  revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at, doneAt: row.done_at,
+  revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at, doneAt: row.done_at, closedBy: row.closed_by,
 });
 const toFile = (row) => ({ id: row.id, itemId: row.item_id, personId: row.person_id, name: row.name, mimeType: row.mime_type, size: row.size_bytes, path: row.path, thumbPath: row.thumb_path, ready: row.ready, commentId: row.comment_id, createdAt: row.created_at });
 
