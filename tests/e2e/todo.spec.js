@@ -124,6 +124,35 @@ test("adds a comment, and keeps changes in a separate history", async ({ page })
   await expect(detail(page).locator(".todo-history")).toContainText("Added this.");
 });
 
+for (const [device, viewport] of [["computer", { width: 1500, height: 1200 }], ["phone", { width: 390, height: 844 }]]) {
+  test(`shows who handed an item to whom among the comments, on a ${device}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const event = (id, personId, kind, text) => ({ id, personId, kind, text, createdAt: time });
+    await openApp(page, "/to-do/3", { items: [
+      item(3, { events: [
+        event("e1", "mark", "change", "Added this."),
+        event("e2", "developer", "change", "Sent a plan for approval."),
+        event("e3", "developer", "change", "Handed this to Mark."),
+        event("e4", "partner", "note", "Handed this to the wrong person?"),
+        event("e5", "mark", "change", "Changed the priority to High."),
+        event("e6", "mark", "change", "Handed this to Developer."),
+      ] }),
+      item(4, { events: [event("e1", "mark", "change", "Handed this to Developer.")] }),
+    ] });
+    const comments = page.locator(".todo-comments");
+    await expect(comments.getByRole("heading", { name: "Comments 1", exact: true })).toBeVisible();
+    await expect(comments.locator(".todo-events > li")).toContainText([/^Developer: Handed this to Mark\. December 24 at /, "wrong person?", /^You: Handed this to Developer\. /]);
+    await expect(comments.locator(".todo-events > li")).toHaveCount(3);
+    await expect(comments.locator(".todo-event")).toHaveCount(1);
+    expect(await comments.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await detail(page).getByText("History", { exact: true }).click();
+    await expect(page.locator(".todo-history .todo-event").filter({ hasText: "Handed this to" })).toHaveCount(2);
+    await page.goto("/to-do/4");
+    await expect(comments.getByRole("heading", { name: "Comments", exact: true })).toBeVisible();
+    await expect(comments.locator(".todo-handover")).toHaveCount(1);
+  });
+}
+
 test("attaches a file to a comment and shows it there, with who and when", async ({ page }) => {
   const state = await openApp(page, "/to-do/3");
   const comments = detail(page).locator(".todo-comments");

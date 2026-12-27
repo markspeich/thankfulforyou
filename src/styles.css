@@ -6734,6 +6734,8 @@ img.database-order-row-thumbnail {
 .todo-events { display: grid; gap: 14px; }
 .todo-event { display: flex; gap: 10px; font-size: 0.92rem; }
 .todo-event > div { min-width: 0; }
+.todo-handover { padding-left: 40px; color: #5b6672; font-size: 0.82rem; overflow-wrap: anywhere; }
+.todo-handover + .todo-handover { margin-top: -8px; }
 .todo-event.is-change p { color: #46525e; }
 .todo-avatar { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #21495d; color: #fff; font-size: 0.82rem; font-weight: 700; }
 .todo-avatar[data-claude] { background: #007b78; }

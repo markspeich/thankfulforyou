@@ -19,6 +19,8 @@ export function todoStatusLabels({ me, people }) {
   const waiting = me.canApprove ? "Needs your OK" : approvers.length === 1 ? `Needs ${approvers[0]}'s OK` : "Needs an OK";
   return { new: "New", needs_ok: waiting, approved: "Approved", in_progress: "In progress", ready_to_check: "Ready to check", done: "Done" };
 }
+/** The server saves this line, in these words, whenever an item goes to somebody else. */
+const isHandover = (event) => event.kind === "change" && event.text.startsWith("Handed this to ");
 export const needsMe = (item, me) => item.ownerId === me.id && item.status !== "done";
 export function sortTodoItems(items) {
   return [...items].sort((a, b) => (a.status === "done" && b.status === "done" ? String(b.doneAt).localeCompare(String(a.doneAt)) : PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.number - b.number));
@@ -440,6 +442,8 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const who = person(event.personId);
     return `<li class="todo-event${event.kind === "change" ? " is-change" : ""}"><span class="todo-avatar" aria-hidden="true"${who?.kind === "claude" ? ' data-claude=""' : ""}>${escapeHtml((who?.name || "?")[0].toUpperCase())}</span><div><strong>${escapeHtml(personName(event.personId))}</strong> <time datetime="${escapeHtml(event.createdAt)}">${escapeHtml(formatTime(event.createdAt))}</time><p class="todo-text">${event.kind === "note" ? linked(event.text) : escapeHtml(event.text)}</p>${attached.length ? `<ul class="todo-files">${attached.map(fileMarkup).join("")}</ul>` : ""}</div></li>`;
   }
+  /** A handover among the comments: one quiet line, so what people wrote stands out. */
+  const handoverMarkup = (event) => `<li class="todo-handover"><span>${escapeHtml(personName(event.personId))}: ${escapeHtml(event.text)}</span> <time datetime="${escapeHtml(event.createdAt)}">${escapeHtml(formatTime(event.createdAt))}</time></li>`;
 
   function closeForm(item) {
     const worker = item.workerId && item.workerId !== data.me.id ? person(item.workerId) : null;
@@ -454,6 +458,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     if (!item) return `<article class="catalog-card todo-detail">${back}<p>Item ${selected} was not found. It may be an older finished item.</p></article>`;
     const full = details.get(item.id);
     const said = full ? full.events.filter((event) => event.kind === "note") : [];
+    const talk = full ? full.events.filter((event) => event.kind === "note" || isHandover(event)) : [];
     const writing = commentDraft(item.id);
     const labels = todoStatusLabels(data);
     const statuses = STATUS_ORDER.filter((status) => status !== "approved" || data.me.canApprove || item.status === "approved").map((status) => [status, labels[status]]);
@@ -465,7 +470,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const problem = (message) => `<div>${errorText(message)}${button("reload-detail", "Try again")}</div>`;
     const checking = unchecked.has(item.id) && !detailError && !error;
     const body = full
-      ? `<section class="todo-comments"><div class="todo-comments-heading"><h3>Comments${said.length ? ` <span>${said.length}</span>` : ""}</h3>${checking ? '<p class="todo-meta" role="status">Getting the newest comments...</p>' : ""}</div>${detailError ? problem(`${detailError} These comments and files may be out of date.`) : ""}${said.length ? `<ul class="todo-events">${said.map((event) => eventMarkup(event, full.files)).join("")}</ul>` : '<p class="todo-meta">No comments yet.</p>'}
+      ? `<section class="todo-comments"><div class="todo-comments-heading"><h3>Comments${said.length ? ` <span>${said.length}</span>` : ""}</h3>${checking ? '<p class="todo-meta" role="status">Getting the newest comments...</p>' : ""}</div>${detailError ? problem(`${detailError} These comments and files may be out of date.`) : ""}${talk.length ? `<ul class="todo-events">${talk.map((event) => (event.kind === "note" ? eventMarkup(event, full.files) : handoverMarkup(event))).join("")}</ul>` : '<p class="todo-meta">No comments yet.</p>'}
         <form class="todo-field" data-todo-form="comment" data-attach novalidate><label class="catalog-visually-hidden" for="todoComment">Write a comment</label><textarea id="todoComment" data-comment rows="3" maxlength="20000" placeholder="Write a comment">${escapeHtml(writing.text)}</textarea>${attachHint}${attachedMarkup("comment")}${errorText(commentError)}<div class="catalog-actions"><button type="submit" class="catalog-button is-primary">Add comment</button>${attachButton("comment")}</div></form></section>
         <section><h3>Files</h3><ul class="todo-files">${full.files.filter((file) => !file.commentId).map(fileMarkup).join("")}<li><label class="todo-add-files">Add files<input type="file" multiple data-todo-files id="todoAddFiles"></label></li></ul></section>
         <details class="todo-history" data-todo-history${historyOpen ? " open" : ""}><summary id="todoHistory">History</summary><ul class="todo-events">${full.events.filter((event) => event.kind !== "note").map((event) => eventMarkup(event)).join("")}</ul></details>`
