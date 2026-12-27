@@ -1337,13 +1337,19 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 
 ## Amazon Ads
 
-- The `Amazon Ads` page (operator, December 23, 2026) is view only. It shows ad spend, ad sales, ACOS, orders, clicks, campaigns, and shopper search terms for the last 7, 14, or 30 days. Changing bids, budgets, keywords, or campaigns is not approved. If it is approved later, every change needs a preview, a Confirm click, spending caps, and a change log.
+- The `Amazon Ads` page (operator, December 23, 2026) shows ad spend, ad sales, ACOS, orders, clicks, campaigns, and shopper search terms for the last 7, 14, or 30 days.
+- Pausing and restarting a campaign and changing its daily budget are approved (operator, December 27, 2026). Changing bids comes as a later release. Changing keywords and creating campaigns are not approved.
+- Every change is prepared first and shown with its value now and after. Nothing is sent to Amazon until someone confirms it. Only people listed in `amazon_ads_confirmers` can confirm or change the daily limit; the table starts empty, so nobody can until a person is added.
+- The app has one daily limit for the budgets of all running campaigns together. It starts at the total of the current budgets. A change that would go over it is refused, both when it is prepared and when it is confirmed. Pausing and lowering a budget are always allowed. More than doubling a budget needs an extra tick.
+- The limit covers budgets, not Amazon's exact charge: Amazon averages a budget over the month, so one day can cost more. It also cannot stop changes made on Amazon itself.
+- The app sends one change at a time and then reads the campaign back. It never repeats a send by itself. When Amazon's answer is unclear, the change shows as unknown until a later reading settles it. If the campaign changed on Amazon after the review, the change is refused.
+- The change log keeps who, when, before, and after, and offers `Change back`, which goes through the same review.
 - Ads use the Amazon Ads API, not the Selling Partner API. It needs its own approval from Amazon, its own Login with Amazon app, and the server-only variables `AMAZON_ADS_CLIENT_ID` and `AMAZON_ADS_CLIENT_SECRET`. `AMAZON_ADS_REDIRECT_URI` is optional and defaults to `/api/amazon-ads-callback` on the address in use. Until both variables are set, the page lists the setup steps.
-- Amazon has one permission for the Ads API and it includes managing ads, so view only is enforced by this app: the only thing it creates at Amazon is reports.
+- Amazon has one permission for the Ads API and it includes managing ads, so this app enforces what may change: it creates reports, and it updates a campaign's state or daily budget after a confirmation.
 - The sign-in is encrypted before storage with the same server key as the Etsy connection and never reaches the browser. If the sign-in can open several US ads accounts, the operator picks one.
 - Results use Amazon's Reporting API v1 (version 3 retires June 30, 2027). Amazon prepares reports in the background, so Refresh asks for them and the page checks once a minute. An hourly job collects finished reports and asks for new ones once a day.
 - Results end yesterday, by Pacific time. A failed, late, or unreadable report keeps the last good results and shows why. A missing column stops the update; it must never appear as zeros.
-- Assumption to confirm with the first real report: column names and the CSV layout follow Amazon's published examples and have not been tried on a live ads account.
+- Assumption to confirm with the first real change: reading and updating campaigns follows Amazon's published examples and has not been tried on a live ads account. If campaigns cannot be read, the results stay and the change buttons are hidden.
 - Etsy Ads cannot be added the same way. Etsy's API (checked December 23, 2026) has nothing for ads.
 
 ## Privacy Policy Page

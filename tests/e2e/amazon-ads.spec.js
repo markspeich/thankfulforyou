@@ -3,7 +3,7 @@ import { expect, test } from "playwright/test";
 const metrics = (spendCents, salesCents, orders, clicks, impressions) => ({ spendCents, salesCents, orders, clicks, impressions });
 const period = (days, startDate) => ({
   days, startDate, endDate: "2026-12-22", totals: metrics(6420, 23988, 12, 107, 14210), searchTermCount: 3,
-  campaigns: [{ name: "Nurse badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(4210, 17991, 9, 68, 9120) }, { name: "Teacher badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(2210, 5997, 3, 39, 5090) }],
+  campaigns: [{ id: "1", name: "Nurse badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(4210, 17991, 9, 68, 9120) }, { id: "2", name: "Teacher badge reels", adType: "SPONSORED_PRODUCTS", ...metrics(2210, 5997, 3, 39, 5090) }],
   searchTerms: [
     { term: "personalized nurse badge reel", campaign: "Nurse badge reels", adGroup: "Main", ...metrics(2630, 13993, 7, 41, 3800) },
     { term: "badge holder", campaign: "Teacher badge reels", adGroup: "Main", ...metrics(1240, 0, 0, 22, 2950) },
@@ -12,6 +12,17 @@ const period = (days, startDate) => ({
 });
 const connected = (values = {}) => ({ state: "connected", accounts: [{ id: "a1", name: "Thankful For You" }], account: { id: "a1", name: "Thankful For You" }, pending: false, error: null, fetchedAt: "2026-12-23T18:00:00Z", periods: [period(7, "2026-12-16"), period(14, "2026-12-09"), period(30, "2026-11-23")], ...values });
 const setup = { state: "not_configured", returnUrl: "https://app.example/api/amazon-ads-callback" };
+
+const controls = (values = {}) => ({
+  totalCents: 2000, limitCents: 3000, canConfirm: true, changes: [],
+  campaigns: [
+    { id: "1", name: "Nurse badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false },
+    { id: "2", name: "Teacher badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false },
+    { id: "3", name: "Dental <old>", state: "PAUSED", budgetCents: 500, ruleBudgetCents: null, ended: false },
+  ], ...values,
+});
+const change = (values) => ({ id: "c1", campaignId: "2", campaign: "Teacher badge reels", field: "state", before: "ENABLED", after: "PAUSED", status: "ready", message: null, createdAt: "2026-12-27T18:00:00Z", confirmedAt: null, preparedBy: "mark@example.com", confirmedBy: null, moved: false, totalBefore: 2000, totalAfter: 1000, isLarge: false, ...values });
+const dismiss = (page) => page.getByRole("button", { name: "Done" }).click();
 
 async function openApp(page, path, view, respond = {}) {
   const posts = [];
@@ -22,7 +33,8 @@ async function openApp(page, path, view, respond = {}) {
   await page.route("**/api/amazon-ads", (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: view });
     const body = route.request().postDataJSON();
-    posts.push(body);
+    if (body.action === "controls" && !respond.controls) return route.fulfill({ json: { controls: controls() } });
+    if (body.action !== "controls") posts.push(body);
     return respond[body.action](route, body);
   });
   await page.goto(path);
@@ -35,7 +47,7 @@ test("opens from Tools and lists the setup steps before Amazon approves the app"
   await expect(page).toHaveURL(/\/amazon-ads$/);
   await expect(page.getByRole("heading", { name: "Amazon Ads", level: 1 })).toBeVisible();
   await expect(page.getByText(setup.returnUrl)).toBeVisible();
-  await expect(page.getByRole("link", { name: "Request API access" })).toHaveAttribute("href", "https://advertising.amazon.com/about-api");
+  await expect(page.getByRole("link", { name: "Request API access" })).toHaveAttribute("href", "https://advertising.amazon.com/partner-network/register-api");
   await page.getByRole("button", { name: "Done" }).click();
   await page.screenshot({ path: testInfo.outputPath("setup.png") });
 });
@@ -103,4 +115,94 @@ test("a short window scrolls the menu instead of stretching the page", async ({ 
   expect(await page.locator("#amazonAdsWorkspace").evaluate((node) => node.getBoundingClientRect().bottom)).toBeLessThanOrEqual(640);
   await page.locator("#productionBatchLogoutButton").scrollIntoViewIfNeeded();
   await expect(page.locator("#productionBatchLogoutButton")).toBeInViewport();
+});
+
+test("pauses a campaign after a review, and offers to change it back", async ({ page }, testInfo) => {
+  const applied = change({ status: "applied", confirmedAt: "2026-12-27T18:01:00Z", confirmedBy: "mark@example.com" });
+  const after = controls({ totalCents: 1000, changes: [applied], campaigns: controls().campaigns.map((campaign) => (campaign.id === "2" ? { ...campaign, state: "PAUSED" } : campaign)) });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    prepareChange: (route) => route.fulfill({ json: { changeId: "c1", controls: controls({ changes: [change()] }) } }),
+    confirmChange: (route) => route.fulfill({ json: { changeId: "c1", status: "accepted", message: null, controls: after } }),
+  });
+  await dismiss(page);
+  const campaigns = page.getByRole("table", { name: "Campaigns" });
+  await expect(campaigns).toContainText("Dental <old>");
+  await expect(page.getByText("Running campaigns can use $20.00 a day. Your limit is $30.00.")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("controls.png") });
+  await page.getByRole("button", { name: "Pause Teacher badge reels" }).click();
+  const review = page.getByRole("dialog", { name: "Send this change to Amazon?" });
+  await expect(review).toContainText("Paused");
+  await expect(review).toContainText("$10.00");
+  await page.screenshot({ path: testInfo.outputPath("review.png") });
+  await page.keyboard.press("Escape");
+  expect(posts).toEqual([{ action: "prepareChange", campaignId: "2", field: "state", value: "PAUSED" }]);
+  await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
+  await page.getByRole("button", { name: "Review and confirm" }).click();
+  await review.getByRole("button", { name: "Confirm and send" }).click();
+  await expect(page.getByText("Amazon now shows Teacher badge reels with the new value.")).toBeVisible();
+  expect(posts.at(-1)).toEqual({ action: "confirmChange", id: "c1", confirmed: true, largeChange: false });
+  await expect(page.getByRole("button", { name: "Restart Teacher badge reels" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("after.png"), fullPage: true });
+  await page.locator("[data-ads-log]").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("log.png") });
+  await page.getByRole("button", { name: "Change back" }).click();
+  expect(posts.at(-1)).toEqual({ action: "prepareChange", campaignId: "2", field: "state", value: "ENABLED" });
+});
+
+test("a budget change checks the amount and asks twice about a large one", async ({ page }) => {
+  const large = change({ field: "budget", before: 1000, after: 2500, totalAfter: 3500, isLarge: true });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    prepareChange: (route) => route.fulfill({ json: { changeId: "c1", controls: controls({ changes: [large] }) } }),
+    confirmChange: (route) => route.fulfill({ status: 422, json: { error: "This would take your daily budgets to $35.00, above your limit of $30.00." } }),
+  });
+  await dismiss(page);
+  await page.getByRole("button", { name: "Change daily budget of Teacher badge reels, now $10.00" }).click();
+  const amount = page.getByLabel("Daily budget in dollars");
+  await amount.fill("0.50");
+  await page.getByRole("button", { name: "Review change" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "at least $1.00" })).toBeVisible();
+  expect(posts).toEqual([]);
+  await amount.fill("25");
+  await amount.press("Enter");
+  const send = page.getByRole("button", { name: "Confirm and send" });
+  await expect(send).toBeDisabled();
+  expect(posts.at(-1)).toEqual({ action: "prepareChange", campaignId: "2", field: "budget", value: 2500 });
+  await page.getByLabel(/more than double/).check();
+  await send.click();
+  await expect(page.getByRole("dialog")).toContainText("above your limit of $30.00");
+  expect(posts.at(-1)).toMatchObject({ action: "confirmChange", largeChange: true });
+});
+
+test("someone without permission can prepare but not send, and the limit is saved", async ({ page }) => {
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ canConfirm: false, changes: [change()] }) } }) });
+  await dismiss(page);
+  await expect(page.getByText("Your sign-in can't confirm ad changes")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review and confirm" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Change limit" })).toHaveCount(0);
+
+  const second = await page.context().newPage();
+  const posts = await openApp(second, "/amazon-ads", connected(), { setLimit: (route) => route.fulfill({ json: { controls: controls({ limitCents: 4000 }) } }) });
+  await dismiss(second);
+  await second.getByRole("button", { name: "Change limit" }).click();
+  await second.getByLabel("Limit per day in dollars").fill("40");
+  await second.getByRole("button", { name: "Save limit" }).click();
+  await expect(second.getByText("Your limit is $40.00.")).toBeVisible();
+  expect(posts).toEqual([{ action: "setLimit", limitCents: 4000, currentCents: 3000 }]);
+});
+
+test("results stay when budgets cannot be read, and phones fit", async ({ page }, testInfo) => {
+  let works = false;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => (works ? route.fulfill({ json: { controls: controls({ changes: [change()] }) } }) : route.fulfill({ status: 502, json: { error: "Amazon Ads did not respond." } })) });
+  await dismiss(page);
+  await expect(page.getByText("ads can't be changed right now")).toBeVisible();
+  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
+  await expect(page.getByRole("button", { name: /^Pause/ })).toHaveCount(0);
+  works = true;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("button", { name: "Pause Nurse badge reels" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("phone-top.png") });
+  await page.getByRole("button", { name: "Pause Nurse badge reels" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("phone-campaigns.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

@@ -6632,6 +6632,17 @@ img.database-order-row-thumbnail {
 .ads-tiles dt { color: var(--muted); font-size: 0.85rem; }
 .ads-tiles dd { margin: 4px 0 0; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ads-tiles dd.catalog-muted { font-size: 0.8rem; font-weight: 400; }
+.ads-limit { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: -4px; padding: 0 16px 14px; font-size: 0.88rem; }
+.ads-limit p { margin: 0; }
+.ads-budget { min-height: 32px; padding: 4px 0; border: 0; background: none !important; box-shadow: none; color: #006764; font: inherit; font-variant-numeric: tabular-nums; text-decoration: underline; cursor: pointer; }
+.ads-budget:hover { text-decoration-thickness: 2px; }
+.ads-budget:focus-visible { outline: 2px solid var(--button-focus); outline-offset: 2px; border-radius: 4px; }
+.ads-view .ads-row-actions { text-align: right; padding-right: 16px; }
+@media (min-width: 821px) { .ads-view .catalog-table :is(th, td):first-child { width: 26%; } }
+.ads-view .catalog-actions { margin-top: 10px; }
+.ads-view .catalog-header .catalog-actions { margin-top: 0; }
+[data-ads-log] .catalog-button { margin-top: 8px; }
+[data-ads-log]:focus { outline: none; }
 .ads-heading { margin: 0; padding: 16px 16px 12px; font-size: 1rem; }
 .ads-intro { margin: -8px 0 0; padding: 0 16px 12px; color: var(--muted); font-size: 0.85rem; }
 

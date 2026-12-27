@@ -1,0 +1,171 @@
+// Pausing, restarting, and budget changes on the Amazon Ads page: the buttons, the
+// review before anything is sent, the daily limit, and the change log.
+
+const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const formatTime = (value) => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const STATUS = {
+  ready: ["Waiting for Confirm", "draft"], sending: ["Sending", "draft"], accepted: ["Sent, not showing yet", "draft"], applied: ["On Amazon", "good"],
+  failed: ["Not changed", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
+};
+const LABELS = { state: "Status", budget: "Daily budget", limit: "Total daily budget limit" };
+const showValue = (field, value) => (field === "state" ? (value === "ENABLED" ? "Running" : "Paused") : money(value));
+const summary = ({ field, before, after }) => (field === "state" ? (after === "PAUSED" ? "Pause" : "Restart") : `${LABELS[field]} from ${money(before)} to ${money(after)}`);
+
+/** Whole cents from what was typed, or null when it is not an amount. */
+export function centsFrom(text) {
+  const match = /^\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/.exec(text.trim());
+  return match ? Number(match[1].replace(/,/g, "")) * 100 + Number((match[2] || "").padEnd(2, "0")) : null;
+}
+
+/** `run` shows the working and error dialogs and resolves to the answer, or null after a failure. */
+export function createAmazonAdsControls({ root, view, run, reload, render, showError }) {
+  let controls = null;
+  let failure = "";
+  let message = "";
+
+  const find = (id) => controls?.campaigns.find((campaign) => campaign.id === id);
+  const take = (result) => { if (result?.controls) { controls = result.controls; failure = ""; } };
+
+  // Dialogs use the app's shared look and return focus to the button that opened them.
+  function openDialog(title, content, submitLabel, returnFocus, onSubmit) {
+    root.querySelector(".ads-dialog")?.remove();
+    root.insertAdjacentHTML("beforeend", `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog ads-dialog" aria-labelledby="ads-dialog-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="ads-dialog-title">${escapeHtml(title)}</h2><button type="button" class="listings-error-dialog-close" data-dialog-cancel aria-label="Close">&#215;</button></header>${content}
+      <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-dialog-cancel>Not now</button><button type="submit" class="catalog-button is-primary">${submitLabel}</button></div></form></dialog>`);
+    const dialog = root.querySelector(".ads-dialog");
+    const close = ({ focus = true } = {}) => { dialog.close(); dialog.remove(); if (focus) view.querySelector(returnFocus)?.focus({ preventScroll: true }); };
+    dialog.querySelectorAll("[data-dialog-cancel]").forEach((button) => button.addEventListener("click", () => close()));
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+    dialog.querySelector("form").addEventListener("submit", (event) => { event.preventDefault(); if (!dialog.querySelector('[type="submit"]').disabled) void onSubmit(dialog, close); });
+    dialog.showModal();
+    return dialog;
+  }
+  function openAmount({ title, text, label, cents, submitLabel, focus, onAmount }) {
+    const dialog = openDialog(title, `<p>${text}</p><div class="amazon-edit-field"><label for="ads-amount">${label}</label><input id="ads-amount" inputmode="decimal" autocomplete="off" value="${(cents / 100).toFixed(2)}" aria-describedby="ads-amount-error" /><p class="catalog-error" id="ads-amount-error" role="alert" hidden></p></div>`, submitLabel, focus, async (_, close) => {
+      const input = dialog.querySelector("input");
+      const amount = centsFrom(input.value);
+      const problem = amount === null || amount < 100 ? "Enter an amount of at least $1.00." : amount === cents ? "That is already the amount." : "";
+      if (problem) { const node = dialog.querySelector("#ads-amount-error"); node.textContent = problem; node.hidden = false; input.focus(); return; }
+      close({ focus: false });
+      await onAmount(amount);
+    });
+    dialog.querySelector("input").select();
+  }
+
+  async function prepare(campaignId, field, value, focus) {
+    message = "";
+    const result = await run({ title: "Checking Change", description: "Reading the campaign from Amazon. Nothing is sent until the change is confirmed.", progressLabel: "Checking...", failure: "Unable to prepare the change.", focus }, { action: "prepareChange", campaignId, field, value });
+    if (!result) return;
+    take(result);
+    if (!controls.canConfirm) message = "The change is saved for review. Nothing was sent to Amazon.";
+    render();
+    if (controls.canConfirm) openReview(result.changeId);
+  }
+
+  function openReview(id) {
+    const change = controls.changes.find((entry) => entry.id === id);
+    if (!change || change.problem || change.moved) return;
+    const focus = `[data-change="${id}"]`;
+    const dialog = openDialog("Send this change to Amazon?", `<p><strong>${escapeHtml(change.campaign)}</strong>. This changes real ad spending right away.</p>
+      <table class="amazon-comparison"><thead><tr><th scope="col">Field</th><th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>
+        <tr><th scope="row">${LABELS[change.field]}</th><td data-label="Now">${showValue(change.field, change.before)}</td><td data-label="After"><strong>${showValue(change.field, change.after)}</strong></td></tr>
+        <tr><th scope="row">All running budgets, per day</th><td data-label="Now">${money(change.totalBefore)}</td><td data-label="After">${money(change.totalAfter)}</td></tr></tbody></table>
+      <p>Your limit is ${money(controls.limitCents)} a day. Amazon averages budgets over the month, so a single day can cost more.</p>
+      ${change.isLarge ? '<label class="amazon-review-check"><input type="checkbox" data-large-change /> This is more than double the budget. The amount is right.</label>' : ""}`, "Confirm and send", focus, async (_, close) => {
+      const largeChange = Boolean(tick?.checked);
+      close({ focus: false });
+      const result = await run({ title: "Sending Change", description: "Reading the campaign once more, then sending only this change.", progressLabel: "Sending to Amazon...", failure: "Unable to send the change.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: "confirmChange", id, confirmed: true, largeChange });
+      if (!result) return;
+      take(result);
+      const status = controls.changes.find((entry) => entry.id === id)?.status || result.status;
+      message = status === "applied" ? `Amazon now shows ${change.campaign} with the new value.` : status === "accepted" ? "Amazon accepted the change but does not show it yet. Reload the page in a few minutes to check." : "";
+      render();
+      if (["failed", "unknown"].includes(status)) showError(new Error(`${status === "unknown" ? "It is not clear whether Amazon got this change. The app checks before anything is sent again." : ""} ${result.message || ""}`.trim()), "Unable to send the change.");
+      else if (!result.controls) await reload();
+    });
+    const tick = dialog.querySelector("[data-large-change]");
+    if (tick) {
+      const send = dialog.querySelector('[type="submit"]');
+      send.disabled = true;
+      tick.addEventListener("change", () => { send.disabled = !tick.checked; });
+    }
+  }
+
+  const waitingItem = (change) => `<li><p><strong>${escapeHtml(change.campaign)}</strong>: ${escapeHtml(summary(change))}</p><p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>
+    ${change.moved || change.problem ? `<p class="catalog-error">${escapeHtml(change.moved ? "This campaign changed on Amazon since then. Discard this and make the change again." : change.problem)}</p>` : ""}
+    <div class="catalog-actions">${controls.canConfirm && !change.moved && !change.problem ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${change.id}">Review and confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${change.id}">Discard</button></div></li>`;
+  const logItem = (change) => {
+    const [label, tone] = STATUS[change.status];
+    const campaign = find(change.campaignId);
+    const canUndo = change.status === "applied" && campaign && !campaign.ended && (change.field === "state" ? campaign.state : campaign.budgetCents) === change.after;
+    return `<li><p><strong>${escapeHtml(change.campaign || "All campaigns")}</strong>: ${escapeHtml(summary(change))} <span class="catalog-pill is-${tone}">${change.field === "limit" ? "Saved" : label}</span></p>
+      <p class="catalog-muted">${formatTime(change.confirmedAt || change.createdAt)}${change.confirmedBy || change.preparedBy ? ` by ${escapeHtml(change.confirmedBy || change.preparedBy)}` : ""}.${change.message ? ` ${escapeHtml(change.message)}` : ""}</p>
+      ${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${change.id}">Change back</button>` : ""}</li>`;
+  };
+
+  return {
+    take,
+    fail(error) { failure = error.message; },
+    reset() { controls = null; failure = ""; message = ""; root.querySelector(".ads-dialog")?.remove(); },
+    find,
+    hasControls: () => Boolean(controls),
+    /** Results for the period, plus campaigns that had no activity in it. */
+    rows(reported) {
+      const ids = new Set(reported.map((row) => row.id));
+      const idle = (controls?.campaigns || []).filter((campaign) => !ids.has(campaign.id)).map((campaign) => ({ id: campaign.id, name: campaign.name, adType: "SPONSORED_PRODUCTS", spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 }));
+      return [...reported, ...idle];
+    },
+    /** The budget cell and the last cell of a campaign's row. */
+    cells(id) {
+      const campaign = find(id);
+      if (!campaign) return ['<td role="cell" data-label="Daily budget"></td>', '<td role="cell" class="ads-row-actions"></td>'];
+      const name = escapeHtml(campaign.name);
+      const rule = campaign.ruleBudgetCents && campaign.ruleBudgetCents !== campaign.budgetCents ? `<span class="catalog-sku">${money(campaign.ruleBudgetCents)} with a budget rule</span>` : "";
+      if (campaign.ended) return [`<td role="cell" data-label="Daily budget" class="is-num"><span>${money(campaign.budgetCents)}${rule}</span></td>`, '<td role="cell" class="ads-row-actions"></td>'];
+      return [`<td role="cell" data-label="Daily budget" class="is-num"><span><button type="button" class="ads-budget" data-ads-action="budget" data-campaign="${escapeHtml(id)}" aria-label="Change daily budget of ${name}, now ${money(campaign.budgetCents)}">${money(campaign.budgetCents)}</button>${rule}</span></td>`,
+        `<td role="cell" class="ads-row-actions"><button type="button" class="catalog-button" data-ads-action="state" data-campaign="${escapeHtml(id)}" aria-label="${campaign.state === "ENABLED" ? "Pause" : "Restart"} ${name}">${campaign.state === "ENABLED" ? "Pause" : "Restart"}</button></td>`];
+    },
+    stateLabel(id) { const campaign = find(id); return campaign ? ` · ${campaign.ended ? "Ended" : campaign.state === "ENABLED" ? "Running" : "Paused"}` : ""; },
+    banner() {
+      if (failure) return `<div class="catalog-notices" role="alert"><p>Budgets and campaign status could not be read, so ads can't be changed right now. ${escapeHtml(failure)}</p><button type="button" class="catalog-button" data-ads-action="retry">Try again</button></div>`;
+      const waiting = (controls?.changes || []).filter((change) => change.status === "ready");
+      return `${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}${waiting.length ? `<section class="catalog-card catalog-section amazon-waiting"><h2>${waiting.length === 1 ? "1 change waiting" : `${waiting.length} changes waiting`}</h2><p class="catalog-muted">Nothing here has been sent to Amazon.${controls.canConfirm ? "" : " Your sign-in can't confirm ad changes, so someone who can has to review it."}</p><ul class="amazon-changes">${waiting.map(waitingItem).join("")}</ul></section>` : ""}`;
+    },
+    limit() {
+      if (!controls) return failure ? "" : '<p class="ads-intro" role="status">Reading budgets from Amazon...</p>';
+      return `<div class="ads-limit"><p>Running campaigns can use <strong>${money(controls.totalCents)}</strong> a day.${controls.limitCents ? ` Your limit is <strong>${money(controls.limitCents)}</strong>.` : ""}</p>${controls.canConfirm && controls.limitCents ? '<button type="button" class="catalog-button" data-ads-action="limit">Change limit</button>' : ""}</div>`;
+    },
+    log() {
+      if (!controls) return "";
+      const changes = controls.changes.filter((change) => change.status !== "ready");
+      return `<section class="catalog-card catalog-section" data-ads-log tabindex="-1"><h2>Change log</h2>${changes.length ? `<ul class="amazon-changes">${changes.map(logItem).join("")}</ul>` : '<p class="catalog-muted">No ad changes have been made in this app.</p>'}</section>`;
+    },
+    async onClick(button) {
+      const { adsAction: action, campaign: campaignId, change: changeId } = button.dataset;
+      const campaign = find(campaignId);
+      const change = controls?.changes.find((entry) => entry.id === changeId);
+      if (action === "retry") { failure = ""; render(); await reload(); }
+      if (action === "state") await prepare(campaignId, "state", campaign.state === "ENABLED" ? "PAUSED" : "ENABLED", `[data-ads-action="state"][data-campaign="${CSS.escape(campaignId)}"]`);
+      if (action === "budget") {
+        const focus = `[data-ads-action="budget"][data-campaign="${CSS.escape(campaignId)}"]`;
+        openAmount({ title: "Change daily budget", text: `${escapeHtml(campaign.name)}. You review the change before it is sent.`, label: "Daily budget in dollars", cents: campaign.budgetCents, submitLabel: "Review change", focus, onAmount: (amount) => prepare(campaignId, "budget", amount, focus) });
+      }
+      if (action === "undo") await prepare(change.campaignId, change.field, change.before, `[data-change="${changeId}"]`);
+      if (action === "review") openReview(changeId);
+      if (action === "discard") {
+        const result = await run({ title: "Discarding Change", description: "Removing this change from the waiting list. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to discard the change.", focus: "[data-ads-log]" }, { action: "discardChange", id: changeId });
+        if (result) { take(result); message = ""; render(); view.querySelector("[data-ads-log]")?.focus({ preventScroll: true }); }
+      }
+      if (action === "limit") {
+        const currentCents = controls.limitCents;
+        openAmount({
+          title: "Change total daily limit", text: "The app refuses a restart or a higher budget that would take all running campaigns above this. It does not limit changes made in Amazon's campaign manager.", label: "Limit per day in dollars", cents: currentCents, submitLabel: "Save limit", focus: '[data-ads-action="limit"]',
+          onAmount: async (limitCents) => {
+            const result = await run({ title: "Saving Limit", description: "Saving your total daily budget limit. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to save the limit.", focus: '[data-ads-action="limit"]' }, { action: "setLimit", limitCents, currentCents });
+            if (result) { take(result); message = ""; render(); view.querySelector('[data-ads-action="limit"]')?.focus({ preventScroll: true }); }
+          },
+        });
+      }
+    },
+  };
+}

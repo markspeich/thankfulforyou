@@ -1,8 +1,8 @@
 import { gunzipSync } from "node:zlib";
 
 // The Amazon Ads API is separate from the Selling Partner API: it has its own app,
-// sign-in, and host. This client only reads. Creating a report asks Amazon to prepare
-// results; it does not change campaigns, bids, or budgets.
+// sign-in, and host. updateCampaign is the only call here that changes ads. Creating a
+// report asks Amazon to prepare results; it does not change campaigns, bids, or budgets.
 const AUTHORIZE_URL = "https://www.amazon.com/ap/oa";
 const TOKEN_URL = "https://api.amazon.com/auth/o2/token";
 const API_URL = "https://advertising-api.amazon.com";
@@ -13,14 +13,17 @@ const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_REPORT_BYTES = 24 * 1024 * 1024;
 const MAX_ACCOUNT_PAGES = 10;
+const MAX_CAMPAIGN_PAGES = 10;
 
 export class AmazonAdsError extends Error {
-  constructor(message, { statusCode = 502, reconnect = false } = {}) {
+  constructor(message, { statusCode = 502, reconnect = false, uncertain = false } = {}) {
     super(message);
     this.name = "AmazonAdsError";
     this.statusCode = statusCode;
     this.expose = true;
     this.reconnect = reconnect;
+    // True when Amazon may have received the request, so a change must not be called refused.
+    this.uncertain = uncertain;
   }
 }
 
@@ -56,7 +59,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
 
   async function send(url, options, timeout = REQUEST_TIMEOUT_MS) {
     try { return await fetchImpl(url, { ...options, signal: AbortSignal.timeout(timeout) }); }
-    catch { throw new AmazonAdsError("Amazon Ads did not respond. Try again in a few minutes."); }
+    catch { throw new AmazonAdsError("Amazon Ads did not respond. Try again in a few minutes.", { uncertain: true }); }
   }
   async function readJson(response) {
     const bytes = await readBytes(response, MAX_JSON_BYTES, "Amazon Ads sent an unexpectedly large answer.");
@@ -72,14 +75,27 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     throw new AmazonAdsError("Amazon sign-in failed. Try again in a few minutes.");
   }
 
-  async function post(path, accessToken, body) {
-    const response = await send(`${API_URL}${path}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Amazon-Ads-ClientId": clientId, "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+  async function post(path, accessToken, body, headers = {}) {
+    const response = await send(`${API_URL}${path}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Amazon-Ads-ClientId": clientId, "Content-Type": "application/json", Accept: "application/json", ...headers }, body: JSON.stringify(body) });
     const payload = await readJson(response);
     if (response.ok && payload) return payload;
     const reason = payload?.message || payload?.details;
     if (response.status === 401 || response.status === 403) throw new AmazonAdsError(withReason("Amazon refused access to the ads account. Check that Amazon approved this app for the Ads API and that the person who connected it can open the ads account.", reason));
     if (response.status === 429) throw new AmazonAdsError("Amazon Ads is limiting requests right now. Try again in a few minutes.");
-    throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason));
+    throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500 });
+  }
+  // The profile keeps a worldwide account to its United States campaigns.
+  const accountHeaders = ({ accountId, profileId }) => ({ "Amazon-Ads-AccountId": accountId, ...(profileId ? { "Amazon-Advertising-API-Scope": profileId } : {}) });
+
+  function campaignFrom(campaign) {
+    const budget = campaign?.budgets?.[0];
+    const amount = budget?.budgetValue?.monetaryBudgetValue?.monetaryBudget;
+    // The daily limit is only right when every budget can be read.
+    if (!campaign?.campaignId || !["ENABLED", "PAUSED"].includes(campaign.state) || budget?.recurrenceTimePeriod !== "DAILY" || amount?.currencyCode !== "USD" || !Number.isFinite(amount.value)) throw new AmazonAdsError("Amazon sent a campaign this page cannot read, so ads can't be changed here right now.");
+    return {
+      id: String(campaign.campaignId), name: safeReason(campaign.name) || "Campaign", state: campaign.state, budgetCents: Math.round(amount.value * 100),
+      ruleBudgetCents: Number.isFinite(amount.ruleValue) ? Math.round(amount.ruleValue * 100) : null, ended: Boolean(campaign.endDateTime) && Date.parse(campaign.endDateTime) < Date.now(),
+    };
   }
 
   // Report calls answer per item, so one HTTP success can still hold a failure.
@@ -110,14 +126,37 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
       for (let page = 0; page < MAX_ACCOUNT_PAGES; page += 1) {
         const payload = await post("/adsApi/v1/query/advertiserAccounts", accessToken, nextToken ? { nextToken } : {});
         for (const account of payload.advertiserAccounts || []) {
-          if (account?.advertiserAccountId && (account.alternateIds || []).some((entry) => entry?.countryCode === "US")) {
-            accounts.set(account.advertiserAccountId, { id: account.advertiserAccountId, name: safeReason(account.displayName) || "Amazon ads account" });
+          const us = (account?.alternateIds || []).filter((entry) => entry?.countryCode === "US");
+          if (account?.advertiserAccountId && us.length) {
+            const profileId = us.find((entry) => entry.profileId)?.profileId;
+            accounts.set(account.advertiserAccountId, { id: account.advertiserAccountId, name: safeReason(account.displayName) || "Amazon ads account", ...(profileId ? { profileId: String(profileId) } : {}) });
           }
         }
         nextToken = payload.nextToken || null;
         if (!nextToken) break;
       }
       return [...accounts.values()];
+    },
+    /** Running and paused Sponsored Products campaigns, as they are now. */
+    async listCampaigns({ accessToken, ...account }) {
+      const campaigns = [];
+      let nextToken = null;
+      for (let page = 0; page < MAX_CAMPAIGN_PAGES; page += 1) {
+        const payload = await post("/adsApi/v1/query/campaigns", accessToken, { adProductFilter: { include: ["SPONSORED_PRODUCTS"] }, stateFilter: { include: ["ENABLED", "PAUSED"] }, maxResults: 100, ...(nextToken ? { nextToken } : {}) }, accountHeaders(account));
+        campaigns.push(...(payload.campaigns || []).map(campaignFrom));
+        nextToken = payload.nextToken || null;
+        if (!nextToken) return campaigns;
+      }
+      throw new AmazonAdsError("There are too many campaigns to change ads on this page.");
+    },
+    /** Changes one campaign. Only the given value is sent, so nothing else on it can change. */
+    async updateCampaign({ accessToken, campaignId, state, budgetCents, ...account }) {
+      const change = state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] };
+      const payload = await post("/adsApi/v1/update/campaigns", accessToken, { campaigns: [{ campaignId, ...change }] }, accountHeaders(account));
+      if (payload.success?.length) return { status: "accepted", message: null };
+      const reasons = (payload.error || []).flatMap((entry) => entry?.errors || []).map((entry) => safeReason(entry?.message || entry?.code)).filter(Boolean);
+      if (payload.error?.length) return { status: "failed", message: withReason("Amazon did not accept the change.", reasons.join(" ")) };
+      return { status: "unknown", message: "Amazon did not say whether it made the change." };
     },
     async createReport({ accessToken, advertiserAccountId, startDate, endDate, fields }) {
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {

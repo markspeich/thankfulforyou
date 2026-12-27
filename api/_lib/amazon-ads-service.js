@@ -1,5 +1,6 @@
 import { AmazonAdsError, createAmazonAdsClient, hasAmazonAdsConfig } from "./amazon-ads-client.js";
 import { assertReadableRows, parseReport, reportFields, reportPeriod, summarizeReport } from "./amazon-ads-report.js";
+import { createAmazonAdsChangeService } from "./amazon-ads-changes.js";
 import { createAmazonAdsStore } from "./amazon-ads-store.js";
 
 // Amazon asks apps to check a report at most once a minute.
@@ -7,8 +8,10 @@ const CHECK_INTERVAL_MS = 55_000;
 const PENDING_LIMIT_MS = 3 * 60 * 60 * 1000;
 const REPORT_KINDS = ["campaigns", "searchTerms"];
 
-export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), now = () => new Date() } = {}) {
+export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, now = () => new Date() } = {}) {
   const configured = () => hasAmazonAdsConfig(env);
+
+  const toAccount = ({ id, name }) => ({ id, name });
 
   async function describe({ workspaceId }) {
     if (!configured()) return { state: "not_configured" };
@@ -20,8 +23,8 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
     const current = report?.fetchedAt && report.accountId === connection.accountId;
     return {
       state,
-      accounts: connection.accounts,
-      account: connection.accounts.find((account) => account.id === connection.accountId) || null,
+      accounts: connection.accounts.map(toAccount),
+      account: connection.accounts.filter((account) => account.id === connection.accountId).map(toAccount)[0] || null,
       pending: Boolean(report?.pending),
       error: report?.error || null,
       fetchedAt: current ? report.fetchedAt : null,
@@ -37,6 +40,23 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       if (error?.reconnect) await store.markReconnectRequired({ workspaceId });
       throw error;
     }
+  }
+
+  async function readAccount(workspaceId) {
+    if (!configured()) throw new AmazonAdsError("Amazon Ads is not set up yet.", { statusCode: 409 });
+    const connection = await store.getConnection({ workspaceId });
+    if (!connection?.accountId) throw new AmazonAdsError("Connect Amazon Ads first.", { statusCode: 409 });
+    const { accountId } = connection;
+    const accessToken = await accessTokenFor(workspaceId);
+    let account = connection.accounts.find(({ id }) => id === accountId);
+    if (!account?.profileId) {
+      // Connections made before ads could be changed here did not save the profile.
+      const accounts = await client.listUsAccounts({ accessToken });
+      account = accounts.find(({ id }) => id === accountId);
+      if (!account) throw new AmazonAdsError("Amazon no longer lists your ads account. Connect Amazon Ads again.", { statusCode: 409 });
+      await store.saveAccounts({ workspaceId, accounts });
+    }
+    return { accessToken, accountId, profileId: account.profileId };
   }
 
   async function start({ workspaceId }) {
@@ -91,6 +111,7 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
 
   return {
     configured, describe, start, collect,
+    changes: () => createAmazonAdsChangeService({ readAccount, client, now, ...(changeStore ? { store: changeStore } : {}) }),
     authorizeUrl: ({ redirectUri, state }) => client.buildAuthorizeUrl({ redirectUri, state }),
     async connect({ workspaceId, userId, code, redirectUri }) {
       const { accessToken, refreshToken } = await client.exchangeCode({ code, redirectUri });
@@ -99,7 +120,7 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       const previous = await store.getConnection({ workspaceId });
       const kept = accounts.find((account) => account.id === previous?.accountId);
       const accountId = kept?.id || (accounts.length === 1 ? accounts[0].id : null);
-      await store.saveConnection({ workspaceId, userId, refreshToken, accounts, accountId });
+      await store.saveConnection({ workspaceId, userId, refreshToken, accounts, accountId, isNewAccount: accountId !== previous?.accountId });
       return { accountId };
     },
     async selectAccount({ workspaceId, accountId }) {

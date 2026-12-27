@@ -9,6 +9,15 @@ const CALLBACK_PATH = "/api/amazon-ads-callback";
 const COOKIE = "amazon_ads_oauth";
 const STATE_MAX_AGE_SECONDS = 900;
 
+// Each answers with the campaigns, the daily limit, and the change log as they are now.
+const CHANGE_ACTIONS = {
+  controls: async (changes, who) => ({ controls: await changes.describe(who) }),
+  prepareChange: (changes, who, { campaignId, field, value }) => changes.prepare({ ...who, campaignId, field, value }),
+  confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
+  discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
+  setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),
+};
+
 // Amazon only returns to addresses registered with the app, so a wrong host fails there.
 export function amazonAdsRedirectUri(req, env = process.env) {
   const configured = typeof env.AMAZON_ADS_REDIRECT_URI === "string" ? env.AMAZON_ADS_REDIRECT_URI.trim() : "";
@@ -38,6 +47,8 @@ export function createAmazonAdsHandler({ env = process.env, resolveAuth = resolv
       const body = readBody(req);
       if (body.action === "refresh") return answer(await service.start({ workspaceId }));
       if (body.action === "check") return answer(await service.collect({ workspaceId }));
+      const change = CHANGE_ACTIONS[body.action];
+      if (change) return res.status(200).json(await change(service.changes(), { workspaceId, userId }, body));
       if (body.action === "selectAccount") return answer(await service.selectAccount({ workspaceId, accountId: body.accountId }));
       if (body.action === "connect") {
         if (!service.configured()) throw new AmazonAdsError("Amazon Ads is not set up yet.", { statusCode: 409 });

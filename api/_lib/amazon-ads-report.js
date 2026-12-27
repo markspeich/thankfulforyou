@@ -95,7 +95,7 @@ export function summarizeReport({ campaignRows, searchTermRows, endDate }) {
     return {
       days, startDate, endDate,
       totals: campaigns.reduce(add, emptyTotals()),
-      campaigns: groupRows(campaigns, (row) => row.campaignId, ({ campaign, adType }) => ({ name: campaign, adType })),
+      campaigns: groupRows(campaigns, (row) => row.campaignId, ({ campaignId, campaign, adType }) => ({ id: campaignId, name: campaign, adType })),
       searchTerms: terms.slice(0, MAX_SEARCH_TERMS),
       searchTermCount: terms.length,
     };

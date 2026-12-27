@@ -1,0 +1,72 @@
+import { createSupabaseAdminClient } from "./supabase-admin.js";
+
+const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at";
+const HISTORY_LIMIT = 50;
+
+function check({ data, error }) { if (error) throw error; return data; }
+const toValue = (field, value) => (field === "state" ? value : Number(value));
+const toChange = (row) => row && ({
+  id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, field: row.field,
+  before: toValue(row.field, row.before_value), after: toValue(row.field, row.after_value), status: row.status, message: row.message,
+  createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at,
+});
+
+export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
+  const table = () => supabase.from("amazon_ads_changes");
+  const connections = () => supabase.from("amazon_ads_connections");
+  const insert = async ({ workspaceId, accountId, campaignId = null, campaign = "", field, before, after, userId, ...values }) => toChange(check(await table().insert({
+    workspace_id: workspaceId, advertiser_account_id: accountId, campaign_id: campaignId, campaign_name: campaign, field, before_value: String(before), after_value: String(after), created_by: userId, created_at: now(), ...values,
+  }).select(COLUMNS).single()));
+  return {
+    async isConfirmer({ workspaceId, userId }) {
+      if (!userId) return false;
+      return Boolean(check(await supabase.from("amazon_ads_confirmers").select("user_id").eq("workspace_id", workspaceId).eq("user_id", userId).maybeSingle()));
+    },
+    async getLimit({ workspaceId }) {
+      return check(await connections().select("daily_budget_limit_cents").eq("workspace_id", workspaceId).maybeSingle())?.daily_budget_limit_cents ?? null;
+    },
+    // Two people opening the page together must not replace a limit someone just chose.
+    async startLimit({ workspaceId, limitCents }) {
+      check(await connections().update({ daily_budget_limit_cents: limitCents }).eq("workspace_id", workspaceId).is("daily_budget_limit_cents", null));
+    },
+    async setLimit({ workspaceId, accountId, userId, before, after }) {
+      const changed = check(await connections().update({ daily_budget_limit_cents: after }).eq("workspace_id", workspaceId).eq("daily_budget_limit_cents", before).select("workspace_id"));
+      if (!changed.length) return false;
+      await insert({ workspaceId, accountId, field: "limit", before, after, userId, status: "applied", confirmed_by: userId, confirmed_at: now(), finished_at: now() });
+      return true;
+    },
+    async listChanges({ workspaceId, accountId }) {
+      return check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).order("created_at", { ascending: false }).limit(HISTORY_LIMIT)).map(toChange);
+    },
+    async getChange({ workspaceId, id }) {
+      return toChange(check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("id", id).maybeSingle()));
+    },
+    // Only the newest waiting change of a campaign can be confirmed.
+    async addChange({ workspaceId, campaignId, ...change }) {
+      check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).eq("campaign_id", campaignId).eq("status", "ready"));
+      return insert({ workspaceId, campaignId, ...change });
+    },
+    async discardChange({ workspaceId, id, message = null }) {
+      return Boolean(check(await table().update({ status: "discarded", message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id")).length);
+    },
+    // True only for the one request that may send this change to Amazon.
+    async claimChange({ workspaceId, id, userId }) {
+      const { data, error } = await table().update({ status: "sending", confirmed_by: userId, confirmed_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id");
+      if (error?.code === "23505") return false;
+      return Boolean(check({ data, error }).length);
+    },
+    async finishChange({ workspaceId, id, status, message = null }) {
+      check(await table().update({ status, message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).in("status", ["sending", "accepted", "unknown"]));
+    },
+    // A send that never reported back may or may not have reached Amazon.
+    async expireSending({ workspaceId, before }) {
+      check(await table().update({ status: "unknown" }).eq("workspace_id", workspaceId).eq("status", "sending").lt("confirmed_at", before));
+    },
+    async emailsFor({ userIds }) {
+      return new Map(await Promise.all([...new Set(userIds.filter(Boolean))].map(async (userId) => {
+        const { data } = await supabase.auth.admin.getUserById(userId);
+        return [userId, data?.user?.email || "Unknown sign-in"];
+      })));
+    },
+  };
+}

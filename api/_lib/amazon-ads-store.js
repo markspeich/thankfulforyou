@@ -16,11 +16,15 @@ export function createAmazonAdsStore({ supabase = createSupabaseAdminClient(), r
       const row = check(await connections().select("refresh_token_envelope").eq("workspace_id", workspaceId).maybeSingle());
       return row ? decryptEtsySecret(row.refresh_token_envelope, readKey()) : null;
     },
-    async saveConnection({ workspaceId, userId = null, refreshToken, accounts, accountId }) {
-      check(await connections().upsert({ workspace_id: workspaceId, status: "connected", refresh_token_envelope: encryptEtsySecret(refreshToken, readKey()), accounts, advertiser_account_id: accountId, connected_by: userId, updated_at: now() }, { onConflict: "workspace_id" }));
+    async saveConnection({ workspaceId, userId = null, refreshToken, accounts, accountId, isNewAccount = true }) {
+      check(await connections().upsert({ workspace_id: workspaceId, status: "connected", refresh_token_envelope: encryptEtsySecret(refreshToken, readKey()), accounts, advertiser_account_id: accountId, connected_by: userId, updated_at: now(), ...(isNewAccount ? { daily_budget_limit_cents: null } : {}) }, { onConflict: "workspace_id" }));
     },
+    async saveAccounts({ workspaceId, accounts }) {
+      check(await connections().update({ accounts, updated_at: now() }).eq("workspace_id", workspaceId));
+    },
+    // The daily budget limit belongs to one account's campaigns.
     async selectAccount({ workspaceId, accountId }) {
-      check(await connections().update({ advertiser_account_id: accountId, updated_at: now() }).eq("workspace_id", workspaceId));
+      check(await connections().update({ advertiser_account_id: accountId, daily_budget_limit_cents: null, updated_at: now() }).eq("workspace_id", workspaceId));
     },
     async markReconnectRequired({ workspaceId }) {
       check(await connections().update({ status: "reconnect_required", updated_at: now() }).eq("workspace_id", workspaceId));
