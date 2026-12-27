@@ -9,9 +9,10 @@ const CALLBACK_PATH = "/api/amazon-ads-callback";
 const COOKIE = "amazon_ads_oauth";
 const STATE_MAX_AGE_SECONDS = 900;
 
-// Each answers with the campaigns, the daily limit, and the change log as they are now.
+// Except for suggestions, each answers with the campaigns, the daily limit, and the change log as they are now.
 const CHANGE_ACTIONS = {
   controls: async (changes, who) => ({ controls: await changes.describe(who) }),
+  suggestBids: async (changes, who, { campaignId }) => ({ suggestions: await changes.suggestions({ ...who, campaignId }) }),
   prepareChange: (changes, who, { campaignId, itemId, field, value }) => changes.prepare({ ...who, campaignId, itemId, field, value }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),

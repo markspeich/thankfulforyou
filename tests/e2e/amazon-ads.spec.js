@@ -19,10 +19,11 @@ const bids = {
   targets: [
     { id: "k0", adGroupId: "g1", name: "nurse badge reel", kind: "Broad match", state: "ENABLED", bidCents: 75 },
     { id: "k2", adGroupId: "g2", name: "teacher <gift>", kind: "Broad match", state: "ENABLED", bidCents: null },
-    { id: "k1", adGroupId: "g2", name: "badge holder", kind: "Phrase match", state: "ENABLED", bidCents: 70 },
+    { id: "k1", adGroupId: "g2", name: "badge holder", kind: "Phrase match", state: "ENABLED", bidCents: 70, delivery: "Delivering" },
     { id: "k3", adGroupId: "g2", name: "Close match", kind: "Automatic targeting", state: "PAUSED", bidCents: 40 },
   ],
 };
+const suggestions = { k1: { lowCents: 111, cents: 148, highCents: 185 }, k2: { lowCents: 40, cents: 50, highCents: 62 } };
 const controls = (values = {}) => ({
   bids,
   totalCents: 2000, limitCents: 3000, canConfirm: true, changes: [],
@@ -45,6 +46,7 @@ async function openApp(page, path, view, respond = {}) {
     if (route.request().method() === "GET") return route.fulfill({ json: view });
     const body = route.request().postDataJSON();
     if (body.action === "controls" && !respond.controls) return route.fulfill({ json: { controls: controls() } });
+    if (body.action === "suggestBids" && !respond.suggestBids) return route.fulfill({ json: { suggestions } });
     if (body.action !== "controls") posts.push(body);
     return respond[body.action](route, body);
   });
@@ -158,6 +160,47 @@ test("lists a picked campaign's bids and changes one after a review", async ({ p
     { action: "confirmChange", id: "c1", confirmed: true, largeChange: true },
     { action: "prepareChange", campaignId: "2", itemId: "k2", field: "bid", value: null },
   ]);
+});
+
+test("keywords show Amazon's suggested bid and what their clicks cost", async ({ page }, testInfo) => {
+  let refuse = false;
+  const asked = [];
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, "/amazon-ads", connected(), { suggestBids: (route, { campaignId }) => { asked.push(campaignId); return refuse ? route.fulfill({ status: 502, json: { error: "Amazon Ads is busy." } }) : route.fulfill({ json: { suggestions } }); } });
+  await dismiss(page);
+  const pick = (name) => page.getByRole("button", { name, exact: true });
+  await pick("Teacher badge reels").click();
+  const list = page.getByRole("table", { name: "Keywords and bids" });
+  const row = (text) => list.getByRole("row").filter({ hasText: text });
+  await expect(row("teacher <gift>").getByRole("cell")).toHaveText(["$0.50$0.40 to $0.62", "$0.50Default bid", "$0.57", "$9.70", "$59.97", "6.1816.2% ACOS", "3", "17", "0.79%", "2,140"]);
+  await expect(row("badge holder")).toContainText("Phrase match · Delivering");
+  await expect(row("badge holder")).toContainText("No sales");
+  // The amount already bid is not offered again.
+  await expect(row("teacher <gift>").getByRole("button")).toHaveCount(1);
+  await list.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("suggested.png") });
+  await page.getByRole("button", { name: "Use the suggested bid of $1.48 on badge holder, Phrase match" }).click();
+  await expect(page.getByLabel("Highest price for one click, in dollars")).toHaveValue("1.48");
+  await expect(page.getByText("The bid is $0.70 now. Amazon suggests $1.48, from $1.11 to $1.85.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Use the suggested bid of $1.48 on badge holder, Phrase match" })).toBeFocused();
+  refuse = true;
+  await pick("Nurse badge reels").click();
+  await expect(page.getByText("Suggested bids could not be read. Amazon Ads is busy.")).toBeVisible();
+  await expect(row("badge holder")).toContainText("Teacher badge reels, Main");
+  await expect(page.getByRole("button", { name: "Change bid on nurse badge reel, Broad match, now $0.75" })).toBeVisible();
+  expect(asked).toEqual(["2", "1"]);
+  // Picking the campaign again asks again.
+  refuse = false;
+  await pick("Nurse badge reels").click();
+  await pick("Nurse badge reels").click();
+  await expect(page.getByText("Suggested bids could not be read.")).toHaveCount(0);
+  expect(asked).toEqual(["2", "1", "1"]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await list.scrollIntoViewIfNeeded();
+  await expect(page.locator("#workspaceNav")).not.toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("suggested-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test("a long keyword list starts short", async ({ page }, testInfo) => {

@@ -21,7 +21,7 @@ export function centsFrom(text) {
 }
 
 /** `run` shows the working and error dialogs and resolves to the answer, or null after a failure. */
-export function createAmazonAdsControls({ root, view, run, reload, render, showError, results = () => null }) {
+export function createAmazonAdsControls({ root, view, run, reload, render, showError, results = () => null, suggestion = () => null }) {
   let controls = null;
   let failure = "";
   let message = "";
@@ -51,8 +51,8 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     dialog.showModal();
     return dialog;
   }
-  function openAmount({ title, text, label, cents, minimum = 100, submitLabel, focus, onAmount }) {
-    const dialog = openDialog(title, `<p>${text}</p><div class="amazon-edit-field"><label for="ads-amount">${label}</label><input id="ads-amount" inputmode="decimal" autocomplete="off" value="${(cents / 100).toFixed(2)}" aria-describedby="ads-amount-error" /><p class="catalog-error" id="ads-amount-error" role="alert" hidden></p></div>`, submitLabel, focus, async (_, close) => {
+  function openAmount({ title, text, label, cents, start = cents, minimum = 100, submitLabel, focus, onAmount }) {
+    const dialog = openDialog(title, `<p>${text}</p><div class="amazon-edit-field"><label for="ads-amount">${label}</label><input id="ads-amount" inputmode="decimal" autocomplete="off" value="${(start / 100).toFixed(2)}" aria-describedby="ads-amount-error" /><p class="catalog-error" id="ads-amount-error" role="alert" hidden></p></div>`, submitLabel, focus, async (_, close) => {
       const input = dialog.querySelector("input");
       const amount = centsFrom(input.value);
       const problem = amount === null || amount < minimum ? `Enter an amount of at least ${money(minimum)}.` : amount === cents ? "That is already the amount." : "";
@@ -131,6 +131,13 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       const cents = bidCents ?? findGroup(findTarget(id).adGroupId)?.bidCents;
       return `<span><button type="button" class="ads-budget" data-ads-action="${isDefault ? "default_bid" : "bid"}" data-item="${escapeHtml(id)}" aria-label="Change ${isDefault ? `default bid of ${escapeHtml(name)}` : `bid on ${escapeHtml(name)}`}, now ${money(cents)}">${money(cents)}</button>${bidCents === null ? '<span class="catalog-sku">Default bid</span>' : ""}</span>`;
     },
+    /** Amazon's suggested bid and its range. The amount opens the bid with it filled in. */
+    suggestedBid({ id, bidCents }, name) {
+      const suggested = suggestion(id);
+      if (!suggested) return "";
+      const isSame = suggested.cents === (bidCents ?? findGroup(findTarget(id).adGroupId)?.bidCents);
+      return `<span>${isSame ? money(suggested.cents) : `<button type="button" class="ads-budget" data-ads-action="bid" data-suggested data-item="${escapeHtml(id)}" aria-label="Use the suggested bid of ${money(suggested.cents)} on ${escapeHtml(name)}">${money(suggested.cents)}</button>`}<span class="catalog-sku">${money(suggested.lowCents)} to ${money(suggested.highCents)}</span></span>`;
+    },
     /** Results for the period, plus campaigns that had no activity in it. */
     rows(reported) {
       const ids = new Set(reported.map((row) => row.id));
@@ -176,10 +183,12 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
         const { item: itemId } = button.dataset;
         const target = action === "bid" ? findTarget(itemId) : null;
         const group = findGroup(target ? target.adGroupId : itemId);
-        const focus = `[data-ads-action="${action}"][data-item="${CSS.escape(itemId)}"]`;
+        const isSuggested = button.hasAttribute("data-suggested");
+        const suggested = target && suggestion(itemId);
+        const focus = `[data-ads-action="${action}"][data-item="${CSS.escape(itemId)}"]${isSuggested ? "[data-suggested]" : ":not([data-suggested])"}`;
         openAmount({
-          title: target ? "Change bid" : "Change default bid", text: `${escapeHtml(target ? [target.name, target.kind].filter(Boolean).join(", ") : group.name)}. ${target && target.bidCents === null ? "It uses the ad group's default bid now. Your amount becomes its own bid. " : ""}You review the change before it is sent.`,
-          label: "Highest price for one click, in dollars", cents: target?.bidCents ?? group.bidCents, minimum: 2, submitLabel: "Review change", focus, onAmount: (value) => prepare({ campaignId: group.campaignId, itemId, field: action, value, focus }),
+          title: target ? "Change bid" : "Change default bid", text: `${escapeHtml(target ? [target.name, target.kind].filter(Boolean).join(", ") : group.name)}. ${target && target.bidCents === null ? "It uses the ad group's default bid now. Your amount becomes its own bid. " : ""}${suggested ? `The bid is ${money(target.bidCents ?? group.bidCents)} now. Amazon suggests ${money(suggested.cents)}, from ${money(suggested.lowCents)} to ${money(suggested.highCents)}. ` : ""}You review the change before it is sent.`,
+          label: "Highest price for one click, in dollars", cents: target?.bidCents ?? group.bidCents, ...(isSuggested && suggested ? { start: suggested.cents } : {}), minimum: 2, submitLabel: "Review change", focus, onAmount: (value) => prepare({ campaignId: group.campaignId, itemId, field: action, value, focus }),
         });
       }
       if (action === "undo") await prepare({ campaignId: change.campaignId, itemId: change.itemId, field: change.field, value: change.before, focus: `[data-change="${changeId}"]` });

@@ -240,7 +240,7 @@ describe("Amazon Ads changes", () => {
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
-  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false } = {}) {
+  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest } = {}) {
     const updates = [];
     const requests = [];
     const fetchImpl = async (url, options) => {
@@ -252,6 +252,7 @@ describe("Amazon Ads changes", () => {
       if (bidsFail && url.endsWith("/query/targets")) return json({ message: "Not today" }, 400);
       if (url.endsWith("/query/adGroups")) return json({ adGroups });
       if (url.endsWith("/query/targets")) return json({ targets: body.nextToken ? targets.slice(1) : targets.slice(0, 1), ...(body.nextToken || targets.length < 2 ? {} : { nextToken: "more" }) });
+      if (url.endsWith("/sp/targets/bid/recommendations") && suggest) return suggest(body);
       if (!url.includes("/update/")) throw new Error(`unexpected ${url}`);
       updates.push(Object.values(body)[0]);
       if (answer) return answer();
@@ -391,9 +392,32 @@ describe("Amazon Ads changes", () => {
     const { changes, requests } = setupChanges({ targets: [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1"), auto] });
     expect((await changes.describe(who)).bids).toEqual({
       adGroups: [{ id: "g1", campaignId: "1", name: "Group g1", state: "ENABLED", bidCents: 50 }],
-      targets: [{ id: "k1", adGroupId: "g1", name: "keyword k1", kind: "Broad match", state: "ENABLED", bidCents: 70 }, expect.objectContaining({ id: "k2", bidCents: null }), expect.objectContaining({ id: "k3", name: "Close match", kind: "Automatic targeting" })],
+      targets: [{ id: "k1", adGroupId: "g1", name: "keyword k1", kind: "Broad match", state: "ENABLED", bidCents: 70, delivery: "", suggestionTarget: { type: "KEYWORD_BROAD_MATCH", value: "keyword k1" } }, expect.objectContaining({ id: "k2", bidCents: null }), expect.objectContaining({ id: "k3", name: "Close match", kind: "Automatic targeting" })],
     });
     expect(requests.filter(({ url }) => url.includes("/query/")).slice(1).every(({ headers }) => headers["Amazon-Advertising-API-Scope"] === "8")).toBe(true);
+  });
+  it("reads Amazon's suggested bids for one campaign, a hundred at a time", async () => {
+    const asked = [];
+    const suggest = (body) => {
+      asked.push(body);
+      const entry = ({ type, value }, bids) => ({ targetingExpression: { type, value: value?.toUpperCase() ?? null }, bidValues: bids.map((suggestedBid) => ({ suggestedBid })) });
+      return json({ bidRecommendations: [{ theme: "PRIME_DAY", bidRecommendationsForTargetingExpressions: body.targetingExpressions.map((target) => entry(target, [9, 9, 9])) }, { theme: "CONVERSION_OPPORTUNITIES", bidRecommendationsForTargetingExpressions: body.targetingExpressions.map((target) => entry(target, target.value === "keyword k1" ? [1] : [1.11, 1.48, 1.85])) }] });
+    };
+    const targets = [...Array.from({ length: 101 }, (_, index) => adsTarget(`k${index}`, "g1")), adsTarget("auto", "g1", 0.4, { themeTarget: { matchType: "PRODUCT_SUBSTITUTES" } }), adsTarget("category", "g1", 0.4, { productCategoryTarget: {} }), adsTarget("other", "g2")];
+    const { changes, requests, updates } = setupChanges({ targets, adGroups: [adsGroup("g1", "1", 0.5), adsGroup("g2", "2", 0.5)], suggest });
+    const found = await changes.suggestions({ ...who, campaignId: "1" });
+    expect(found.k0).toEqual({ lowCents: 111, cents: 148, highCents: 185 });
+    expect(found.auto).toBeDefined();
+    expect(["k1", "category", "other"].filter((key) => found[key])).toEqual([]);
+    expect(asked.map(({ targetingExpressions, ...rest }) => [targetingExpressions.length, rest])).toEqual([100, 2].map((length) => [length, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId: "1", adGroupId: "g1" }]));
+    expect(asked[1].targetingExpressions.at(-1)).toEqual({ type: "SUBSTITUTES" });
+    expect(requests.at(-1).headers).toMatchObject({ "Amazon-Advertising-API-Scope": "8", "Content-Type": expect.stringContaining("spthemebasedbidrecommendation") });
+    expect(updates).toEqual([]);
+    await expect(changes.suggestions({ ...who, campaignId: "nope" })).rejects.toMatchObject({ statusCode: 404 });
+  });
+  it("says why a keyword is not delivering", async () => {
+    const { changes } = setupChanges({ targets: [{ ...adsTarget("k1", "g1"), status: { deliveryStatus: "NOT_DELIVERING", deliveryReasons: ["CAMPAIGN_OUT_OF_BUDGET"] } }, { ...adsTarget("k2", "g1"), status: { deliveryStatus: "DELIVERING" } }] });
+    expect((await changes.describe(who)).bids.targets.map(({ delivery }) => delivery)).toEqual(["Not delivering: campaign out of budget", "Delivering"]);
   });
   it("sends one bid, and can take a keyword back to the default bid", async () => {
     const { changes, updates, store } = setupChanges();

@@ -138,6 +138,18 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
 
   return {
     describe,
+    /** Amazon's suggested bids for one campaign, by target id. */
+    async suggestions({ workspaceId, campaignId }) {
+      const account = await readAccount(workspaceId);
+      const { adGroups, targets } = await client.listBids(account);
+      const groups = adGroups.filter((group) => group.campaignId === campaignId);
+      if (!groups.length) throw refuse(404, "Amazon no longer lists that campaign. Reload the page.");
+      const answers = await Promise.all(groups.map(async ({ id }) => {
+        const own = targets.filter((target) => target.adGroupId === id && target.suggestionTarget);
+        return own.length ? client.suggestBids({ ...account, campaignId, adGroupId: id, targets: own }) : {};
+      }));
+      return Object.assign({}, ...answers);
+    },
     /** Saves a change for review. Nothing is sent to Amazon. */
     async prepare({ workspaceId, userId, campaignId, itemId = null, field, value }) {
       if (isBid(field) ? typeof itemId !== "string" || !itemId : field === "state" ? !["ENABLED", "PAUSED"].includes(value) : field !== "budget") throw refuse(400, "Choose a change to a campaign.");

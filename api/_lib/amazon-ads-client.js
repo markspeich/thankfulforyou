@@ -15,6 +15,8 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_REPORT_BYTES = 24 * 1024 * 1024;
 const MAX_ACCOUNT_PAGES = 10;
 const MAX_LIST_PAGES = 10;
+const SUGGESTIONS_PER_REQUEST = 100;
+const SUGGESTED_BID_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
 
 export class AmazonAdsError extends Error {
   constructor(message, { statusCode = 502, reconnect = false, uncertain = false } = {}) {
@@ -113,6 +115,21 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
     const refinement = productCategoryTarget?.productCategoryRefinement?.productCategoryRefinement || productCategoryTarget?.productCategoryRefinement;
     return [safeReason(refinement?.productCategoryIdResolved) || safeReason(refinement?.productBrandIdResolved) || "Other targeting", productCategoryTarget ? "Category" : ""];
   }
+  const SUGGESTION_THEMES = { KEYWORDS_CLOSE_MATCH: "CLOSE_MATCH", KEYWORDS_LOOSE_MATCH: "LOOSE_MATCH", PRODUCT_SUBSTITUTES: "SUBSTITUTES", PRODUCT_COMPLEMENTS: "COMPLEMENTS" };
+  /** The target as the bid suggestions name it, or null when Amazon suggests no bid for that kind here. */
+  function suggestionTarget({ keywordTarget, themeTarget, productTarget } = {}) {
+    if (keywordTarget?.keyword && MATCH_TYPES[keywordTarget.matchType]) return { type: `KEYWORD_${keywordTarget.matchType}_MATCH`, value: keywordTarget.keyword };
+    if (SUGGESTION_THEMES[themeTarget?.matchType]) return { type: SUGGESTION_THEMES[themeTarget.matchType] };
+    return productTarget?.product?.productId && productTarget.matchType === "PRODUCT_EXACT" ? { type: "PAT_ASIN", value: productTarget.product.productId } : null;
+  }
+  const suggestionKey = ({ type, value }) => `${type} ${String(value ?? "").trim().toLowerCase()}`;
+  /** Whether Amazon is showing ads for a target, with its reasons when it is not. */
+  function describeDelivery({ deliveryStatus, deliveryReasons } = {}) {
+    if (deliveryStatus === "DELIVERING") return "Delivering";
+    if (deliveryStatus !== "NOT_DELIVERING") return "";
+    const reasons = (deliveryReasons || []).slice(0, 3).map((reason) => inWords(reason).toLowerCase()).filter(Boolean);
+    return `Not delivering${reasons.length ? `: ${reasons.join(", ")}` : ""}`;
+  }
   function bidCents(value, currency) {
     if (value === undefined || value === null) return null;
     if (currency !== "USD" || !Number.isFinite(value)) throw new AmazonAdsError("Amazon sent a bid this page cannot read, so bids can't be changed here right now.");
@@ -188,9 +205,30 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch } =
         adGroups: adGroups.map((group) => ({ id: String(group.adGroupId), campaignId: String(group.campaignId), name: safeReason(group.name) || "Ad group", state: group.state, bidCents: bidCents(group.bid?.defaultBid, group.bid?.currencyCode) })),
         targets: targets.filter((target) => target.adGroupId && !target.negative).map((target) => {
           const [name, kind] = describeTarget(target.targetDetails);
-          return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode) };
+          return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode), delivery: describeDelivery(target.status), suggestionTarget: suggestionTarget(target.targetDetails) };
         }),
       };
+    },
+    /** Amazon's suggested bid for one ad group's targets, by target id, with the range it gives. Reads only. */
+    async suggestBids({ accessToken, profileId, campaignId, adGroupId, targets }) {
+      const found = {};
+      for (let start = 0; start < targets.length; start += SUGGESTIONS_PER_REQUEST) {
+        const batch = targets.slice(start, start + SUGGESTIONS_PER_REQUEST);
+        const payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: batch.map((target) => target.suggestionTarget) },
+          { ...profileHeader({ profileId }), "Amazon-Advertising-API-ClientId": clientId, "Content-Type": SUGGESTED_BID_TYPE, Accept: SUGGESTED_BID_TYPE });
+        const themes = payload.bidRecommendations || [];
+        // Other themes are for events such as Prime Day.
+        const usual = themes.find(({ theme }) => theme === "CONVERSION_OPPORTUNITIES") || themes[0];
+        const bids = new Map((usual?.bidRecommendationsForTargetingExpressions || []).map((entry) => [suggestionKey(entry.targetingExpression || {}), (entry.bidValues || []).map(({ suggestedBid }) => suggestedBid)]));
+        for (const target of batch) {
+          const values = bids.get(suggestionKey(target.suggestionTarget));
+          // Low, suggested, and high. Anything else is not shown rather than guessed at.
+          if (values?.length !== 3 || !values.every((value) => Number.isFinite(value) && value > 0)) continue;
+          const [lowCents, cents, highCents] = values.map((value) => Math.round(value * 100)).sort((a, b) => a - b);
+          found[target.id] = { lowCents, cents, highCents };
+        }
+      }
+      return found;
     },
     // Only the given value is sent, so nothing else can change.
     updateCampaign: ({ campaignId, state, budgetCents, ...account }) => update("campaigns", account, { campaignId, ...(state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] }) }),
