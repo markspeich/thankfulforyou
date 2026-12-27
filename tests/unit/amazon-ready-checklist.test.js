@@ -60,6 +60,20 @@ describe("the go-live checklist", () => {
     expect(state({}).stock).toMatchObject({ status: "done", reason: "Amazon has 500 units." });
     expect(state({ quantity: 0 }).stock.status).toBe("missing");
   });
+  it("shows the sale without counting it", () => {
+    const sale = (values, more) => lines({ submitted: true, offer: offer({ priceCents: 1999, sale: values && { state: "active", priceCents: 1599, startsAt: "2026-12-27", endsAt: "2027-01-31", ...values }, ...more }) }).sale;
+    expect(sale({})).toMatchObject({ status: "done", reason: "$15.99 until January 31, 2027. Regular price $19.99." });
+    expect(sale({ endsAt: null })).toMatchObject({ status: "done", reason: "$15.99, with no end date. Regular price $19.99." });
+    expect(sale(null)).toMatchObject({ status: "missing", reason: "Amazon has no sale price.", route: "S", fix: "Open the Amazon listing" });
+    expect(sale({ state: "scheduled", startsAt: "2027-01-05T08:00:00.000Z" })).toMatchObject({ status: "missing", reason: "The sale at $15.99 starts on January 5, 2027." });
+    expect(sale({ state: "ended", endsAt: "2026-12-20" })).toMatchObject({ status: "missing", reason: "The sale at $15.99 ended on December 20, 2026." });
+    for (const state of [{}, { submitted: true, offer: { error: "x" } }, { submitted: true, offer: { offer: { found: false } } }]) expect(lines(state).sale.status).toBe("unchecked");
+    const order = readyLines({ draft: draft(), details: { issues: [] } }).after.map((line) => line.id);
+    expect(order[order.indexOf("stock") + 1]).toBe("sale");
+    const html = readyChecklistMarkup({ draft: draft({ customizationCheck: { by: "", at: "2026-12-24T18:00:00Z" } }), submitted: true, details: { issues: [] }, offer: offer({ sale: null }) });
+    expect(html).toContain("11 of 11 done");
+    expect(html).toContain("On sale on Amazon");
+  });
   it("needs the customization tick unless the product has no customization", () => {
     expect(lines().customization).toMatchObject({ status: "unchecked", canTick: false });
     for (const customizationType of [undefined, null, "choices", "color_text"]) expect(lines({ submitted: true, customizationType }).customization).toMatchObject({ status: "missing", canTick: true });

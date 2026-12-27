@@ -262,10 +262,15 @@ describe("selling the colors", () => {
     const offer = (values) => ({ offer: { found: true, missing: [], step: null, problems: [], buyable: true, quantity: 500, photos: { count: 2, mainShown: true }, ...values } });
     const entry = (name, state, submitted = true) => ({ name, submitted, offer: state, draft: { ...draft(), images: photosFor(draft(), "g"), customizationCheck: { by: "", at: "2026-12-26T12:00:00Z" } } });
     const lines = (list) => Object.fromEntries(readyLines({ draft: draft(), submitted: true, details: { issues: [] }, colors: list }).after.map((line) => [line.id, line]));
-    expect(Object.values(lines([entry("Silver", offer()), entry("Gold", offer())])).map((line) => line.status)).toEqual(Array(6).fill("done"));
+    expect(Object.values(lines([entry("Silver", offer()), entry("Gold", offer())])).map((line) => line.status)).toEqual(["done", "done", "done", "done", "missing", "done", "done"]);
     const mixed = lines([entry("Silver", offer()), entry("Gold", offer({ buyable: false, problems: ["Photo rejected."] }))]);
     expect(mixed.problems).toMatchObject({ status: "missing", problems: ["Gold: Photo rejected."] });
     expect(mixed.offer.status).toBe("done");
+    const sale = (priceCents) => offer({ sku: `S-${priceCents}`, priceCents: 1999, sale: priceCents && { state: "active", priceCents, startsAt: null, endsAt: "2027-01-31" } });
+    expect(lines([entry("Silver", sale(1599)), entry("Gold", sale(1599))]).sale).toMatchObject({ status: "done", reason: "Every variation: $15.99 until January 31, 2027. Regular price $19.99.", problems: [], fix: "" });
+    expect(lines([entry("Silver", sale(1599)), entry("Gold", sale(1499))]).sale).toMatchObject({ status: "done", problems: [expect.stringContaining("Silver: $15.99"), expect.stringContaining("Gold: $14.99")] });
+    expect(lines([entry("Silver", sale(1599)), entry("Gold", sale(null))]).sale).toMatchObject({ status: "missing", problems: ["Gold: Amazon has no sale price."], route: "S-null", fix: "Open the Amazon listing of Gold" });
+    expect(lines([entry("Silver", sale(1599)), entry("Gold", undefined, false)]).sale).toMatchObject({ status: "unchecked", problems: ["Gold: Create the listing first."] });
     expect(lines([entry("Silver", offer()), entry("Gold", undefined, false)]).offer).toMatchObject({ status: "unchecked", problems: ["Gold: Create the listing first."] });
   });
 });

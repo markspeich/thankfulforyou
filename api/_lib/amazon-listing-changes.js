@@ -5,7 +5,7 @@ import { attributeNames, buildChanges, buildPatches, FIRST_QUANTITY, hasOnlyFirs
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
-import { amazonProblemEntries, normalizeAmazonDetail } from "./listing-catalog.js";
+import { amazonProblemEntries, normalizeAmazonDetail, saleState } from "./listing-catalog.js";
 import { listingError } from "./listing-store.js";
 
 const SENDING_TIMEOUT_MS = 5 * 60_000;
@@ -121,6 +121,7 @@ export function createAmazonListingChangeService({
     return {
       ...await nextStep({ workspaceId, sku, item, changes, quantity }),
       sku, found: true, checkedAt: clock().toISOString(), buyable: listing.buyable, photos: { count: listing.images.length, mainShown: Boolean(listing.imageUrl) }, priceCents: listing.regularPriceCents, quantity: listing.quantity,
+      sale: listing.salePriceCents == null ? null : { state: saleState(listing, clock()), priceCents: listing.salePriceCents, startsAt: listing.saleStartsAt, endsAt: listing.saleEndsAt },
       missing: missingOffer(item), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
       change: changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null,
     };

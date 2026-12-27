@@ -259,6 +259,11 @@ describe("offering a new listing for sale", () => {
     expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.op).sort()).toEqual(["merge", "merge", "replace"]);
     await expect(offer(context)).rejects.toMatchObject({ statusCode: 409 });
   });
+  it("reads the sale with the rest of the offer", async () => {
+    const read = (item) => setup({ item }).service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity: 500 });
+    expect(await read(listing())).toMatchObject({ priceCents: 1999, sale: { state: "active", priceCents: 1799, startsAt: "2026-12-01", endsAt: "2026-12-31" } });
+    expect((await read(created())).sale).toBeNull();
+  });
   it("raises the quantity only after the tick, and only while the first unit is all there was", async () => {
     const context = setup({ item: created() });
     const state = (quantity = 500) => context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity });

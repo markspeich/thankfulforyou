@@ -3,6 +3,12 @@
 
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const formatTime = (value) => new Date(value).toLocaleString("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** Amazon sale dates are calendar dates, so show them without shifting time zones. */
+export function formatSaleDate(value) {
+  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+}
+const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const LABELS = { done: "Done", missing: "Missing", unchecked: "Not checked yet" };
 const TONES = { done: "good", missing: "draft", unchecked: "neutral" };
@@ -62,6 +68,15 @@ export function readyLines({ draft, dirty = false, submitted = false, photoIssue
   return { before, after: afterLines({ draft, submitted, offer, customizationType }) };
 }
 
+/** Why there is no sale today, or empty. */
+function saleProblem(sale) {
+  if (!sale) return "Amazon has no sale price.";
+  if (sale.state === "scheduled") return `The sale at ${money(sale.priceCents)} starts on ${formatSaleDate(sale.startsAt)}.`;
+  if (sale.state === "ended") return `The sale at ${money(sale.priceCents)} ended on ${formatSaleDate(sale.endsAt)}.`;
+  return "";
+}
+const saleText = ({ sale, priceCents }) => `${money(sale.priceCents)}${sale.endsAt ? ` until ${formatSaleDate(sale.endsAt)}` : ", with no end date"}.${priceCents == null ? "" : ` Regular price ${money(priceCents)}.`}`;
+
 const WORST = ["done", "unchecked", "missing"];
 /** One line per step for the whole group: done only when every color is, and naming the ones that are not. */
 function groupAfterLines(colors, customizationType) {
@@ -74,6 +89,12 @@ function groupAfterLines(colors, customizationType) {
     const open = own.filter((entry) => entry.status === status && status !== "done");
     const isSame = open.length === own.length && new Set(open.map((entry) => entry.reason)).size <= 1 && !open.some((entry) => entry.problems?.length);
     const reason = status === "done" ? line.reason.startsWith("Not needed") ? line.reason : "Every variation." : isSame ? open[0]?.reason || line.reason : "";
+    if (line.id === "sale" && own.length && status !== "unchecked") {
+      // The sale is set on each variation's own page, so the link opens the first one without a sale.
+      const shown = status === "done" ? own : open;
+      const isShared = shown.length === own.length && new Set(shown.map((entry) => entry.reason)).size === 1;
+      return { ...line, status, reason: isShared ? `Every variation: ${shown[0].reason}` : "", problems: isShared ? [] : shown.map((entry) => `${entry.name}: ${entry.reason}`), route: open[0]?.route, fix: open.length ? `Open the Amazon listing of ${open[0].name}` : "" };
+    }
     const isRow = ["customization", "problems", "buyable"].includes(line.id);
     return { ...line, status, reason, tick: false, route: null, href: "", problems: status === "done" || isSame ? [] : open.map((entry) => `${entry.name}: ${entry.problems?.length ? entry.problems.join(" ") : entry.reason}`), fix: status === "missing" ? isRow ? "Go to the variations on Amazon" : line.fix || open[0]?.fix : "" };
   });
@@ -104,6 +125,8 @@ function afterLines({ draft, submitted = false, offer = null, customizationType 
     customizationType === "none" ? { id: "customization", label: "Customization done in Seller Central", status: "done", reason: "Not needed. This product is set to No customization." }
       : { id: "customization", label: "Customization done in Seller Central", tick: true, canTick: canCustomize || (submitted && Boolean(check)), status: check ? "done" : canCustomize ? "missing" : "unchecked", reason: check ? customizationCheckText(check) : canCustomize ? "Set it up in Seller Central, then tick this box. The app can't check it." : submitted ? "Offer 1 unit for sale first. Seller Central takes the customization only after that." : waiting, href: canCustomize ? SELLER_CENTRAL : "", fix: "Open Seller Central" },
     fromAmazon({ id: "stock", label: "Full quantity on Amazon", missingLabel: "Not yet", fix: live?.missing.length ? "" : "Go to the quantity" }, stockProblem, `Amazon has ${plural(live?.quantity ?? 0, "unit")}.`),
+    // Every sale ends, so this line never counts toward being ready.
+    fromAmazon({ id: "sale", label: "On sale on Amazon", isOptional: true, route: live?.sku, missingLabel: "Not yet", fix: "Open the Amazon listing" }, live ? saleProblem(live.sale) : "", live?.sale ? saleText(live) : ""),
     fromAmazon({ id: "problems", label: "No problems reported by Amazon", route: live?.sku, missingLabel: "To fix", problems: live?.problems || [], fix: "Open the Amazon listing" }, live?.problems.length ? "Amazon says:" : "", "Amazon reports none."),
     fromAmazon({ id: "buyable", label: "Customers can buy it", route: live?.sku, missingLabel: "Not yet", fix: "Open the Amazon listing" }, live && !live.buyable ? "Amazon says it is not for sale yet. This can take an hour after the price is sent." : "", "Amazon says it is for sale."),
   ];
@@ -113,18 +136,18 @@ function afterLines({ draft, submitted = false, offer = null, customizationType 
 function lineMarkup(line) {
   const open = line.status !== "done" || line.warning;
   const link = !open || !line.fix ? ""
-    : line.route ? `<a href="/listings/${encodeURIComponent(`amazon:${line.route}`)}" data-route="${escapeHtml(`amazon:${line.route}`)}">${line.fix}</a>`
+    : line.route ? `<a href="/listings/${encodeURIComponent(`amazon:${line.route}`)}" data-route="${escapeHtml(`amazon:${line.route}`)}">${escapeHtml(line.fix)}</a>`
       : line.href ? `<a href="${line.href}" target="_blank" rel="noopener">${line.fix}</a>`
         : line.tick ? "" : `<button type="button" class="catalog-link-button" data-action="ready-go-${line.id}" data-ready-go="${line.id}">${line.fix}</button>`;
   const label = escapeHtml(line.label);
-  return `<li class="ready-line" data-ready-line="${line.id}"><span class="catalog-pill is-${TONES[line.status]}">${line.status === "missing" && line.missingLabel || LABELS[line.status]}</span><div>
+  return `<li class="ready-line" data-ready-line="${line.id}"><span class="catalog-pill is-${line.isOptional && line.status === "missing" ? "neutral" : TONES[line.status]}">${line.status === "missing" && line.missingLabel || LABELS[line.status]}</span><div>
     ${line.tick ? `<label class="ready-tick"><input type="checkbox" data-action="customization-check" ${line.status === "done" ? "checked" : ""} ${line.canTick ? "" : "disabled"} /> <strong>${label}</strong></label>` : `<strong>${label}</strong>`}
     ${line.reason ? `<p>${escapeHtml(line.reason)}</p>` : ""}${line.problems?.length ? `<ul>${line.problems.map((problem) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul>` : ""}${line.warning ? `<p class="ready-warning">${escapeHtml(line.warning)}</p>` : ""}${link}</div></li>`;
 }
 
 export function readyChecklistMarkup(state) {
   const { before, after } = readyLines(state);
-  const lines = [...before, ...after];
+  const lines = [...before, ...after].filter((line) => !line.isOptional);
   const done = lines.filter((line) => line.status === "done").length;
   const { submitted } = state;
   const states = state.colors ? state.colors.filter((color) => color.submitted).map((color) => color.offer) : [state.offer];

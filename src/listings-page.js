@@ -2,6 +2,7 @@ import { beginEtsyAuthorization } from "./etsy-api.js";
 import { CUSTOMIZATION_TYPES } from "./customization-types.js";
 import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
+import { formatSaleDate } from "./amazon-ready-checklist.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { createPhotoViewer, photoButtonMarkup, photoGalleryMarkup } from "./photo-viewer.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
@@ -88,11 +89,6 @@ function formatTime(value) {
   const date = new Date(value);
   const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return date.toDateString() === new Date().toDateString() ? `today at ${time}` : `${date.toLocaleDateString("en-US", { month: "long", day: "numeric" })} at ${time}`;
-}
-function formatSaleDate(value) {
-  // Amazon sale dates are calendar dates, so show them without shifting time zones.
-  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
 const pill = (label, tone) => `<span class="catalog-pill is-${tone}">${escapeHtml(label)}</span>`;

@@ -108,6 +108,21 @@ test("the customization tick is saved, keeps unsaved text, and raising the quant
   await expect(card(page)).toContainText("11 of 11 done");
 });
 
+test("the sale shows its price and end date, and leads to the Amazon listing without one", async ({ page }, testInfo) => {
+  const live = offer({ missing: [], step: null, priceCents: 1999, quantity: 500, buyable: true, sale: null });
+  const state = await mount(page, submitted({ customizationCheck: CHECK }), { live });
+  await expect(line(page, "sale")).toContainText("Not yet");
+  await expect(line(page, "sale").getByRole("link", { name: "Open the Amazon listing" })).toHaveAttribute("href", "/listings/amazon%3Asku");
+  await expect(card(page)).toContainText("11 of 11 done");
+  await card(page).screenshot({ path: testInfo.outputPath("no-sale.png") });
+  state.offer = { ...live, sale: { state: "active", priceCents: 1599, startsAt: "2026-12-27", endsAt: "2027-01-31" } };
+  await card(page).getByRole("button", { name: "Check Amazon again" }).click();
+  await expect(line(page, "sale")).toContainText("Done");
+  await expect(line(page, "sale")).toContainText("$15.99 until January 31, 2027. Regular price $19.99.");
+  await expect(line(page, "sale").getByRole("link")).toHaveCount(0);
+  await card(page).screenshot({ path: testInfo.outputPath("on-sale.png") });
+});
+
 test("a tick in the quantity review shows on the list", async ({ page }) => {
   const change = { id: "c1", revision: 1, status: "ready", issues: [], needsCustomizationCheck: true, changes: [{ field: "quantity", label: "Quantity", kind: "integer", before: 1, after: 500 }] };
   await mount(page, submitted(), { live: raise(), respond: (route, body, current) => {
