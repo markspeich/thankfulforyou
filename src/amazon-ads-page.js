@@ -5,6 +5,7 @@ import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-
 const CHECK_INTERVAL_MS = 60_000;
 // A campaign can have over a hundred keywords, and the search terms come after them.
 const SHORT_BID_COUNT = 10;
+const SUGGESTIONS_AT_ONCE = 20;
 const AD_TYPES = { SPONSORED_PRODUCTS: "Sponsored Products", SPONSORED_BRANDS: "Sponsored Brands", SPONSORED_DISPLAY: "Sponsored Display", SPONSORED_TELEVISION: "Sponsored TV" };
 const CONNECTION_PROBLEMS = {
   failed: "Amazon Ads was not connected. Try again. If it keeps failing, check that the return URL is saved in your Login with Amazon app.",
@@ -43,7 +44,11 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   let noOrders = false;
   const pickedCampaigns = new Set();
   let allBids = false;
+  // By target id. Null means Amazon has none for it.
   const suggestions = new Map();
+  let wantedSuggestions = [];
+  let suggestionProblem = "";
+  let isSuggesting = false;
   let busy = false;
   let active = false;
   let epoch = 0;
@@ -51,7 +56,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
 
-  const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults, suggestion: (id) => suggestionFor(id) });
+  const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults, suggestion: (id) => suggestions.get(id) || null });
 
   /** The last 30 days for what a change is about, or null when there are no results for it. */
   function monthResults({ field, campaignId, itemId }) {
@@ -103,7 +108,6 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       const result = await send((accessToken) => runAmazonAdsAction({ action: "controls", accessToken }));
       if (requestEpoch !== epoch) return;
       controls.take(result);
-      suggestions.clear();
     } catch (error) {
       if (requestEpoch !== epoch) return;
       if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
@@ -202,37 +206,36 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const row = (title, notes, { campaign, group }, cells) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(title)}</span><span class="catalog-sku">${escapeHtml(notes.filter(Boolean).join(" · "))}</span>${groups.length > 1 ? `<span class="catalog-sku">${escapeHtml(campaign.name)}, ${escapeHtml(group.name)}</span>` : ""}</th>${cells}</tr>`;
     const none = { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 };
     return [
-      ...groups.map((entry) => row("Default bid", [`Used by ${count(entry.bids.filter(({ bidCents }) => bidCents === null).length)} of ${count(entry.bids.length)}`, paused(entry.group) && "Ad group paused"], entry, `<td role="cell"></td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(entry.group, entry.group.name, true)}</td>${targets ? `<td role="cell" colspan="${bidMetricHeads.length}"></td>` : ""}`)),
+      ...groups.map((entry) => ({ html: row("Default bid", [`Used by ${count(entry.bids.filter(({ bidCents }) => bidCents === null).length)} of ${count(entry.bids.length)}`, paused(entry.group) && "Ad group paused"], entry, `<td role="cell"></td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(entry.group, entry.group.name, true)}</td>${targets ? `<td role="cell" colspan="${bidMetricHeads.length}"></td>` : ""}`) })),
       ...groups.flatMap((entry) => entry.bids.map((bid) => ({ entry, bid, metrics: results.get(bid.id) || none })))
         .sort((a, b) => b.metrics.spendCents - a.metrics.spendCents || b.metrics.clicks - a.metrics.clicks || b.metrics.impressions - a.metrics.impressions || a.bid.name.localeCompare(b.bid.name))
         .map(({ entry, bid, metrics }) => {
           const name = [bid.name, bid.kind].filter(Boolean).join(", ");
-          const isLoading = suggestions.get(entry.campaign.id)?.loading;
-          return row(bid.name, [bid.kind, paused(bid) || bid.delivery], entry, `<td role="cell" data-label="Suggested bid" class="is-num">${isLoading ? '<span class="catalog-muted">Reading...</span>' : controls.suggestedBid(bid, name)}</td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(bid, name)}</td>${targets ? bidMetricCells(metrics) : ""}`);
+          const isLoading = bid.suggestionTarget && !suggestions.has(bid.id) && !suggestionProblem;
+          return { bid, html: row(bid.name, [bid.kind, paused(bid) || bid.delivery], entry, `<td role="cell" data-label="Suggested bid" class="is-num">${isLoading ? '<span class="catalog-muted">Reading...</span>' : controls.suggestedBid(bid, name)}</td><td role="cell" data-label="Bid" class="is-num">${controls.bidButton(bid, name)}</td>${targets ? bidMetricCells(metrics) : ""}`) };
         }),
     ];
   }
 
-  // Read per campaign when it is picked, because Amazon answers these apart from the bids.
-  async function loadSuggestions(campaign) {
+  // Amazon allows few suggested bids at a time, so only the keywords on screen are asked for, most spend first.
+  async function loadSuggestions() {
+    if (isSuggesting) return;
+    isSuggesting = true;
     const requestEpoch = epoch;
-    const entry = { loading: true };
-    suggestions.set(campaign.id, entry);
-    let next;
-    try {
-      next = { values: (await send((accessToken) => runAmazonAdsAction({ action: "suggestBids", campaignId: campaign.id, accessToken }))).suggestions };
-    } catch (error) {
-      if (requestEpoch !== epoch) return;
-      if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
-      next = { problem: error.message };
+    while (wantedSuggestions.length && !suggestionProblem) {
+      const itemIds = wantedSuggestions.slice(0, SUGGESTIONS_AT_ONCE);
+      try {
+        const { suggestions: found } = await send((accessToken) => runAmazonAdsAction({ action: "suggestBids", itemIds, accessToken }));
+        if (requestEpoch !== epoch) return;
+        for (const id of itemIds) suggestions.set(id, found[id] || null);
+      } catch (error) {
+        if (requestEpoch !== epoch) return;
+        if (isAuthenticationError(error)) { isSuggesting = false; onAuthenticationRequired(error.message); return; }
+        suggestionProblem = error.message;
+      }
+      if (data?.periods) renderBids(picked());
     }
-    if (requestEpoch !== epoch || suggestions.get(campaign.id) !== entry) return;
-    suggestions.set(campaign.id, next);
-    if (data?.periods) renderBids(picked());
-  }
-  function suggestionFor(targetId) {
-    for (const { values } of suggestions.values()) if (values?.[targetId]) return values[targetId];
-    return null;
+    isSuggesting = false;
   }
 
   function renderBids(campaigns) {
@@ -241,18 +244,19 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     const { problem, adGroups } = controls.bids();
     const { targets } = period();
     if (problem || !adGroups) { node.innerHTML = `<p class="catalog-empty">Bids could not be read from Amazon. ${escapeHtml(problem || "")}</p>`; return; }
+    wantedSuggestions = [];
     if (!campaigns.length) { node.innerHTML = '<p class="catalog-empty">Click a campaign above to see its keywords and change bids.</p>'; return; }
-    for (const campaign of campaigns) if (!suggestions.has(campaign.id) && adGroups.some(({ campaignId }) => campaignId === campaign.id)) void loadSuggestions(campaign);
     const rows = bidRows(campaigns, targets);
     const canShorten = rows.length > SHORT_BID_COUNT + 1;
     const shown = canShorten && !allBids ? rows.slice(0, SHORT_BID_COUNT) : rows;
+    wantedSuggestions = shown.filter(({ bid }) => bid?.suggestionTarget && !suggestions.has(bid.id)).map(({ bid }) => bid.id);
+    if (wantedSuggestions.length) void loadSuggestions();
     const missing = targets ? "" : `<p class="ads-intro">${data.targetError ? `Results per keyword are missing. ${escapeHtml(data.targetError)}` : "Results per keyword come with the next update from Amazon. Use Refresh to ask for it now."}</p>`;
-    const refused = campaigns.map(({ id }) => suggestions.get(id)?.problem).find(Boolean);
     // Suggested bids arrive later, so keep the keyboard where it was.
     const focused = node.contains(document.activeElement) ? document.activeElement : null;
     const focusSelector = focused?.dataset.item ? `[data-item="${CSS.escape(focused.dataset.item)}"]${focused.hasAttribute("data-suggested") ? "[data-suggested]" : ":not([data-suggested])"}` : focused?.hasAttribute("data-all-bids") ? "[data-all-bids]" : "";
     const scrolled = node.querySelector(".catalog-table-wrap")?.scrollLeft || 0;
-    node.innerHTML = missing + (refused ? `<p class="ads-intro">Suggested bids could not be read. ${escapeHtml(refused)}</p>` : "") + (rows.length ? table("Keywords and bids", `<th scope="col" role="columnheader">Keyword</th>${head("Suggested bid", "What Amazon says similar ads win with, and its range")}${head("Bid")}${targets ? bidMetricHeads.map(([label, title]) => head(label, title)).join("") : ""}`, shown.join(""), { hasMetrics: false }) + (canShorten ? `<div class="ads-more"><p class="catalog-muted">Showing ${count(shown.length)} of ${count(rows.length)}${targets && !allBids ? ", most spend first" : ""}.</p><button type="button" class="catalog-button" data-all-bids aria-expanded="${allBids}">${allBids ? "Show fewer" : "Show all"}</button></div>` : "") : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
+    node.innerHTML = missing + (suggestionProblem ? `<p class="ads-intro">Some suggested bids could not be read. ${escapeHtml(suggestionProblem)}</p>` : "") + (rows.length ? table("Keywords and bids", `<th scope="col" role="columnheader">Keyword</th>${head("Suggested bid", "What Amazon says similar ads win with, and its range")}${head("Bid")}${targets ? bidMetricHeads.map(([label, title]) => head(label, title)).join("") : ""}`, shown.map(({ html }) => html).join(""), { hasMetrics: false }) + (canShorten ? `<div class="ads-more"><p class="catalog-muted">Showing ${count(shown.length)} of ${count(rows.length)}${targets && !allBids ? ", most spend first" : ""}.</p><button type="button" class="catalog-button" data-all-bids aria-expanded="${allBids}">${allBids ? "Show fewer" : "Show all"}</button></div>` : "") : '<p class="catalog-empty">Amazon lists no keywords for this.</p>');
     if (scrolled) node.querySelector(".catalog-table-wrap").scrollLeft = scrolled;
     if (focusSelector) node.querySelector(focusSelector)?.focus({ preventScroll: true });
   }
@@ -324,11 +328,11 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     if (campaignRow && (!button || button.hasAttribute("data-pick"))) {
       const id = campaignRow.dataset.campaignRow;
       if (!pickedCampaigns.delete(id)) pickedCampaigns.add(id);
-      if (suggestions.get(id)?.problem) suggestions.delete(id);
+      suggestionProblem = "";
       renderPicked();
     }
     if (!button) return;
-    if (button.hasAttribute("data-all-bids")) { allBids = !allBids; renderPicked(); const toggle = view.querySelector("[data-all-bids]"); toggle.focus({ preventScroll: true }); if (!allBids) toggle.scrollIntoView({ block: "center" }); }
+    if (button.hasAttribute("data-all-bids")) { allBids = !allBids; suggestionProblem = ""; renderPicked(); const toggle = view.querySelector("[data-all-bids]"); toggle.focus({ preventScroll: true }); if (!allBids) toggle.scrollIntoView({ block: "center" }); }
     if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderPicked(); view.querySelector("[data-terms-heading]").focus(); }
     if (button.dataset.adsAction) void controls.onClick(button);
     if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
@@ -347,6 +351,6 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   return {
     open() { active = true; takeConnectionResult(); render(); return load(); },
     close() { active = false; connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); controls.reset(); render(); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); render(); },
   };
 }

@@ -17,9 +17,9 @@ const setup = { state: "not_configured", returnUrl: "https://app.example/api/ama
 const bids = {
   adGroups: [{ id: "g1", campaignId: "1", name: "Main", state: "ENABLED", bidCents: 60 }, { id: "g2", campaignId: "2", name: "Main", state: "ENABLED", bidCents: 50 }],
   targets: [
-    { id: "k0", adGroupId: "g1", name: "nurse badge reel", kind: "Broad match", state: "ENABLED", bidCents: 75 },
-    { id: "k2", adGroupId: "g2", name: "teacher <gift>", kind: "Broad match", state: "ENABLED", bidCents: null },
-    { id: "k1", adGroupId: "g2", name: "badge holder", kind: "Phrase match", state: "ENABLED", bidCents: 70, delivery: "Delivering" },
+    { id: "k0", adGroupId: "g1", name: "nurse badge reel", kind: "Broad match", state: "ENABLED", bidCents: 75, suggestionTarget: {} },
+    { id: "k2", adGroupId: "g2", name: "teacher <gift>", kind: "Broad match", state: "ENABLED", bidCents: null, suggestionTarget: {} },
+    { id: "k1", adGroupId: "g2", name: "badge holder", kind: "Phrase match", state: "ENABLED", bidCents: 70, delivery: "Delivering", suggestionTarget: {} },
     { id: "k3", adGroupId: "g2", name: "Close match", kind: "Automatic targeting", state: "PAUSED", bidCents: 40 },
   ],
 };
@@ -134,6 +134,7 @@ test("lists a picked campaign's bids and changes one after a review", async ({ p
   await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
   const list = page.getByRole("table", { name: "Keywords and bids" });
   await expect(list.getByRole("rowheader")).toHaveText([/Default bid.*Used by 1 of 3/, /badge holder.*Phrase match/, /teacher <gift>.*Broad match/, /Close match.*Paused/]);
+  await expect(list.getByText("$1.11 to $1.85")).toBeVisible();
   await list.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("bids.png") });
   await page.getByRole("button", { name: "Change bid on teacher <gift>, Broad match, now $0.50" }).click();
@@ -166,7 +167,7 @@ test("keywords show Amazon's suggested bid and what their clicks cost", async ({
   let refuse = false;
   const asked = [];
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openApp(page, "/amazon-ads", connected(), { suggestBids: (route, { campaignId }) => { asked.push(campaignId); return refuse ? route.fulfill({ status: 502, json: { error: "Amazon Ads is busy." } }) : route.fulfill({ json: { suggestions } }); } });
+  await openApp(page, "/amazon-ads", connected(), { suggestBids: (route, { itemIds }) => { asked.push(itemIds); return refuse ? route.fulfill({ status: 502, json: { error: "Amazon Ads is busy." } }) : route.fulfill({ json: { suggestions } }); } });
   await dismiss(page);
   const pick = (name) => page.getByRole("button", { name, exact: true });
   await pick("Teacher badge reels").click();
@@ -186,16 +187,16 @@ test("keywords show Amazon's suggested bid and what their clicks cost", async ({
   await expect(page.getByRole("button", { name: "Use the suggested bid of $1.48 on badge holder, Phrase match" })).toBeFocused();
   refuse = true;
   await pick("Nurse badge reels").click();
-  await expect(page.getByText("Suggested bids could not be read. Amazon Ads is busy.")).toBeVisible();
+  await expect(page.getByText("Some suggested bids could not be read. Amazon Ads is busy.")).toBeVisible();
   await expect(row("badge holder")).toContainText("Teacher badge reels, Main");
   await expect(page.getByRole("button", { name: "Change bid on nurse badge reel, Broad match, now $0.75" })).toBeVisible();
-  expect(asked).toEqual(["2", "1"]);
+  expect(asked).toEqual([["k1", "k2"], ["k0"]]);
   // Picking the campaign again asks again.
   refuse = false;
   await pick("Nurse badge reels").click();
   await pick("Nurse badge reels").click();
-  await expect(page.getByText("Suggested bids could not be read.")).toHaveCount(0);
-  expect(asked).toEqual(["2", "1", "1"]);
+  await expect(page.getByText("Some suggested bids could not be read.")).toHaveCount(0);
+  await expect.poll(() => asked).toEqual([["k1", "k2"], ["k0"], ["k0"]]);
   await page.setViewportSize({ width: 390, height: 844 });
   await list.scrollIntoViewIfNeeded();
   await expect(page.locator("#workspaceNav")).not.toBeInViewport();
@@ -204,8 +205,9 @@ test("keywords show Amazon's suggested bid and what their clicks cost", async ({
 });
 
 test("a long keyword list starts short", async ({ page }, testInfo) => {
-  const many = { ...bids, targets: Array.from({ length: 30 }, (_, index) => ({ id: `m${index}`, adGroupId: "g2", name: `keyword ${index}`, kind: "Exact match", state: "ENABLED", bidCents: 70 })) };
-  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ bids: many }) } }) });
+  const asked = [];
+  const many = { ...bids, targets: Array.from({ length: 30 }, (_, index) => ({ id: `m${index}`, adGroupId: "g2", name: `keyword ${index}`, kind: "Exact match", state: "ENABLED", bidCents: 70, suggestionTarget: {} })) };
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ bids: many }) } }), suggestBids: (route, { itemIds }) => { asked.push(itemIds.length); return route.fulfill({ json: { suggestions: {} } }); } });
   await dismiss(page);
   await page.getByRole("button", { name: "Teacher badge reels", exact: true }).click();
   const rows = page.getByRole("table", { name: "Keywords and bids" }).getByRole("rowheader");
@@ -215,6 +217,8 @@ test("a long keyword list starts short", async ({ page }, testInfo) => {
   await page.screenshot({ path: testInfo.outputPath("bids-short.png") });
   await page.getByRole("button", { name: "Show all", exact: true }).click();
   await expect(rows).toHaveCount(31);
+  // The rows on screen first, then the rest in small requests.
+  await expect.poll(() => asked).toEqual([9, 20, 1]);
   await page.getByRole("button", { name: "Show fewer" }).click();
   await expect(rows).toHaveCount(10);
   await expect(page.getByRole("button", { name: "Show all", exact: true })).toBeInViewport();

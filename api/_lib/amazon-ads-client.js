@@ -18,10 +18,8 @@ const MAX_LIST_PAGES = 10;
 // Waits between tries when Amazon says there are too many requests. Only reads are repeated.
 const BUSY_WAITS_MS = [1_000, 3_000];
 const MAX_BUSY_WAIT_MS = 30_000;
-// Amazon allows very few suggested bid requests in a row, so these are spaced out.
-const SUGGESTIONS_PER_REQUEST = 100;
-const SUGGESTION_PAUSE_MS = 3_000;
-const SUGGESTION_WAITS_MS = [5_000, 10_000, 20_000, 30_000];
+// Amazon allows few suggested bids at a time, and refuses larger requests more often.
+const SUGGESTION_WAITS_MS = [3_000, 6_000, 12_000, 20_000];
 const SUGGESTION_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
 
 export class AmazonAdsError extends Error {
@@ -222,21 +220,17 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     /** Amazon's suggested bid for one ad group's targets, by target id, with the range it gives. Reads only. */
     async suggestBids({ accessToken, profileId, campaignId, adGroupId, targets }) {
       const found = {};
-      for (let start = 0; start < targets.length; start += SUGGESTIONS_PER_REQUEST) {
-        if (start) await wait(SUGGESTION_PAUSE_MS);
-        const batch = targets.slice(start, start + SUGGESTIONS_PER_REQUEST);
-        const payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: batch.map((target) => target.suggestionTarget) }, { ...profileHeader({ profileId }), Accept: SUGGESTION_TYPE }, SUGGESTION_WAITS_MS);
-        const themes = payload.bidRecommendations || [];
-        // Other themes are for events such as Prime Day.
-        const usual = themes.find(({ theme }) => theme === "CONVERSION_OPPORTUNITIES") || themes[0];
-        const bids = new Map((usual?.bidRecommendationsForTargetingExpressions || []).map((entry) => [suggestionKey(entry.targetingExpression || {}), (entry.bidValues || []).map(({ suggestedBid }) => suggestedBid)]));
-        for (const target of batch) {
-          const values = bids.get(suggestionKey(target.suggestionTarget));
-          // Low, suggested, and high. Anything else is not shown rather than guessed at.
-          if (values?.length !== 3 || !values.every((value) => Number.isFinite(value) && value > 0)) continue;
-          const [lowCents, cents, highCents] = values.map((value) => Math.round(value * 100)).sort((a, b) => a - b);
-          found[target.id] = { lowCents, cents, highCents };
-        }
+      const payload = await post("/sp/targets/bid/recommendations", accessToken, { recommendationType: "BIDS_FOR_EXISTING_AD_GROUP", campaignId, adGroupId, targetingExpressions: targets.map((target) => target.suggestionTarget) }, { ...profileHeader({ profileId }), Accept: SUGGESTION_TYPE }, SUGGESTION_WAITS_MS);
+      const themes = payload.bidRecommendations || [];
+      // Other themes are for events such as Prime Day.
+      const usual = themes.find(({ theme }) => theme === "CONVERSION_OPPORTUNITIES") || themes[0];
+      const bids = new Map((usual?.bidRecommendationsForTargetingExpressions || []).map((entry) => [suggestionKey(entry.targetingExpression || {}), (entry.bidValues || []).map(({ suggestedBid }) => suggestedBid)]));
+      for (const target of targets) {
+        const values = bids.get(suggestionKey(target.suggestionTarget));
+        // Low, suggested, and high. Anything else is not shown rather than guessed at.
+        if (values?.length !== 3 || !values.every((value) => Number.isFinite(value) && value > 0)) continue;
+        const [lowCents, cents, highCents] = values.map((value) => Math.round(value * 100)).sort((first, second) => first - second);
+        found[target.id] = { lowCents, cents, highCents };
       }
       return found;
     },

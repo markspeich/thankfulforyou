@@ -10,6 +10,7 @@ const MIN_BUDGET_CENTS = 100;
 const MAX_CENTS = 100_000_000;
 const MIN_BID_CENTS = 2;
 const MAX_BID_CENTS = 100_000;
+const MAX_SUGGESTIONS = 25;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPEN = ["sending", "accepted", "unknown"];
 export const CONFIRM_DENIED = "Your sign-in can prepare ad changes but not send them. Ask someone who can confirm ad changes to review this one.";
@@ -138,16 +139,15 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
 
   return {
     describe,
-    /** Amazon's suggested bids for one campaign, by target id. */
-    async suggestions({ workspaceId, campaignId }) {
+    /** Amazon's suggested bids for some targets, by target id. */
+    async suggestions({ workspaceId, itemIds }) {
+      if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > MAX_SUGGESTIONS || !itemIds.every((id) => typeof id === "string")) throw refuse(400, `Choose up to ${MAX_SUGGESTIONS} keywords.`);
       const account = await readAccount(workspaceId);
       const { adGroups, targets } = await client.listBids(account);
-      const groups = adGroups.filter((group) => group.campaignId === campaignId);
-      if (!groups.length) throw refuse(404, "Amazon no longer lists that campaign. Reload the page.");
       const found = {};
-      // One at a time: Amazon allows few of these requests at once.
-      for (const { id } of groups) {
-        const own = targets.filter((target) => target.adGroupId === id && target.suggestionTarget);
+      // One ad group at a time, because Amazon refuses several requests at once.
+      for (const { id, campaignId } of adGroups) {
+        const own = targets.filter((target) => target.adGroupId === id && target.suggestionTarget && itemIds.includes(target.id));
         if (own.length) Object.assign(found, await client.suggestBids({ ...account, campaignId, adGroupId: id, targets: own }));
       }
       return found;
