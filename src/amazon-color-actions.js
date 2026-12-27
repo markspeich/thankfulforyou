@@ -1,7 +1,7 @@
 import { runAuthenticatedRequest } from "./authenticated-request.js";
 import { fetchAmazonOffer, runCatalogAction, runListingAction } from "./listings-api.js";
 import { MAX_COLORS, colorProblems, colorsOf, suggestSku } from "./amazon-colors.js";
-import { colorEditorMarkup, colorOfferMarkup, colorOfferReviewMarkup, colorProductionMarkup, createReviewMarkup, nextOfferStep } from "./amazon-color-panel.js";
+import { colorEditorMarkup, colorOfferMarkup, colorOfferReviewMarkup, colorProductionMarkup, createReviewMarkup, nextOfferStep, titleNote } from "./amazon-color-panel.js";
 
 const COLOR_OPTION = /colou?r/i;
 const isError = (issue) => String(issue.severity).toUpperCase() === "ERROR";
@@ -69,8 +69,19 @@ export function createColorActions({ root, host }) {
     root.querySelector('[data-action="color-photo"]')?.focus({ preventScroll: true });
   }
 
+  /** Keeps each title box's grey text and count right while this title or the draft's is typed. */
+  function showTitles(draft) {
+    root.querySelectorAll("[data-color-title-note]").forEach((node) => {
+      const input = node.parentElement.querySelector("input"); const color = colorsOf(draft)?.items[Number(node.dataset.colorTitleNote)];
+      if (!color) return;
+      const { text, isLong } = titleNote({ draft, color, isSent: input.disabled });
+      input.placeholder = draft.title; node.textContent = text; node.classList.toggle("is-long", isLong);
+    });
+  }
+
   /** Marks what is wrong next to the field it is about. */
   function showProblems(draft, active) {
+    showTitles(draft);
     const problems = new Map();
     for (const { index, field, message } of colorProblems(draft)) problems.set(index === null ? field : `${index}:${field}`, message);
     root.querySelectorAll("[data-color-error]").forEach((node) => {
@@ -279,6 +290,9 @@ export function createColorActions({ root, host }) {
         const sku = followsName ? suggestSku(skuBase(draft), value) : color.sku;
         updateColor(draft, index, { name: value.trim(), sku });
         root.querySelector(`[data-color-index="${index}"][data-color-field="sku"]`).value = sku;
+      } else if (field === "title") {
+        // Like the draft's title: someone has to read and approve the new text.
+        if (value.trim() !== (color.title || "")) host.change(updateColor(draft, index, { title: value.trim() }), { copyApproved: false });
       } else updateColor(draft, index, { [field]: field === "priceCents" ? parsePrice(value) : field === "quantity" ? parseQuantity(value) : value.trim() });
       return true;
     },

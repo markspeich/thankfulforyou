@@ -10,6 +10,18 @@ const MAX_QUANTITY = 99_999;
 /** The draft's colors, or null when it is a single listing. */
 export const colorsOf = (draft) => draft?.amazonProductionDetails?.colors || null;
 
+/** The title Amazon gets for one variation: its own, or the draft's when it has none. */
+export const titleFor = (draft, color) => color?.title || draft.title;
+
+/** Whether a variation got another title of its own, so someone has to read the copy again. */
+export function hasNewTitles(before, after) {
+  const previous = before?.items || [];
+  return (after?.items || []).some((color, index) => {
+    const same = previous[index]?.sku === color.sku ? previous[index] : previous.find((entry) => entry.sku === color.sku) || previous[index];
+    return (same?.title || "") !== (color.title || "");
+  });
+}
+
 /** "Mirror Rose Gold" becomes "4648908624-MIRROR-ROSE-GOLD". */
 export function suggestSku(base, name) {
   const start = String(base || "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 28);
@@ -65,8 +77,8 @@ export function groupEntries(draft) {
   const colors = colorsOf(draft);
   if (!colors) return [];
   return [
-    { role: "parent", index: null, sku: colors.parentSku, name: "Main entry", imageId: mainImageId(draft) },
-    ...colors.items.map((color, index) => ({ role: "color", index, sku: color.sku, name: color.name || `Variation ${index + 1}`, imageId: color.imageId })),
+    { role: "parent", index: null, sku: colors.parentSku, name: "Main entry", title: draft.title, imageId: mainImageId(draft) },
+    ...colors.items.map((color, index) => ({ role: "color", index, sku: color.sku, name: color.name || `Variation ${index + 1}`, title: titleFor(draft, color), imageId: color.imageId })),
   ];
 }
 

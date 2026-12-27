@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 import { LISTING_ASSET_BUCKET, deleteFolderFiles, listingAssetFolder, listingAssetPath, readBase64Raster, validateRasterBytes } from "./listing-assets.js";
 import { DEFAULT_LISTING_COPY_PROMPT } from "./listing-copy-prompt.js";
-import { MAX_COLORS } from "../../src/amazon-colors.js";
+import { MAX_COLORS, hasNewTitles } from "../../src/amazon-colors.js";
 import { BADGE_HOLDER, NUMBER_KEYS, TEXT_KEYS, isAttributeName, isBlank, isProductType, productTypeOf } from "../../src/amazon-product-details.js";
 
 const COPY_FIELDS = new Set(["title", "description", "bullets", "basePriceCents"]);
@@ -62,10 +62,11 @@ function normalizeColors(value) {
       if (!item || typeof item !== "object" || Array.isArray(item)) throw listingError(400, "The variations are invalid.");
       const { priceCents = null, quantity = null, imageId = null } = item;
       const name = cleanText(item.name, "variation name", { max: 100 });
+      const title = cleanText(item.title ?? "", "variation title", { max: 200 });
       if (priceCents !== null && (!Number.isInteger(priceCents) || priceCents < 1 || priceCents > 1_000_000)) throw listingError(400, `Enter a valid price for ${name || "each variation"}.`);
       if (quantity !== null) draftQuantity({ quantity });
       if (imageId !== null && typeof imageId !== "string") throw listingError(400, "The variation photo is invalid.");
-      return { name, sku: sku(item.sku), imageId, priceCents, quantity };
+      return { name, sku: sku(item.sku), imageId, priceCents, quantity, ...(title ? { title } : {}) };
     }),
   };
 }
@@ -112,18 +113,21 @@ export function normalizeListingChanges(changes, ownedImages = []) {
   }
   return output;
 }
-/** What Amazon already has can't be renamed or dropped here, or the app would lose track of it. */
+/** What Amazon already has can't be renamed, retitled, or dropped here, or the app would lose track of it. */
 function assertSentColorsKept(next, sent, current) {
   if (!sent.length) return;
   if (sent.some((entry) => !entry.role)) throw listingError(409, "This listing was already sent to Amazon by itself, so it can't get variations.");
-  const nameOf = (colors, sku) => colors?.items.find((color) => color.sku === sku)?.name;
+  const itemOf = (colors, sku) => colors?.items.find((color) => color.sku === sku);
+  const nameOf = (colors, sku) => itemOf(colors, sku)?.name;
   for (const { role, sku } of sent) {
     if (role === "parent" ? next?.parentSku !== sku : nameOf(next, sku) === undefined || nameOf(next, sku) !== nameOf(current, sku)) throw listingError(409, `SKU ${sku} was already sent to Amazon, so it can't be renamed or removed here.`);
+    if (role !== "parent" && (itemOf(next, sku).title || "") !== (itemOf(current, sku)?.title || "")) throw listingError(409, `SKU ${sku} was already sent to Amazon, so its title can't change here. Use Edit listing on the live listing.`);
   }
 }
 export function applyListingChanges(draft, changes) {
   const next = { ...draft, ...changes };
   if (Object.keys(changes).some((key) => COPY_FIELDS.has(key))) next.copyApproved = false;
+  if (changes.amazonProductionDetails && hasNewTitles(draft.amazonProductionDetails?.colors, changes.amazonProductionDetails.colors)) next.copyApproved = false;
   if (changes.images) {
     const byId = new Map(changes.images.map((image) => [image.id, image]));
     next.images = (draft.images || []).map((image) => ({ ...image, ...(byId.get(image.id) || {}) }));

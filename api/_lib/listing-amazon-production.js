@@ -48,11 +48,11 @@ const variationAttributes=({role,parentSku,name})=>({
  variation_theme:[{name:'COLOR',marketplace_id:MARKETPLACE}],
  ...(role==='parent'?{}:{color:[{value:name,language_tag:'en_US',marketplace_id:MARKETPLACE}]}),
 });
-// The draft as it is for one entry of its color group: shared text and facts, and that entry's own photos.
+// The draft as it is for one entry of its color group: shared text and facts, and that entry's own title and photos.
 function entryDraft(draft,entry){
  const {colors,...details}=draft.amazonProductionDetails;
  const photos=new Set(photosFor(draft,entry.imageId).map(i=>i.id));
- return {...draft,amazonProductionDetails:details,variation:{role:entry.role,parentSku:colors.parentSku,name:entry.name},images:(draft.images||[]).map(i=>({...i,selected:photos.has(i.id),main:i.id===entry.imageId}))};
+ return {...draft,title:entry.title??draft.title,amazonProductionDetails:details,variation:{role:entry.role,parentSku:colors.parentSku,name:entry.name},images:(draft.images||[]).map(i=>({...i,selected:photos.has(i.id),main:i.id===entry.imageId}))};
 }
 // Facts of one package, which the main entry does not have.
 const PARENT_OMITS=['item_package_dimensions','item_package_weight','batteries_required'];

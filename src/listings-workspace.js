@@ -5,7 +5,7 @@ import { createColorActions } from "./amazon-color-actions.js";
 import { MAX_PHOTOS, colorProblems, colorsOf, hasTooManyPhotos, photosFor } from "./amazon-colors.js";
 import { BADGE_HOLDER, DETAIL_KEYS_BY_ATTRIBUTE, NUMBER_KEYS, TEXT_KEYS, answerKey, changeProductType, detailIssues, detailProblems, isBlank, productTypeOf } from "./amazon-product-details.js";
 import { productPanelMarkup } from "./amazon-product-panel.js";
-import { readyChecklistMarkup } from "./amazon-ready-checklist.js";
+import { readyChecklistMarkup, variationTitleWarning } from "./amazon-ready-checklist.js";
 import { photoButtonMarkup, photoThumbnailMarkup } from "./photo-viewer.js";
 import { createPhotoDeletion, deleteButtonMarkup, etsyPhotosMarkup } from "./listing-photo-delete.js";
 
@@ -29,7 +29,7 @@ function normalizeProductionDetails(value = {}) {
     quantity: normalizeProductionDetailNumber(details.quantity ?? DEFAULT_QUANTITY),
     ...(productTypeOf(details) === BADGE_HOLDER ? {} : { productType: details.productType }),
     ...(answers.length ? { attributes: Object.fromEntries(answers) } : {}),
-    ...(details.colors ? { colors: { parentSku: String(details.colors.parentSku || ""), items: (details.colors.items || []).map((color) => ({ name: String(color.name || ""), sku: String(color.sku || ""), imageId: color.imageId || null, priceCents: color.priceCents ?? null, quantity: color.quantity ?? null })) } } : {}),
+    ...(details.colors ? { colors: { parentSku: String(details.colors.parentSku || ""), items: (details.colors.items || []).map((color) => ({ name: String(color.name || ""), sku: String(color.sku || ""), imageId: color.imageId || null, priceCents: color.priceCents ?? null, quantity: color.quantity ?? null, ...(color.title ? { title: String(color.title) } : {}) })) } } : {}),
   };
 }
 
@@ -249,6 +249,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
   const offerPanel = (draft, dirty) => colorsOf(draft) ? colorActions.offerPanel(draft) : offerPanelMarkup({ state: offers.get(draft.id), dirty, priceCents: draft.basePriceCents, customizationCheck: draft.customizationCheck });
   const renderOffer = () => { const panel = root.querySelector("[data-offer-panel]"); const draft = selected(); if (panel && draft) panel.innerHTML = offerPanel(draft, isDirty(draft)); renderReady(); };
   // "Ready to sell?" The server's own text and photo checks are left out where this page checks the same thing live.
+  const sentColorSkus = draft => new Set(colorActions.entries(draft).filter(entry => entry.sent).map(entry => entry.sku));
   const readyPanel = draft => {
     const submitted = isSubmitted(draft); const dirty = isDirty(draft);
     const serverIssues = dirty ? [] : draft.amazonProduction.localIssues.filter(issue => !/^(Enter a |Complete all five|Approve the saved copy|Choose one main|Approve every|Select at most)/.test(issue));
@@ -258,7 +259,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     // A color has its own photos, offer, and customization.
     const colors = colorsOf(draft) && colorActions.entries(draft).filter(entry => entry.role === "color").map(entry => ({ name: entry.name, submitted: entry.sent, offer: colorActions.offers(draft).get(entry.sku), draft: { ...draft, customizationCheck: draft.colorChecks[entry.sku] || null, images: photosFor(draft, colorsOf(draft).items[entry.index]?.imageId) } }));
     return readyChecklistMarkup({
-      draft, dirty, submitted, colors, colorIssues: colorProblems(draft).map(problem => problem.message), tooManyPhotos: hasTooManyPhotos(draft) ? TOO_MANY_PHOTOS(draft) : "", photoIssues: serverIssues.filter(isPhotoIssue), validation: latestValidation(draft), offer: offers.get(draft.id), customizationType: customizationTypes.get(draft.id),
+      draft, dirty, submitted, colors, colorIssues: colorProblems(draft).map(problem => problem.message), colorWarning: variationTitleWarning(colorsOf(draft), sentColorSkus(draft)), tooManyPhotos: hasTooManyPhotos(draft) ? TOO_MANY_PHOTOS(draft) : "", photoIssues: serverIssues.filter(isPhotoIssue), validation: latestValidation(draft), offer: offers.get(draft.id), customizationType: customizationTypes.get(draft.id),
       details: { issues, unknown: needsFields(draft) && !requirementsFor(draft) ? FIELDS_UNKNOWN : "" },
     });
   };
@@ -312,10 +313,13 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       detailError.hidden = !(active && issue); detailError.textContent = active && issue ? issue : "";
     });
     const remote = draft.amazonProduction.attempts.filter(a => a.revision === draft.revision).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
+    // Amazon's complaint about a title belongs to the box that title came from.
+    const ownTitle = colorsOf(draft)?.items.findIndex(color => color.title && color.sku === remote?.sku) ?? -1;
+    root.querySelectorAll('[data-color-field="title"]').forEach(node => mark(node, false));
     if (!isDirty(draft)) for (const issue of remote?.issues || []) {
       if (issue.severity.toUpperCase() !== "ERROR") continue;
       for (const name of issue.attributeNames || []) {
-        const selector = name === "item_name" ? '[data-field="title"]' : name === "product_description" ? '[data-field="description"]' : name === "bullet_point" ? '[data-bullet]' : /image/.test(name) ? '.listings-gallery' : [...(DETAIL_KEYS_BY_ATTRIBUTE[name] || []).map(key => `[data-production-detail="${key}"]`), `[data-amazon-attribute="${CSS.escape(name)}"]`].join();
+        const selector = name === "item_name" ? ownTitle >= 0 ? `[data-color-index="${ownTitle}"][data-color-field="title"]` : '[data-field="title"]' : name === "product_description" ? '[data-field="description"]' : name === "bullet_point" ? '[data-bullet]' : /image/.test(name) ? '.listings-gallery' : [...(DETAIL_KEYS_BY_ATTRIBUTE[name] || []).map(key => `[data-production-detail="${key}"]`), `[data-amazon-attribute="${CSS.escape(name)}"]`].join();
         if (selector) root.querySelectorAll(selector).forEach(node => mark(node, true));
       }
     }
@@ -629,7 +633,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
       const draft = selected(); const facts = factIssues(draft); const sku = root.querySelector("[data-production-sku]");
       return (sku && !sku.value ? sku : null) || [...root.querySelectorAll("[data-production-detail], [data-amazon-attribute]")].find(node => facts[factKey(node)]) || root.querySelector("[data-product-type]");
     },
-    colors: () => { const draft = selected(); const [problem] = colorProblems(draft); return (problem && problem.index !== null && root.querySelector(`[data-color-index="${problem.index}"][data-color-field="${problem.field}"]`)) || root.querySelector(problem?.field === "parentSku" ? "[data-color-parent]" : '[data-action="color-add"]'); },
+    colors: () => { const draft = selected(); const [problem] = colorProblems(draft); const long = problem ? -1 : colorsOf(draft).items.findIndex(color => variationTitleWarning({ items: [color] }, sentColorSkus(draft))); if (long >= 0) return root.querySelector(`[data-color-index="${long}"][data-color-field="title"]`); return (problem && problem.index !== null && root.querySelector(`[data-color-index="${problem.index}"][data-color-field="${problem.field}"]`)) || root.querySelector(problem?.field === "parentSku" ? "[data-color-parent]" : '[data-action="color-add"]'); },
     problems: () => READY_PLACES.customization(), buyable: () => READY_PLACES.customization(),
     customization: () => root.querySelector('[data-action="color-check"]:not(:checked):not(:disabled)') || root.querySelector('[data-action="color-offer-check"]'),
     validated: () => root.querySelector('[data-action="production-validate"]:not(:disabled)') || root.querySelector('[data-action="save"]'),

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { colorProblems, hasTooManyPhotos, photosFor, suggestSku } from "../../src/amazon-colors.js";
-import { readyLines } from "../../src/amazon-ready-checklist.js";
+import { readyLines, variationTitleWarning } from "../../src/amazon-ready-checklist.js";
 import { createListingAmazonProductionService } from "../../api/_lib/listing-amazon-production.js";
 import { applyListingChanges, createListingStore, normalizeListingChanges } from "../../api/_lib/listing-store.js";
 import { createListingImportService, readListingOptions } from "../../api/_lib/listing-import-service.js";
@@ -147,21 +147,66 @@ describe("creating a color group", () => {
   });
 });
 
+describe("a variation's own title", () => {
+  const COW = ["Silver", "Rose Gold", "Gold", "Pink"].map((name) => [name, `Cow Skeleton Badge Reel, Mirror ${name} ID Holder, Vet Tech or X-Ray Tech`]);
+  const cow = () => draft({ title: "Cow Skeleton Badge Reel", images: COW.map(([name], index) => photo(name, { main: !index })) }, { parentSku: "1-PARENT", items: COW.map(([name, title]) => color(name, name, { sku: `1-${name.replace(" ", "-").toUpperCase()}`, title })) });
+  const titleOf = ([{ payload }]) => payload.attributes.item_name[0].value;
+  it("is what Amazon checks and what is created, while the main entry keeps the draft's", async () => {
+    const { run, amazon } = setup(); const current = cow();
+    const skus = ["1-PARENT", ...current.amazonProductionDetails.colors.items.map((item) => item.sku)];
+    for (const sku of skus) await run("validate", sku, current);
+    for (const sku of skus) await run("submit", sku, current);
+    const expected = ["Cow Skeleton Badge Reel", ...COW.map(([, title]) => title)];
+    expect(amazon.preview.mock.calls.map(titleOf)).toEqual(expected);
+    expect(amazon.submit.mock.calls.map(titleOf)).toEqual(expected);
+  });
+  it("changes nothing that is sent when it is empty", async () => {
+    const sent = async (items) => { const { run, amazon, attempts } = setup(); for (const sku of ["1-PARENT", "1-SILVER", "1-GOLD"]) await run("submit", sku, draft({}, colors({ items }))); return { calls: amazon.submit.mock.calls, hashes: attempts.log.map((row) => row.hash) }; };
+    const without = await sent(colors().items);
+    expect(without.calls.map(titleOf)).toEqual(["Cow reel", "Cow reel", "Cow reel"]);
+    expect(await sent(colors().items.map((item) => ({ ...item, title: "" })))).toEqual(without);
+    const [silver, gold] = colors().items; const mixed = await sent([silver, { ...gold, title: "Gold cow reel" }]);
+    expect(mixed.calls.map(titleOf)).toEqual(["Cow reel", "Cow reel", "Gold cow reel"]);
+    expect(mixed.calls.slice(0, 2)).toEqual(without.calls.slice(0, 2));
+  });
+  it("is warned about above 75 characters, by name, unless it was already sent", () => {
+    expect(Math.max(...COW.map(([, title]) => title.length))).toBe(75);
+    expect(variationTitleWarning(cow().amazonProductionDetails.colors)).toBe("");
+    const long = colors({ items: [color("Silver", "s", { title: "x".repeat(76) }), color("Gold", "g", { title: "y".repeat(80) })] });
+    expect(variationTitleWarning(long)).toMatch(/Silver \(76\), Gold \(80\).*75 characters/);
+    expect(variationTitleWarning(long, new Set(["1-SILVER"]))).not.toMatch(/Silver/);
+    const line = readyLines({ draft: draft({}, long), details: { issues: [] }, colors: [{ name: "Silver" }, { name: "Gold" }].map((entry) => ({ ...entry, draft: draft() })), colorWarning: variationTitleWarning(long) }).before.find((entry) => entry.id === "colors");
+    expect(line).toMatchObject({ status: "done", warning: expect.stringContaining("Gold (80)") });
+  });
+  it("needs the copy approved again when it changes, but not when other things do", () => {
+    const titled = colors({ items: [color("Silver", "s", { title: "A" }), color("Gold", "g", { title: "B" })] });
+    const approved = (items, before = titled) => applyListingChanges(draft({}, before), { copyApproved: true, amazonProductionDetails: { ...REEL, colors: { ...titled, items } } }).copyApproved;
+    const [silver, gold] = titled.items;
+    for (const items of [[silver, { ...gold, title: "C" }], [silver, color("Gold", "g")], [silver, gold, color("Pink", "p", { title: "D" })]]) expect(approved(items)).toBe(false);
+    for (const items of [[gold], [gold, silver], [{ ...silver, sku: "NEW", priceCents: 5 }, gold], [silver, gold, color("Pink", "p")]]) expect(approved(items)).toBe(true);
+    expect(approved(colors().items.map((item) => ({ ...item, title: "" })), colors())).toBe(true);
+    const unnamed = [color("A", "a", { sku: "", title: "A" }), color("B", "b", { sku: "", title: "B" })];
+    expect(approved([unnamed[0], { ...unnamed[1], title: "A" }], colors({ items: unnamed }))).toBe(false);
+  });
+});
+
 describe("saving colors", () => {
   const change = (group) => normalizeListingChanges({ amazonProductionDetails: { ...REEL, colors: group } }).amazonProductionDetails.colors;
   it("keeps unfinished colors and refuses broken values", () => {
     expect(change(colors({ parentSku: "", items: [color("", null, { sku: "" })] }))).toEqual({ parentSku: "", items: [{ name: "", sku: "", imageId: null, priceCents: null, quantity: null }] });
     for (const items of [[color("A", "a", { priceCents: "abc" })], [color("A", "a", { quantity: -1 })], Array.from({ length: 21 }, () => color("A", "a"))]) expect(() => change(colors({ items }))).toThrow();
+    expect(change(colors({ items: [color("A", "a", { title: "  Own title " }), color("B", "b", { title: " " })] })).items.map((item) => item.title)).toEqual(["Own title", undefined]);
+    expect(() => change(colors({ items: [color("A", "a", { title: "x".repeat(201) })] }))).toThrow(/title/);
     expect(applyListingChanges(draft(), { amazonProductionDetails: REEL }).copyApproved).toBe(true);
   });
-  it("keeps what was sent: no renaming, removing, or switching the mode", async () => {
+  it("keeps what was sent: no renaming, retitling, removing, or switching the mode", async () => {
     const row = { id: "d", workspace_id: "w", revision: 4, title: "T", bullets_json: ["", "", "", "", ""], amazon_production_details: { ...REEL, colors: colors(), colorChecks: { "1-GOLD": { by: "p", at: "t" } } } };
     const rpc = vi.fn(async () => ({ data: true }));
     const query = (data) => { const chain = { select: () => chain, eq: () => chain, order: async () => ({ data: [] }), maybeSingle: async () => ({ data }) }; return chain; };
     const store = createListingStore({ supabase: { from: () => query(row), rpc } });
     const save = (group, sent) => store.updateDraft({ workspaceId: "w", id: "d", revision: 4, changes: { amazonProductionDetails: { ...REEL, ...(group ? { colors: group } : {}) } }, sentEntries: async () => sent });
     const sent = [{ sku: "1-PARENT", role: "parent" }, { sku: "1-GOLD", role: "color" }];
-    for (const group of [null, colors({ parentSku: "NEW" }), colors({ items: [color("Silver", "s")] }), colors({ items: [color("Silver", "s"), color("Golden", "g", { sku: "1-GOLD" })] })]) await expect(save(group, sent)).rejects.toMatchObject({ statusCode: 409 });
+    for (const group of [null, colors({ parentSku: "NEW" }), colors({ items: [color("Silver", "s")] }), colors({ items: [color("Silver", "s"), color("Golden", "g", { sku: "1-GOLD" })] }), colors({ items: [color("Silver", "s"), color("Gold", "g", { title: "New" })] })]) await expect(save(group, sent)).rejects.toMatchObject({ statusCode: 409 });
     await expect(save(colors({ items: [] }), [{ sku: "1", role: null }])).rejects.toThrow(/by itself/);
     expect(rpc).not.toHaveBeenCalled();
     await save(colors({ items: [color("Gold", "s", { priceCents: 2500 }), color("Pink", "g")] }), sent);

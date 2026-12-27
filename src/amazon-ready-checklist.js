@@ -15,6 +15,11 @@ export const titleWarning = (title) => {
   const length = titleLength(title);
   return length > TITLE_LIMIT ? `The title is ${length} characters, counting spaces. Amazon's limit is ${TITLE_LIMIT}. Shorten it before you send it to Amazon.` : "";
 };
+/** Names the variations whose own title is too long. One without its own is covered by the draft's title, and a sent one is changed on Amazon. */
+export function variationTitleWarning(colors, sentSkus = new Set()) {
+  const long = (colors?.items || []).flatMap((color, index) => (titleLength(color.title || "") > TITLE_LIMIT && !sentSkus.has(color.sku) ? [`${color.name || `Variation ${index + 1}`} (${titleLength(color.title)})`] : []));
+  return long.length ? `Title too long: ${long.join(", ")}. Amazon's limit is ${TITLE_LIMIT} characters, counting spaces. Shorten ${long.length === 1 ? "it" : "them"} before you send ${long.length === 1 ? "it" : "them"} to Amazon.` : "";
+}
 /** Who ticked the customization box, and when. */
 export const customizationCheckText = ({ by, at }) => `Marked done${by ? ` by ${by}` : ""} on ${formatTime(at)}.`;
 
@@ -39,12 +44,12 @@ function photoLine(draft, serverIssues, tooManyPhotos) {
  * the last check of this revision, `offer` the state of the last read from Amazon, and
  * `customizationType` undefined until it is known.
  */
-export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], tooManyPhotos = "", colors = null, colorIssues = [], details, validation = null, offer = null, customizationType }) {
+export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], tooManyPhotos = "", colors = null, colorIssues = [], colorWarning = "", details, validation = null, offer = null, customizationType }) {
   const before = [
     copyLine(draft),
     { id: "approved", label: "Copy approved", status: draft.copyApproved ? "done" : "missing", reason: draft.copyApproved ? "" : "Read the text, then approve it.", fix: "Go to the approval" },
     photoLine(draft, photoIssues, tooManyPhotos),
-    ...(colors ? [{ id: "colors", label: "Variations with their SKUs and photos", status: colorIssues.length ? "missing" : "done", reason: colorIssues.length ? `${colorIssues.slice(0, 3).join(" ")}${colorIssues.length > 3 ? ` And ${colorIssues.length - 3} more.` : ""}` : plural(colors.length, "variation") + ".", fix: "Go to the variations" }] : []),
+    ...(colors ? [{ id: "colors", label: "Variations with their SKUs and photos", status: colorIssues.length ? "missing" : "done", reason: colorIssues.length ? `${colorIssues.slice(0, 3).join(" ")}${colorIssues.length > 3 ? ` And ${colorIssues.length - 3} more.` : ""}` : plural(colors.length, "variation") + ".", warning: colorWarning, fix: "Go to the variations" }] : []),
     { id: "details", label: "Details Amazon requires", status: details.unknown ? "unchecked" : details.issues.length ? "missing" : "done", reason: details.unknown || details.issues.slice(0, 3).join(" ") + (details.issues.length > 3 ? ` And ${details.issues.length - 3} more.` : ""), fix: "Go to the details" },
     { id: "validated", label: "Validate with Amazon passed", ...(submitted && !(colors && colors.some((color) => !color.submitted)) ? { status: "done", reason: colors ? "Every variation was sent to Amazon." : "The listing was sent to Amazon." }
       : dirty ? { status: "unchecked", reason: "Save the draft, then validate it." }

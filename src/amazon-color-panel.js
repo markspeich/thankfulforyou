@@ -1,7 +1,7 @@
 import { comparison, FIRST_UNIT_WARNING, issueList } from "./amazon-listing-editor.js";
 import { canSendOffer } from "./amazon-offer-panel.js";
-import { MAX_COLORS, photosFor } from "./amazon-colors.js";
-import { customizationCheckText } from "./amazon-ready-checklist.js";
+import { MAX_COLORS, photosFor, titleFor } from "./amazon-colors.js";
+import { TITLE_LIMIT, customizationCheckText, titleLength, titleWarning } from "./amazon-ready-checklist.js";
 import { photoButtonMarkup } from "./photo-viewer.js";
 
 // The variations of an Amazon draft, which are colors so far: the list to fill in, what Amazon said about each one, and
@@ -15,6 +15,18 @@ const isError = (issue) => String(issue.severity).toUpperCase() === "ERROR";
 
 /** What a price or quantity field shows. Anything that is not valid stays as it was typed. */
 export const priceText = (cents) => (cents === null ? "" : Number.isInteger(cents) ? (cents / 100).toFixed(2) : String(cents));
+
+/** What stands under a variation's title box. A sent title can't change here, so it gets no advice. */
+export function titleNote({ draft, color, isSent }) {
+  const length = titleLength(titleFor(draft, color));
+  const isLong = length > TITLE_LIMIT;
+  if (!color.title) return { isLong, text: `Uses the draft's title: ${length} of ${TITLE_LIMIT} characters.` };
+  return { isLong, text: (!isSent && titleWarning(color.title)) || `${length} of ${TITLE_LIMIT} characters.` };
+}
+function titleField({ draft, color, index, isSent }) {
+  const { text, isLong } = titleNote({ draft, color, isSent });
+  return `<div class="color-title"><label>Title<input data-color-index="${index}" data-color-field="title" value="${escapeHtml(color.title || "")}" placeholder="${escapeHtml(draft.title)}" maxlength="200" aria-describedby="color-title-note-${index}" ${isSent ? "disabled" : ""} /></label><span id="color-title-note-${index}" class="color-title-note ${isLong ? "is-long" : ""}" data-color-title-note="${index}">${escapeHtml(text)}</span></div>`;
+}
 
 /** A dropdown of the draft's photos. A photo another variation has says so. */
 function photoPicker({ draft, color, index, name }) {
@@ -41,11 +53,12 @@ function colorCard({ draft, color, index, isSent }) {
     <div class="color-fields">
       ${field("name", "Variation", `<input ${attributes("name")} value="${escapeHtml(color.name)}" maxlength="100" ${isSent ? "disabled" : ""} />`)}
       ${field("sku", "SKU", `<input ${attributes("sku")} value="${escapeHtml(color.sku)}" maxlength="40" ${isSent ? "disabled" : ""} />`)}
+      ${titleField({ draft, color, index, isSent })}
       ${photoPicker({ draft, color, index, name })}
       ${field("priceCents", "Price (USD)", `<input ${attributes("priceCents")} value="${escapeHtml(priceText(color.priceCents))}" placeholder="${(draft.basePriceCents / 100).toFixed(2)}" inputmode="decimal" />`)}
       ${field("quantity", "Quantity", `<input ${attributes("quantity")} value="${escapeHtml(color.quantity ?? "")}" placeholder="${escapeHtml(draft.amazonProductionDetails.quantity)}" inputmode="numeric" />`)}
     </div>
-    ${isSent ? "<p>Already sent to Amazon, so its name and SKU stay.</p>" : `<button type="button" class="catalog-link-button" data-action="color-remove" data-color-remove="${index}" aria-label="Remove ${escapeHtml(name)}">Remove</button>`}
+    ${isSent ? "<p>Already sent to Amazon, so its name, SKU, and title stay. Change the title with Edit listing on the Amazon listing.</p>" : `<button type="button" class="catalog-link-button" data-action="color-remove" data-color-remove="${index}" aria-label="Remove ${escapeHtml(name)}">Remove</button>`}
   </div></li>`;
 }
 
@@ -56,7 +69,7 @@ export function colorEditorMarkup({ draft, entries, submitted, options = null })
   const toggle = `<label class="listings-check"><input type="checkbox" data-action="color-toggle" ${colors ? "checked" : ""} ${submitted ? "disabled" : ""} /> This product has variations</label>`;
   if (!colors) return `<h3 id="colors-title">Variations</h3>${toggle}<p>${submitted ? "This listing was sent to Amazon by itself, so it can't get variations here." : "Amazon gets one page where shoppers choose a variation, for now a color. Each variation is its own listing with its own SKU, photo, price, and quantity."}</p>`;
   return `<h3 id="colors-title">Variations</h3>${toggle}
-    <p>The text, product details, and other photos are shared. A variation's main photo is not shown on the others. Leave a price or quantity empty to use the draft's.</p>
+    <p>The description, bullets, product details, and other photos are shared. A variation's main photo is not shown on the others. Leave a title, price, or quantity empty to use the draft's. The main entry always has the draft's title.</p>
     <label class="color-parent">Main entry SKU<input data-color-parent value="${escapeHtml(colors.parentSku)}" maxlength="40" aria-describedby="color-parent-note color-error-parent" ${sent.has(colors.parentSku) ? "disabled" : ""} /><span id="color-parent-note">The main entry groups the variations. Nobody can buy it, so it has no price or stock.</span><span class="production-detail-error" data-color-error="parentSku" id="color-error-parent" hidden></span></label>
     <ol class="color-list">${colors.items.map((color, index) => colorCard({ draft, color, index, isSent: sent.has(color.sku) })).join("")}</ol>
     ${options ? `<div class="color-options" role="group" aria-label="Etsy options"><p>${options.length ? "Which Etsy option has the variations?" : "This Etsy listing has no options. Type the variations instead."}</p>${options.map((option, index) => `<button type="button" data-action="color-option" data-color-option="${index}">${escapeHtml(option.name)} (${option.values.length})</button>`).join("")}</div>` : ""}
@@ -130,10 +143,10 @@ export function createReviewMarkup({ draft, entries }) {
   const row = (entry) => {
     const color = entry.role === "color" ? colors.items[entry.index] : null;
     const photos = photosFor(draft, color ? color.imageId : draft.images.find((image) => image.main)?.id);
-    return `<li class="color-review">${photos[0] ? photoButtonMarkup(photos[0].url, `Main photo of ${entry.name}`) : "<span></span>"}<div><strong>${escapeHtml(entry.name)}</strong><span>SKU ${escapeHtml(entry.sku)}</span><span>${photos.length} photo${photos.length === 1 ? "" : "s"}</span><span>${color ? `${money(color.priceCents ?? draft.basePriceCents)}, ${units(color.quantity ?? draft.amazonProductionDetails.quantity)} units later` : "No price or stock. Nobody can buy it."}</span></div></li>`;
+    return `<li class="color-review">${photos[0] ? photoButtonMarkup(photos[0].url, `Main photo of ${entry.name}`) : "<span></span>"}<div><strong>${escapeHtml(entry.name)}</strong><span class="color-review-title">${escapeHtml(titleFor(draft, color))}</span><span>SKU ${escapeHtml(entry.sku)}</span><span>${photos.length} photo${photos.length === 1 ? "" : "s"}</span><span>${color ? `${money(color.priceCents ?? draft.basePriceCents)}, ${units(color.quantity ?? draft.amazonProductionDetails.quantity)} units later` : "No price or stock. Nobody can buy it."}</span></div></li>`;
   };
   return dialog({ id: "color-create-title", title: `Create ${pending.length} Amazon listing${pending.length === 1 ? "" : "s"}?`, action: "Confirm and create",
-    body: `<p>This creates real listings in your Amazon account, one after the other. If Amazon refuses one, the app stops there. SKUs can't be changed afterward, and the app can't delete a listing.</p><div class="amazon-review-body"><p><strong>${escapeHtml(draft.title)}</strong></p><ul class="color-reviews">${pending.map(row).join("")}</ul></div><p>No price or quantity is sent now. That is the next step, with its own review.</p>` });
+    body: `<p>This creates real listings in your Amazon account, one after the other. If Amazon refuses one, the app stops there. SKUs can't be changed afterward, and the app can't delete a listing.</p><div class="amazon-review-body"><ul class="color-reviews">${pending.map(row).join("")}</ul></div><p>No price or quantity is sent now. That is the next step, with its own review.</p>` });
 }
 
 /** The price and quantity of several colors in one review. */
