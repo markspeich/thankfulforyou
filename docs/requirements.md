@@ -968,6 +968,8 @@ For batch Etsy order sessions, the preferred workflow is:
   - The product's longer side fills 85% of a 2048 px square, and the product is centered.
   - The operator's approved shadow is added in the product's outline. On a 1550 px square it is two black layers, scaled to the picture size: blur 26 px, 10 px left, 24 px down, 30% strength; and blur 8 px, 5 px left, 9 px down, 34% strength. Blur is the Gaussian standard deviation, checked against the approved magnetic name tag photo.
   - If the clear strap, its snap, or its metal loop is cut off in the photo, Gemini completes it, so the whole strap shows (operator, December 26, 2026; this replaced keeping it cut off). Nothing else may be added or completed. The app sends Gemini the photo with white space around it to make room. If part of the product still runs off the picture, nothing is saved.
+  - No wood grain or tint of the old background may show through clear plastic. A Gemini text model looks at each result, and if it sees any, Gemini cleans the strap, at most twice. Only the strap is taken from a cleaned photo; the badge stays as it was. If the strap still isn't clean, or the check gives no answer, nothing is saved.
+  - A new prepared photo arrives with Include unticked, so it doesn't change which photos the draft uses until someone picks it.
   - If the outline can't be found or the background isn't pure white, the app says so and saves nothing.
 
 ### Production Amazon listing integration

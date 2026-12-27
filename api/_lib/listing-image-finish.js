@@ -19,6 +19,7 @@ const GAP_RADIUS = 8;     // Breaks in a faint outline up to twice this many px 
 const RIM = 14;           // Bridging leaves white this deep in the corners of a darker edge. It is background too.
 const DARK_EDGE = 150;
 const MOST_FADED = 0.3;   // Share of the outline that may fade slowly to white.
+const MOST_CHANGED = 12;  // Average change in shades of the solid parts that a strap cleaning may cause.
 const PHOTO_SHARE = 0.76; // How much of the square sent to Gemini the photo takes up.
 
 export class ListingImageFinishError extends Error {
@@ -68,6 +69,34 @@ export async function framePhoto(bytes) {
     .extend({ left: before, top: before, right: margin - before, bottom: margin - before, background: "#fff" })
     .jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
   return { bytes: data, mimeType: "image/jpeg" };
+}
+
+/**
+ * Takes the pale parts, such as a clear strap, from the cleaned photo, and the badge itself from the photo before
+ * it, so that a cleaning never redraws the product. Both have to show the product at the same place.
+ */
+export async function keepProduct(before, cleaned) {
+  const read = (bytes) => sharp(bytes, { limitInputPixels: 50_000_000 }).flatten({ background: "#fff" }).toColourspace("srgb")
+    .resize(WORK_SIZE, WORK_SIZE, { fit: "contain", background: "#fff" }).removeAlpha().raw().toBuffer();
+  const [first, second] = await Promise.all([read(before), read(cleaned)]);
+  const size = WORK_SIZE * WORK_SIZE, solid = Buffer.alloc(size);
+  let count = 0, change = 0;
+  for (let i = 0, p = 0; i < size; i += 1, p += 3) {
+    const low = Math.min(first[p], first[p + 1], first[p + 2]), high = Math.max(first[p], first[p + 1], first[p + 2]);
+    // A see-through strap over wood can look quite beige.
+    const beige = first[p] >= first[p + 1] && first[p + 1] >= first[p + 2];
+    if (low >= 110 && high - low <= (beige ? 75 : 45)) continue;
+    solid[i] = 255;
+    count += 1;
+    change += (Math.abs(first[p] - second[p]) + Math.abs(first[p + 1] - second[p + 1]) + Math.abs(first[p + 2] - second[p + 2])) / 3;
+  }
+  if (count && change / count > MOST_CHANGED) throw new ListingImageFinishError("product_changed");
+  const weight = await blurred(solid, WORK_SIZE, WORK_SIZE, 1);
+  for (let i = 0, p = 0; i < size; i += 1, p += 3) {
+    const share = weight[i] / 255;
+    for (let c = 0; c < 3; c += 1) second[p + c] = first[p + c] * share + second[p + c] * (1 - share) + 0.5;
+  }
+  return sharp(second, { raw: { width: WORK_SIZE, height: WORK_SIZE, channels: 3 } }).jpeg({ quality: 97, chromaSubsampling: "4:4:4" }).toBuffer();
 }
 
 /** The usual color along the edge of the photo, which has to be nearly white. */

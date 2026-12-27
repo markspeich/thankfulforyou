@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
-import { FINISHED_SIZE, finishListingImage, framePhoto, PRODUCT_FILL } from "../../api/_lib/listing-image-finish.js";
+import { FINISHED_SIZE, finishListingImage, framePhoto, keepProduct, PRODUCT_FILL } from "../../api/_lib/listing-image-finish.js";
 
 const photo = (shapes, { background = "#fdfbf6", size = 1000 } = {}) => sharp(Buffer.from(
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"><rect width="100%" height="100%" fill="${background}"/>${shapes}</svg>`,
@@ -62,5 +62,16 @@ describe("finishing a prepared listing photo", () => {
   it("saves nothing when there is no product or the background is not plain", async () => {
     await expect(finishListingImage(await photo(""))).rejects.toMatchObject({ reason: "no_product" });
     await expect(finishListingImage(await photo(badge, { background: "#7a5230" }))).rejects.toMatchObject({ reason: "background_not_plain" });
+  });
+
+  it("takes only the strap from a cleaned photo, and refuses one where the product changed", async () => {
+    const grainy = badge + strap + '<rect x="455" y="600" width="90" height="12" fill="#c9b8a4"/>';
+    const before = await photo(grainy, { background: "#ffffff" });
+    const redrawn = badge.replace("#0b6e69", "#127771") + strap;
+    const { at } = await pixels(await keepProduct(before, await photo(redrawn, { background: "#ffffff" })));
+    expect(Math.min(...at(1024, 1241))).toBeGreaterThan(230);
+    for (const [c, value] of [0x0b, 0x6e, 0x69].entries()) expect(Math.abs(at(760, 900)[c] - value)).toBeLessThanOrEqual(3);
+    const moved = await photo(`<g transform="translate(30 0)">${badge}${strap}</g>`, { background: "#ffffff" });
+    await expect(keepProduct(before, moved)).rejects.toMatchObject({ reason: "product_changed" });
   });
 });

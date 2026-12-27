@@ -8,8 +8,14 @@ import {
   prepareListingImage as prepareWithSharp,
 } from "../../api/_lib/listing-providers.js";
 
-// Most cases here send stand-in bytes, not a real photo.
-const prepareListingImage = (options) => prepareWithSharp({ frameImage: async (bytes) => ({ bytes, mimeType: options.mimeType }), ...options });
+// Most cases here send stand-in bytes, not a real photo. The look at the clear strap says it is clean, unless a case answers itself.
+const isStrapCheck = (options) => /"leftover"/.test(options?.body || "");
+const strapAnswer = (leftover, hasClearPart = true) => jsonResponse({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ hasClearPart, leftover }) }] } }] });
+const prepareListingImage = ({ fetchImpl, ...options }) => prepareWithSharp({
+  frameImage: async (bytes) => ({ bytes, mimeType: options.mimeType }),
+  fetchImpl: async (url, request) => (isStrapCheck(request) ? strapAnswer("none") : fetchImpl(url, request)),
+  ...options,
+});
 
 const configuredEnv = {
   LISTING_GEMINI_API_KEY: "gemini-secret",
@@ -263,6 +269,34 @@ describe("listing providers", () => {
     }
     await expect(prepareListingImage({ bytes: Buffer.from([1]), mimeType: "image/png", env: configuredEnv, fetchImpl: answer() }))
       .rejects.toMatchObject({ code: "listing_image_invalid_response" });
+  });
+
+  it("has Gemini clean a clear strap that still shows the old background, and saves nothing if that keeps failing", async () => {
+    const jpeg = (mark) => Buffer.from([255, 216, 255, mark]);
+    const run = (looks) => {
+      let edits = 0;
+      const fetchImpl = vi.fn(async (_url, request) => (isStrapCheck(request) ? strapAnswer(...looks.shift()) : imageResponse(inlineImage(jpeg(edits += 1)))));
+      const clean = vi.fn(async (_before, cleaned) => cleaned);
+      const finishImage = vi.fn(async (bytes) => ({ bytes, mimeType: "image/jpeg" }));
+      const result = prepareWithSharp({ bytes: Buffer.from([1]), mimeType: "image/png", env: configuredEnv, fetchImpl, clean, finishImage, frameImage: async (bytes) => ({ bytes, mimeType: "image/png" }) });
+      return { result, fetchImpl, clean, finishImage };
+    };
+    const cleaned = run([["faint"], ["none"]]);
+    expect((await cleaned.result).bytes).toEqual(jpeg(2));
+    expect(cleaned.clean).toHaveBeenCalledExactlyOnceWith(jpeg(1), jpeg(2));
+    expect(cleaned.fetchImpl).toHaveBeenCalledTimes(4);
+
+    const solid = run([["clear", false]]);
+    expect((await solid.result).bytes).toEqual(jpeg(1));
+    expect(solid.clean).not.toHaveBeenCalled();
+
+    const stuck = run([["clear"], ["clear"], ["faint"]]);
+    await expect(stuck.result).rejects.toMatchObject({ code: "listing_image_unfinished", message: expect.stringMatching(/clear strap/) });
+    expect(stuck.clean).toHaveBeenCalledTimes(2);
+    expect(stuck.finishImage).not.toHaveBeenCalled();
+
+    const unsure = run([["maybe"]]);
+    await expect(unsure.result).rejects.toMatchObject({ code: "listing_image_invalid_response" });
   });
 
   it("refuses a file that is not a photo before asking Gemini", async () => {
