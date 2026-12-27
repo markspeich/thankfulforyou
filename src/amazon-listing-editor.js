@@ -75,6 +75,7 @@ export function createAmazonListingEditor({ root, view, getListing, runAction, r
     }
     const notes = {
       price: "Shoppers pay the sale price while a sale is running.",
+      listPrice: "Amazon's \"List Price\". It can't be lower than the regular price, and it does not change with it. Leave it empty for no list price.",
       salePrice: "Needs a start and an end date.",
       quantity: "How many you can sell now.",
     };

@@ -158,9 +158,9 @@ for (const [connected, name] of [[true, "hidden when Amazon is connected"], [fal
   });
 }
 
-const offerChange = (values = {}) => ({ id: 'c1', revision: 1, status: 'ready', issues: [], needsCustomizationCheck: false, isFirstUnit: true, changes: [{ field: 'price', label: 'Regular price', kind: 'money', before: null, after: 1999 }, { field: 'quantity', label: 'Quantity', kind: 'integer', before: null, after: 1 }, { field: 'condition', label: 'Condition', kind: 'text', before: '', after: 'New' }], ...values });
-const offerState = (values = {}) => ({ sku: 'test-sku', found: true, buyable: false, priceCents: null, quantity: null, missing: ['price', 'quantity'], step: 'first', sendQuantity: 1, needsCustomization: true, problems: [], canConfirm: true, change: null, ...values });
-const raiseState = (values = {}) => offerState({ missing: [], step: 'raise', sendQuantity: 500, priceCents: 1999, quantity: 1, buyable: true, ...values });
+const offerChange = (values = {}) => ({ id: 'c1', revision: 1, status: 'ready', issues: [], needsCustomizationCheck: false, isFirstUnit: true, changes: [{ field: 'price', label: 'Regular price', kind: 'money', before: null, after: 1999 }, { field: 'listPrice', label: 'List price', kind: 'money', before: null, after: 1999 }, { field: 'quantity', label: 'Quantity', kind: 'integer', before: null, after: 1 }, { field: 'condition', label: 'Condition', kind: 'text', before: '', after: 'New' }], ...values });
+const offerState = (values = {}) => ({ sku: 'test-sku', found: true, buyable: false, priceCents: null, quantity: null, missing: ['price', 'quantity'], sendsListPrice: true, step: 'first', sendQuantity: 1, needsCustomization: true, problems: [], canConfirm: true, change: null, ...values });
+const raiseState = (values = {}) => offerState({ missing: [], sendsListPrice: false, step: 'raise', sendQuantity: 500, priceCents: 1999, quantity: 1, buyable: true, ...values });
 const raiseChange = (values = {}) => offerChange({ id: 'c2', needsCustomizationCheck: true, isFirstUnit: false, changes: [{ field: 'quantity', label: 'Quantity', kind: 'integer', before: 1, after: 500 }], ...values });
 async function mountOffer(page, first, respond, attempts = [attempt('accepted', 'submit')]) {
  const state = { offer: first, reads: 0, posts: [] };
@@ -178,7 +178,7 @@ test('one unit is offered first, and the quantity is raised only after the custo
  const panel = page.getByRole('region', { name: 'Offer for sale' });
  const start = panel.getByRole('button', { name: 'Offer for sale' });
  await expect(page.getByLabel('Quantity')).toHaveValue('500');
- await expect(panel).toContainText('the price $19.99 and a quantity of 1.');
+ await expect(panel).toContainText('This sends the price $19.99, the same amount as the list price, and a quantity of 1.');
  await expect(panel).toContainText('starts with 1 unit');
  await page.getByLabel('Quantity').fill('40');
  await expect(start).toBeDisabled();
@@ -237,7 +237,7 @@ test('a published listing goes straight to the review of its price and first uni
  const check = page.getByRole('button', { name: 'Check Amazon status', exact: true });
  await check.click();
  const review = page.getByRole('dialog', { name: 'Offer this listing for sale?' });
- await expect(review.getByRole('row', { name: /price/i })).toContainText('$19.99');
+ for (const name of [/^Regular price/, /^List price/]) await expect(review.getByRole('row', { name })).toContainText('$19.99');
  await review.getByRole('button', { name: 'Not now' }).click();
  expect(state.posts.map(body => body.action)).toEqual(['reconcileAmazonProduction', 'prepareAmazonOffer']);
  // Later checks don't raise the quantity by themselves.

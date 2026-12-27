@@ -66,6 +66,7 @@ function readPricing(item) {
   const sale = scheduleEntry(offer, "discounted_price");
   return {
     regularPriceCents: cents(regular?.value_with_tax) ?? cents(fallback?.price?.amount),
+    listPriceCents: cents(forMarketplace(item.attributes?.list_price)[0]?.value),
     salePriceCents: cents(sale?.value_with_tax),
     saleStartsAt: saleDate(sale?.start_at),
     saleEndsAt: saleDate(sale?.end_at),
@@ -111,7 +112,7 @@ export function normalizeAmazonListing(item) {
 }
 
 // Offer, stock, and image values have their own places in the live view.
-const HIDDEN_ATTRIBUTES = /^(item_name|bullet_point|product_description|purchasable_offer|fulfillment_availability|.*image_locator.*)$/;
+const HIDDEN_ATTRIBUTES = /^(item_name|bullet_point|product_description|purchasable_offer|list_price|fulfillment_availability|.*image_locator.*)$/;
 
 function attributeText(value) {
   if (value == null) return "";

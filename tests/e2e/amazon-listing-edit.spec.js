@@ -6,7 +6,7 @@ const fields = () => [
   field("bullets", "Bullet points", "list", "copy", ["Personalized with a name", "Made of plastic"]),
   field("description", "Description", "longText", "copy", "A badge reel for teachers.", { maxLength: 10000 }),
   field("material", "Material", "list", "details", ["Plastic"]), field("theme", "Theme", "list", "details", []),
-  field("price", "Regular price", "money", "offer", 1999),
+  field("price", "Regular price", "money", "offer", 1999), field("listPrice", "List price", "money", "offer", null),
   field("salePrice", "Sale price", "money", "offer", null), field("saleStart", "Sale starts", "date", "offer", null), field("saleEnd", "Sale ends", "date", "offer", null), field("quantity", "Quantity", "integer", "offer", 25),
 ];
 const change = (values = {}) => ({
@@ -31,7 +31,7 @@ async function openListing(page, editing = {}, respond = {}) {
     }
     if (url.searchParams.get("view") === "amazonConfirmers") return route.fulfill({ json: { members: [{ userId: "m", email: "mark@example.com", canConfirm: true, isYou: true }, { userId: "a", email: "assistant@example.com", canConfirm: false, isYou: false }] } });
     if (url.searchParams.get("view") === "catalog") return route.fulfill({ json: { rows: [], etsyListings: [], sources: [], warnings: [] } });
-    return route.fulfill({ json: { listing: { sku: "TEACH", asin: "B0TEST", title: "Teacher Badge Reel, Personalized", productType: "BADGE_HOLDER", buyable: true, regularPriceCents: 1999, salePriceCents: null, saleState: null, quantity: 25, fulfilledByAmazon: false, bullets: ["Personalized with a name", "Made of plastic"], description: "A badge reel for teachers.", images: [], attributes: [], issues: [], suggestions: [], checkedAt: "2026-12-24T18:00:00Z", etsy: null, draftId: null, editing: state } } });
+    return route.fulfill({ json: { listing: { sku: "TEACH", asin: "B0TEST", title: "Teacher Badge Reel, Personalized", productType: "BADGE_HOLDER", buyable: true, regularPriceCents: 1999, listPriceCents: null, salePriceCents: null, saleState: null, quantity: 25, fulfilledByAmazon: false, bullets: ["Personalized with a name", "Made of plastic"], description: "A badge reel for teachers.", images: [], attributes: [], issues: [], suggestions: [], checkedAt: "2026-12-24T18:00:00Z", etsy: null, draftId: null, editing: state } } });
   });
   await page.goto("/listings/amazon%3ATEACH");
   await expect(page.getByRole("heading", { name: "Teacher Badge Reel, Personalized" })).toBeVisible();
@@ -66,6 +66,21 @@ test("only edited fields are checked, reviewed side by side, and sent after Conf
   await expect(page.getByText("Sent, not showing yet")).toBeVisible();
   await expect(page.getByRole("button", { name: "Check Amazon again" })).toBeVisible();
   await shot(page, testInfo, "sent");
+});
+
+test("a list price is set next to the regular price", async ({ page }, testInfo) => {
+  const listPrice = change({ changes: [{ field: "listPrice", label: "List price", kind: "money", before: null, after: 1999 }] });
+  const { posts } = await openListing(page, {}, { prepareAmazonChange: (route, state) => { state.changes = [listPrice]; return route.fulfill({ json: { changeId: "c1" } }); } });
+  await expect(page.locator(".catalog-facts").first()).toContainText("List priceNot set");
+  await shot(page, testInfo, "facts");
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  expect((await page.locator("[data-edit-field]").evaluateAll((nodes) => nodes.map((node) => node.dataset.editField))).join()).toContain("price,listPrice,salePrice");
+  await page.getByLabel("List price (USD)").fill("19.99");
+  await shot(page, testInfo, "form");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" }).getByRole("row", { name: /List price/ })).toContainText("Not set$19.99");
+  expect(posts[0].fields).toEqual({ listPrice: "19.99" });
+  await shot(page, testInfo, "review");
 });
 
 test("a refused edit keeps the form", async ({ page }) => {

@@ -395,7 +395,10 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     }
     const facts = [
       ["Price", money(listing.saleState === "active" ? listing.salePriceCents : listing.regularPriceCents) || "Not set"],
-      ...(listing.salePriceCents != null ? [["Regular price", money(listing.regularPriceCents) || "Not set"], ["Sale price", `${money(listing.salePriceCents)}${{ ended: " (sale ended)", scheduled: " (not started yet)" }[listing.saleState] || ""}`], ["Sale starts", listing.saleStartsAt ? formatSaleDate(listing.saleStartsAt) : "Not set"], [listing.saleState === "ended" ? "Sale ended" : "Sale ends", listing.saleEndsAt ? formatSaleDate(listing.saleEndsAt) : "Not set"]] : []),
+      ...(listing.salePriceCents != null ? [["Regular price", money(listing.regularPriceCents) || "Not set"]] : []),
+      // The entry that groups variations is never sold, so it has no list price to fill in.
+      ...(listing.isVariationParent && listing.listPriceCents == null ? [] : [["List price", money(listing.listPriceCents) || "Not set"]]),
+      ...(listing.salePriceCents != null ? [["Sale price", `${money(listing.salePriceCents)}${{ ended: " (sale ended)", scheduled: " (not started yet)" }[listing.saleState] || ""}`], ["Sale starts", listing.saleStartsAt ? formatSaleDate(listing.saleStartsAt) : "Not set"], [listing.saleState === "ended" ? "Sale ended" : "Sale ends", listing.saleEndsAt ? formatSaleDate(listing.saleEndsAt) : "Not set"]] : []),
       ["Quantity", quantityText(listing) === "" ? "Not set" : quantityText(listing)], ["SKU", listing.sku], ...(listing.color ? [["Color", listing.color]] : []), ["ASIN", listing.asin || "Not assigned"], ["Product type", listing.productType || "Not given"],
     ];
     const section = (title, content) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${content}</section>`;

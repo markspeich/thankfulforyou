@@ -33,13 +33,13 @@ export function offerPanelMarkup({ state, dirty, priceCents, customizationCheck 
   const { loading = false, error = "", offer = null } = state || {};
   const ready = canSendOffer(state);
   const raises = ready && offer.step === "raise";
-  const sends = ready ? [offer.missing.includes("price") && `the price ${money(priceCents)}`, (raises || offer.missing.includes("quantity")) && `a quantity of ${units(offer.sendQuantity)}`].filter(Boolean).join(" and ") : "";
+  const sends = ready ? [offer.missing.includes("price") && `the price ${money(priceCents)}`, offer.sendsListPrice && "the same amount as the list price", (raises || offer.missing.includes("quantity")) && `a quantity of ${units(offer.sendQuantity)}`].filter(Boolean) : [];
   const steps = !ready || !offer.needsCustomization ? ""
     : !raises ? "<p>Amazon takes customization only after a listing is offered for sale, so it starts with 1 unit. You raise the quantity after the customization is set up.</p>"
       : customizationCheck ? `<p>Customization in Seller Central: ${escapeHtml(customizationCheckText(customizationCheck))} You can raise the quantity now.</p>`
         : `<p class="amazon-first-unit"><strong>Set up the customization now.</strong> ${offer.quantity ? FIRST_UNIT_WARNING : "The first unit is gone, and the app does not add another by itself."} <a href="https://sellercentral.amazon.com/inventory" target="_blank" rel="noopener">Open Seller Central</a>, then raise the quantity here.</p>`;
   return `<h4>Offer for sale</h4>${loading ? '<p role="status">Reading the listing from Amazon...</p>' : error ? `<p class="amazon-offer-error" role="alert">${escapeHtml(error)}</p>` : offer ? statusMarkup(offer) : ""}${steps}
-    ${ready ? `<p>${dirty ? raises ? "Save the draft before you raise the quantity." : "Save the draft before you offer it for sale." : `This sends ${sends}. You review it before anything is sent.`}</p>` : ""}
+    ${ready ? `<p>${dirty ? raises ? "Save the draft before you raise the quantity." : "Save the draft before you offer it for sale." : `This sends ${new Intl.ListFormat("en-US").format(sends)}. You review it before anything is sent.`}</p>` : ""}
     <div class="amazon-sandbox-actions">${ready ? `<button type="button" class="batch-primary-action" data-action="offer-prepare" ${dirty ? "disabled" : ""}>${raises ? `Raise the quantity to ${units(offer.sendQuantity)}` : "Offer for sale"}</button>` : ""}<button type="button" data-action="offer-check" ${loading ? "disabled" : ""}>Check price and stock</button></div>`;
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createAmazonListingChangeService } from "../../api/_lib/amazon-listing-changes.js";
-import { buildChanges, buildPatches, readEditableFields, toPreviewPatches } from "../../api/_lib/amazon-listing-fields.js";
+import { buildChanges, buildPatches, priceProblem, readEditableFields, toPreviewPatches } from "../../api/_lib/amazon-listing-fields.js";
 import { createListingsHandler } from "../../api/_lib/listing-handler.js";
 
 const US = "ATVPDKIKX0DER";
@@ -55,6 +55,28 @@ describe("Amazon listing fields", () => {
     const removal = buildChanges(item, { salePrice: "" });
     expect(removal.map(({ field, after }) => [field, after])).toEqual([["salePrice", null], ["saleStart", null], ["saleEnd", null]]);
     expect(buildPatches(item, removal)).toEqual(offer({ discounted_price: null }));
+  });
+  it("sets, changes, and removes the list price without touching the offer", () => {
+    const listPrice = (value) => ({ list_price: [{ currency: "USD", value, marketplace_id: US }] });
+    const patches = (item, value) => buildPatches(item, buildChanges(item, { listPrice: value }));
+    const path = "/attributes/list_price";
+    expect(patches(listing(), "19.99")).toEqual([{ op: "replace", path, value: [{ marketplace_id: US, currency: "USD", value: 19.99 }] }]);
+    expect(buildChanges(listing(listPrice(19.99)), { listPrice: "$19.99" })).toEqual([]);
+    expect(buildChanges(listing(listPrice(19.99)), { listPrice: "24.99" })).toMatchObject([{ field: "listPrice", before: 1999, after: 2499 }]);
+    expect(patches(listing(listPrice(19.99)), "")).toEqual([{ op: "delete", path, value: [{ marketplace_id: US, currency: "USD" }] }]);
+    expect(() => buildChanges(listing(), { listPrice: "0" })).toThrow("List price: enter dollars");
+  });
+  it("offers a list price on a variation, but not on the entry that groups them", () => {
+    const ids = (level) => readEditableFields(listing({ parentage_level: [{ value: level, marketplace_id: US }] })).map((field) => field.id);
+    expect(ids("child")).toContain("listPrice");
+    expect(ids("parent")).not.toContain("listPrice");
+  });
+  it("refuses a list price below the regular price, also when both change", () => {
+    const item = listing({ list_price: [{ currency: "USD", value: 19.99, marketplace_id: US }] });
+    const problem = (fields) => priceProblem(item, buildChanges(item, fields), new Date("2026-12-24T18:00:00Z"));
+    expect(problem({ listPrice: "19.98" })).toBe("The list price can't be lower than the regular price, $19.99.");
+    expect(problem({ listPrice: "22", price: "25" })).toContain("$25.00");
+    for (const fields of [{ listPrice: "25" }, { listPrice: "15", price: "15", salePrice: "" }, { listPrice: "" }, { price: "25" }]) expect(problem(fields)).toBeNull();
   });
   it("keeps other languages, and clears a detail when it is emptied", () => {
     const spanish = { value: "Carrete", language_tag: "es_US", marketplace_id: US };
@@ -250,14 +272,34 @@ describe("offering a new listing for sale", () => {
     const context = setup({ item: created() });
     expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity: 500 })).toMatchObject({ found: true, buyable: false, missing: ["price", "quantity"], step: "first", sendQuantity: 1, needsCustomization: true, change: null, canConfirm: true });
     const prepared = await offer(context);
-    expect(context.client.previewPatches.mock.calls[0][0].patches.map((patch) => patch.op)).toEqual(["replace", "replace", "replace"]);
-    expect(after(context.rows[0])).toEqual({ price: 1999, quantity: 1, condition: "New" });
+    expect(context.client.previewPatches.mock.calls[0][0].patches.map((patch) => patch.op)).toEqual(["replace", "replace", "replace", "replace"]);
+    expect(after(context.rows[0])).toEqual({ price: 1999, listPrice: 1999, quantity: 1, condition: "New" });
     expect(prepared).toMatchObject({ canConfirm: false, change: { status: "ready", needsCustomizationCheck: false, isFirstUnit: true } });
     expect(context.client.submitPatches).not.toHaveBeenCalled();
     expect(await context.confirm(prepared.change.id)).toMatchObject({ status: "accepted" });
-    expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.path)).toEqual(expect.arrayContaining(["/attributes/purchasable_offer", "/attributes/fulfillment_availability", "/attributes/condition_type"]));
-    expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.op).sort()).toEqual(["merge", "merge", "replace"]);
+    expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.path)).toEqual(expect.arrayContaining(["/attributes/purchasable_offer", "/attributes/list_price", "/attributes/fulfillment_availability", "/attributes/condition_type"]));
+    expect(context.client.submitPatches.mock.calls[0][0].patches.map((patch) => patch.op).sort()).toEqual(["merge", "merge", "replace", "replace"]);
     await expect(offer(context)).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("leaves a list price Amazon already has alone", async () => {
+    const item = created();
+    item.attributes.list_price = [{ currency: "USD", value: 15, marketplace_id: US }];
+    const context = setup({ item });
+    expect(await context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity: 500 })).toMatchObject({ sendsListPrice: false });
+    await offer(context);
+    expect(after(context.rows[0])).toEqual({ price: 1999, quantity: 1, condition: "New" });
+  });
+  it("goes on to the full quantity when Amazon never shows the list price", async () => {
+    const context = setup({ item: created() });
+    const state = () => context.service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity: 500 });
+    expect(await state()).toMatchObject({ sendsListPrice: true });
+    await context.confirm((await offer(context)).change.id);
+    expect(await state()).toMatchObject({ change: { status: "accepted" } });
+    Object.assign(context.item.attributes, listing().attributes);
+    context.item.fulfillmentAvailability = [{ fulfillmentChannelCode: "DEFAULT", quantity: 1 }];
+    expect(await state()).toMatchObject({ step: "raise", change: { status: "applied" } });
+    expect(context.rows[0].status).toBe("accepted");
+    expect(await offer(context)).toMatchObject({ step: "raise", change: { status: "ready" } });
   });
   it("reads the sale with the rest of the offer", async () => {
     const read = (item) => setup({ item }).service.getOffer({ workspaceId: "w", userId: "mark", sku: "A 1/2", quantity: 500 });

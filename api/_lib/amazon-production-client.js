@@ -169,10 +169,11 @@ function photoRemovalPatch({ productType, mainUrl = null, clearedPositions }) {
 }
 
 // Attributes a reviewed change may touch, and the only operations it may use on each.
-const TEXT_PATCH_OPS = ["replace", "delete"];
+const WHOLE_PATCH_OPS = ["replace", "delete"];
 const PATCH_OPS = new Map(Object.entries({
-  ...Object.fromEntries(["item_name", "bullet_point", "product_description", "material", "color", "style", "pattern", "theme", "special_feature", "occasion_type", "target_audience_keyword", "recommended_uses_for_product", "subject_character", "generic_keyword", "manufacturer", "model_name", "part_number"].map((name) => [name, TEXT_PATCH_OPS])),
+  ...Object.fromEntries(["item_name", "bullet_point", "product_description", "material", "color", "style", "pattern", "theme", "special_feature", "occasion_type", "target_audience_keyword", "recommended_uses_for_product", "subject_character", "generic_keyword", "manufacturer", "model_name", "part_number"].map((name) => [name, WHOLE_PATCH_OPS])),
   condition_type: ["replace"],
+  list_price: WHOLE_PATCH_OPS,
   // A merge leaves the parts that are not sent as they are: sale price, business price, handling time.
   purchasable_offer: ["merge"],
   fulfillment_availability: ["merge"],

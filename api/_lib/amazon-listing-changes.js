@@ -1,7 +1,7 @@
 // Changes to live Amazon listings. Any member prepares a change; only a confirmer sends it.
 // Every step reads the listing again, so what is confirmed is what Amazon has at that moment.
 import { createAmazonListingChangeStore } from "./amazon-listing-change-store.js";
-import { attributeNames, buildChanges, buildPatches, FIRST_QUANTITY, hasOnlyFirstUnit, isApplied, isOfferChange, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, startsSelling, toPreviewPatches } from "./amazon-listing-fields.js";
+import { attributeNames, buildChanges, buildPatches, FIRST_QUANTITY, firstOfferFields, hasOnlyFirstUnit, isApplied, isOfferChange, isOfferPending, missingOffer, priceProblem, readEditableFields, rebaseChanges, sameValue, startsSelling, toPreviewPatches } from "./amazon-listing-fields.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
@@ -118,12 +118,14 @@ export function createAmazonListingChangeService({
   async function describeOffer({ workspaceId, userId, sku, item, quantity }) {
     const listing = normalizeAmazonDetail({ ...item, sku });
     const { changes, canConfirm } = await describe({ workspaceId, userId, sku, item });
+    const last = changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null;
     return {
       ...await nextStep({ workspaceId, sku, item, changes, quantity }),
       sku, found: true, checkedAt: clock().toISOString(), buyable: listing.buyable, photos: { count: listing.images.length, mainShown: Boolean(listing.imageUrl) }, priceCents: listing.regularPriceCents, quantity: listing.quantity,
       sale: listing.salePriceCents == null ? null : { state: saleState(listing, clock()), priceCents: listing.salePriceCents, startsAt: listing.saleStartsAt, endsAt: listing.saleEndsAt },
-      missing: missingOffer(item), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
-      change: changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null,
+      missing: missingOffer(item), sendsListPrice: firstOfferFields(item).includes("listPrice"), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
+      // Here only the price and quantity count. The change log keeps saying that a list price is not showing yet.
+      change: last?.status === "accepted" && !isOfferPending(item, last) ? { ...last, status: "applied" } : last,
     };
   }
 
@@ -141,14 +143,15 @@ export function createAmazonListingChangeService({
       const live = await readLive(client, sku);
       const log = await store.listChanges({ workspaceId, sku });
       const { step, sendQuantity } = await nextStep({ workspaceId, sku, item: live.item, changes: log, quantity });
-      const wanted = { price: (priceCents / 100).toFixed(2), quantity: String(sendQuantity) };
-      const missing = step === "raise" ? ["quantity"] : missingOffer(live.item);
+      const price = (priceCents / 100).toFixed(2);
+      const wanted = { price, listPrice: price, quantity: String(sendQuantity) };
+      const missing = step === "raise" ? ["quantity"] : firstOfferFields(live.item);
       if (!step) throw listingError(409, "Amazon already has a price and quantity for this listing. Change them with Edit listing on its page.");
       const fields = Object.fromEntries(missing.map((id) => [id, wanted[id]]));
       const planned = buildChanges(live.item, fields);
       const isSame = (change) => change.changes.length === planned.length && planned.every((entry) => change.changes.some((other) => other.field === entry.field && sameValue(other.after, entry.after)));
       const offers = log.filter(isOfferChange);
-      if (offers.some((change) => ["sending", "accepted"].includes(change.status))) throw listingError(409, "A price or quantity was already sent and Amazon does not show it yet. If it still does not after a day, use Edit listing on the listing's page.");
+      if (offers.some((change) => isOfferPending(live.item, change))) throw listingError(409, "A price or quantity was already sent and Amazon does not show it yet. If it still does not after a day, use Edit listing on the listing's page.");
       const waiting = offers.filter((change) => change.status === "ready");
       const kept = waiting.find(isSame);
       if (!kept) await prepareItem({ workspaceId, userId, client, live, fields });

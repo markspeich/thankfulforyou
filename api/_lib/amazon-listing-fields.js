@@ -23,12 +23,14 @@ const TEXT_FIELDS = [
   ...DETAILS,
 ];
 const PRICE = { id: "price", attribute: "purchasable_offer", label: "Regular price", kind: "money", group: "offer" };
+// Amazon's "List Price", a separate amount that it can show crossed out beside the price.
+const LIST_PRICE = { id: "listPrice", attribute: "list_price", label: "List price", kind: "money", group: "offer" };
 const SALE_PRICE = { id: "salePrice", attribute: "purchasable_offer", label: "Sale price", kind: "money", group: "offer" };
 const SALE_START = { id: "saleStart", attribute: "purchasable_offer", label: "Sale starts", kind: "date", group: "offer" };
 const SALE_END = { id: "saleEnd", attribute: "purchasable_offer", label: "Sale ends", kind: "date", group: "offer" };
 const SALE_FIELDS = [SALE_PRICE, SALE_START, SALE_END];
 const QUANTITY = { id: "quantity", attribute: "fulfillment_availability", label: "Quantity", kind: "integer", group: "offer" };
-const FIELDS = new Map([...TEXT_FIELDS, PRICE, ...SALE_FIELDS, QUANTITY].map((field) => [field.id, field]));
+const FIELDS = new Map([...TEXT_FIELDS, PRICE, LIST_PRICE, ...SALE_FIELDS, QUANTITY].map((field) => [field.id, field]));
 // Amazon tells variations of one product apart by attributes like these.
 const VARIATION_FIELDS = new Set(["color", "style", "pattern"]);
 
@@ -36,12 +38,14 @@ const list = (value) => (Array.isArray(value) ? value.filter((entry) => entry &&
 const entriesOf = (item, attribute) => list(item.attributes?.[attribute]).filter((entry) => !entry.marketplace_id || entry.marketplace_id === MARKETPLACE);
 const isEnglish = (entry) => !entry.language_tag || entry.language_tag === LANGUAGE;
 const isPlainText = (entry) => typeof entry.value === "string" && Object.keys(entry).every((key) => ["value", "language_tag", "marketplace_id"].includes(key));
+const dollars = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const compact = (value) => value.normalize("NFC").replace(/\s+/g, " ").trim();
 const comparable = (value) => (Array.isArray(value) ? value.map(compact) : typeof value === "string" ? compact(value) : value);
 export const sameValue = (left, right) => JSON.stringify(comparable(left) ?? null) === JSON.stringify(comparable(right) ?? null);
 
 function currentValue(item, listing, field) {
   if (field === PRICE) return listing.regularPriceCents;
+  if (field === LIST_PRICE) return listing.listPriceCents;
   if (field === SALE_PRICE) return listing.salePriceCents;
   // Amazon can add a time to a sale date. The calendar day is what the page shows and edits.
   if (field === SALE_START) return listing.saleStartsAt?.slice(0, 10) ?? null;
@@ -52,7 +56,7 @@ function currentValue(item, listing, field) {
 }
 
 function isEditable(item, listing, field) {
-  if (field === PRICE) return !listing.isVariationParent;
+  if (field === PRICE || field === LIST_PRICE) return !listing.isVariationParent;
   // The form shows one sale, so a listing with several planned sales is left to Seller Central.
   if (SALE_FIELDS.includes(field)) return !listing.isVariationParent && entriesOf(item, "purchasable_offer").every((offer) => list(offer.discounted_price).flatMap((entry) => list(entry.schedule)).length <= 1);
   if (field === QUANTITY) return !listing.isVariationParent && !listing.fulfilledByAmazon;
@@ -79,7 +83,7 @@ function cleanText(field, value) {
 }
 
 function cleanValue(field, value) {
-  if (SALE_FIELDS.includes(field) && typeof value === "string" && !value.trim()) return null;
+  if ((field === LIST_PRICE || SALE_FIELDS.includes(field)) && typeof value === "string" && !value.trim()) return null;
   if (field.kind === "date") {
     const time = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? Date.parse(value.trim()) : NaN;
     if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== value.trim()) throw listingError(422, `${field.label}: enter a real date, for example 2027-01-15.`);
@@ -135,8 +139,8 @@ export function buildChanges(item, submitted) {
 export const FIRST_QUANTITY = 1;
 
 // A first price brings the condition with it, so it belongs to the offer too.
-const OFFER_CHANGES = new Set(["price", "quantity", "condition"]);
-export const isOfferChange = ({ changes }) => changes.length > 0 && changes.every((change) => OFFER_CHANGES.has(change.field));
+const OFFER_CHANGES = new Set(["price", "listPrice", "quantity", "condition"]);
+export const isOfferChange = ({ changes }) => changes.every((change) => OFFER_CHANGES.has(change.field)) && changes.some((change) => ["price", "quantity"].includes(change.field));
 
 /** Which of price and quantity Amazon does not have yet. A price or stock that is set, even to 0 to stop sales, is left alone. */
 export function missingOffer(item) {
@@ -146,6 +150,15 @@ export function missingOffer(item) {
   const hasQuantity = values.get("quantity") != null && (values.get("quantity") !== 0 || hasPrice);
   return [values.has("price") && !hasPrice && "price", values.has("quantity") && !hasQuantity && "quantity"].filter(Boolean);
 }
+
+/** What a draft's first offer sends: the missing price and quantity, and a list price with a first price if Amazon has none. */
+export function firstOfferFields(item) {
+  const hasListPrice = readEditableFields(item).some((field) => field.id === "listPrice" && field.value != null);
+  return missingOffer(item).flatMap((id) => (id === "price" && !hasListPrice ? ["price", "listPrice"] : [id]));
+}
+
+/** Whether Amazon still has to show a sent price or quantity. A list price it never shows must not hold up the next step. */
+export const isOfferPending = (item, { status, changes }) => status === "sending" || (status === "accepted" && changes.some((change) => change.field !== "listPrice" && !isApplied(item, change)));
 
 /** The same changes against what Amazon has now, and whether any old value moved. */
 export function rebaseChanges(item, changes) {
@@ -186,6 +199,10 @@ export function buildPatches(item, changes) {
     const field = FIELDS.get(id);
     const path = `/attributes/${field.attribute}`;
     if (field === QUANTITY) return { op: "merge", path, value: [{ fulfillment_channel_code: "DEFAULT", quantity: after }] };
+    if (field === LIST_PRICE) {
+      const selector = { marketplace_id: MARKETPLACE, currency: "USD" };
+      return after == null ? { op: "delete", path, value: [selector] } : { op: "replace", path, value: [{ ...selector, value: after / 100 }] };
+    }
     const existing = entriesOf(item, field.attribute);
     const usesLanguage = existing.length ? existing.some((entry) => entry.language_tag) : field.language;
     const selector = { ...(usesLanguage ? { language_tag: LANGUAGE } : {}), marketplace_id: MARKETPLACE };
@@ -248,8 +265,13 @@ export function hasOnlyFirstUnit(item, changes) {
   return sent ? sent.after === FIRST_QUANTITY : quantity === FIRST_QUANTITY;
 }
 
-/** Problems with the new price or sale that Amazon might not refuse. */
+/** Problems with the new price, list price, or sale that Amazon might not refuse. */
 export function priceProblem(item, changes, now) {
+  const listPriceCents = changes.find((change) => change.field === "listPrice")?.after;
+  if (listPriceCents != null) {
+    const { priceCents } = offerAfter(item, changes);
+    if (priceCents != null && listPriceCents < priceCents) return `The list price can't be lower than the regular price, ${dollars(priceCents)}.`;
+  }
   const changesSale = changes.some((change) => SALE_FIELDS.some((field) => field.id === change.field));
   if (!changesSale && !changes.some((change) => change.field === "price")) return null;
   const { priceCents, salePriceCents, saleStart, saleEnd } = offerAfter(item, changes);
@@ -262,6 +284,6 @@ export function priceProblem(item, changes, now) {
     if (priceCents == null) return "Set a regular price before adding a sale.";
   }
   const saleCounts = changesSale || ["active", "scheduled"].includes(saleState({ salePriceCents, saleStartsAt: saleStart, saleEndsAt: saleEnd }, now));
-  if (saleCounts && salePriceCents != null && priceCents <= salePriceCents) return `The sale price, ${(salePriceCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}, must be lower than the regular price.`;
+  if (saleCounts && salePriceCents != null && priceCents <= salePriceCents) return `The sale price, ${dollars(salePriceCents)}, must be lower than the regular price.`;
   return null;
 }
