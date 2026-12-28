@@ -17,6 +17,10 @@ const MAX_LIST_PAGES = 10;
 // Waits between tries when Amazon says there are too many requests. Only reads are repeated.
 const BUSY_WAITS_MS = [1_000, 3_000];
 // Amazon takes only a few new reports at a time (seen December 28, 2026).
+// Amazon needs a moment to make the groups of an automatic campaign.
+const AUTOMATIC_WAITS_MS = [2_000, 4_000, 6_000];
+/** What Amazon aims at by itself in an automatic campaign. */
+export const AUTOMATIC_GROUPS = ["CLOSE_MATCH", "LOOSE_MATCH", "SUBSTITUTES", "COMPLEMENTS"];
 const REPORT_WAITS_MS = [5_000, 15_000];
 const MAX_BUSY_WAIT_MS = 30_000;
 // Amazon allows few suggested bids at a time, and refuses larger requests more often.
@@ -137,6 +141,8 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     return [safeReason(refinement?.productCategoryIdResolved) || safeReason(refinement?.productBrandIdResolved) || "Other targeting", productCategoryTarget ? "Category" : ""];
   }
   const SUGGESTION_THEMES = { KEYWORDS_CLOSE_MATCH: "CLOSE_MATCH", KEYWORDS_LOOSE_MATCH: "LOOSE_MATCH", PRODUCT_SUBSTITUTES: "SUBSTITUTES", PRODUCT_COMPLEMENTS: "COMPLEMENTS" };
+  /** Which of the four groups of an automatic campaign this is. Amazon's documents name the first two in two ways. */
+  const automaticGroup = ({ themeTarget } = {}) => SUGGESTION_THEMES[themeTarget?.matchType?.replace(/^SEARCH_/, "KEYWORDS_")] || null;
   /** The target as the bid suggestions name it, or null when Amazon suggests no bid for that kind here. */
   function suggestionTarget({ keywordTarget, themeTarget, productTarget } = {}) {
     if (keywordTarget?.keyword && MATCH_TYPES[keywordTarget.matchType]) return { type: `KEYWORD_${keywordTarget.matchType}_MATCH`, value: keywordTarget.keyword };
@@ -177,16 +183,17 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     ? { targetType: "PRODUCT", targetDetails: { productTarget: { matchType: matchType === "SIMILAR" ? "PRODUCT_SIMILAR" : "PRODUCT_EXACT", product: { productId: keyword.toUpperCase() }, productIdType: "ASIN" } } }
     : { targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } } });
   const update = (kind, account, item) => change(`update/${kind}`, account, { [kind]: [item] });
-  /** Makes several items of one kind. Gives the new id of each, or why Amazon refused it, in the order given. */
-  async function create(kind, name, idName, account, items, atOnce) {
+  /** Sends several items of one kind. Gives the id of each, or why Amazon refused it, in the order given. */
+  async function sendItems(action, kind, name, idName, account, items, atOnce) {
     const made = { ids: [], problems: [] };
     for (let from = 0; from < items.length; from += atOnce) {
-      const payload = await post(`/adsApi/v1/create/${kind}`, account.accessToken, { [kind]: items.slice(from, from + atOnce).map((item) => ({ adProduct: "SPONSORED_PRODUCTS", ...item })) }, profileHeader(account), BUSY_WAITS_MS);
+      const payload = await post(`/adsApi/v1/${action}/${kind}`, account.accessToken, { [kind]: items.slice(from, from + atOnce) }, profileHeader(account), BUSY_WAITS_MS);
       for (const entry of payload.success || []) if (entry?.[name]?.[idName]) made.ids[from + entry.index] = String(entry[name][idName]);
       for (const entry of payload.error || []) made.problems[from + entry.index] = (entry.errors || []).map((error) => safeReason(error?.message || error?.code)).filter(Boolean).join(" ") || "Amazon gave no reason.";
     }
     return made;
   }
+  const create = (kind, name, idName, account, items, atOnce) => sendItems("create", kind, name, idName, account, items.map((item) => ({ adProduct: "SPONSORED_PRODUCTS", ...item })), atOnce);
   async function change(path, account, body) {
     const payload = await post(`/adsApi/v1/${path}`, account.accessToken, body, profileHeader(account), BUSY_WAITS_MS);
     if (payload.success?.length) return { status: "accepted", message: null };
@@ -243,7 +250,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
         adGroups: adGroups.map((group) => ({ ...adGroupFrom(group), bidCents: bidCents(group.bid?.defaultBid, group.bid?.currencyCode) })),
         targets: targets.filter((target) => target.adGroupId && !target.negative).map((target) => {
           const [name, kind] = describeTarget(target.targetDetails);
-          return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode), delivery: describeDelivery(target.status), suggestionTarget: suggestionTarget(target.targetDetails) };
+          return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode), delivery: describeDelivery(target.status), suggestionTarget: suggestionTarget(target.targetDetails), ...(automaticGroup(target.targetDetails) ? { isAutomatic: true } : {}) };
         }),
       };
     },
@@ -317,14 +324,28 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     /** Amazon has no pause for negatives, so this deletes them. */
     removeNegatives: ({ targetIds, ...account }) => change("delete/targets", account, { targetIds }),
     /** A new campaign is always paused. It has no ad groups yet. */
-    createCampaign: ({ startsAt, name, budgetCents, bidStrategy, placementAdjustments, ...account }) => create("campaigns", "campaign", "campaignId", account, [{
-      name, state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", countries: ["US"], startDateTime: startsAt.toISOString().replace(/\.\d+Z$/, "Z"), autoCreationSettings: { autoCreateTargets: false },
+    createCampaign: ({ startsAt, name, budgetCents, isAutomatic, bidStrategy, placementAdjustments, ...account }) => create("campaigns", "campaign", "campaignId", account, [{
+      name, state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", countries: ["US"], startDateTime: startsAt.toISOString().replace(/\.\d+Z$/, "Z"), autoCreationSettings: { autoCreateTargets: isAutomatic },
       budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }],
       optimizations: { bidSettings: { bidStrategy, ...(placementAdjustments.length ? { bidAdjustments: { placementBidAdjustments: placementAdjustments.map(({ placement, percent }) => ({ placement, percentage: percent })) } } : {}) } },
     }], 1),
     createAdGroups: ({ campaignId, adGroups, ...account }) => create("adGroups", "adGroup", "adGroupId", account, adGroups.map(({ name, defaultBidCents }) => ({ campaignId, name, state: "ENABLED", bid: { defaultBid: defaultBidCents / 100 } })), 10),
     createProducts: ({ adGroupId, skus, ...account }) => create("ads", "ad", "adId", account, skus.map((sku) => ({ adGroupId, adType: "PRODUCT_AD", state: "ENABLED", creative: { productCreative: { productCreativeSettings: { advertisedProduct: { productId: sku, productIdType: "SKU" } } } } })), 10),
     createKeywords: ({ adGroupId, keywords, ...account }) => create("targets", "target", "targetId", account, keywords.map(({ keyword, matchType, bidCents = null, isNegative }) => ({ adGroupId, negative: isNegative, state: "ENABLED", targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } }, ...(bidCents === null ? {} : { bid: { bid: bidCents / 100 } }) })), 100),
+    /**
+     * The automatic groups Amazon made in these ad groups. Amazon makes them itself, a moment after the
+     * ad group, so this looks again a few times until each ad group has all of them.
+     */
+    async readAutomaticGroups({ campaignId, adGroupIds, ...account }) {
+      for (const pause of [...AUTOMATIC_WAITS_MS, null]) {
+        const targets = await listAll("/adsApi/v1/query/targets", "targets", account, { campaignIdFilter: { include: [campaignId] } });
+        const groups = targets.filter(({ negative, targetDetails }) => !negative && automaticGroup(targetDetails)).map(({ targetId, adGroupId, state, bid, targetDetails }) => ({ targetId: String(targetId), adGroupId: String(adGroupId), group: automaticGroup(targetDetails), state, bidCents: bidCents(bid?.bid, bid?.currencyCode) }));
+        if (pause === null || adGroupIds.every((id) => AUTOMATIC_GROUPS.every((name) => groups.some(({ adGroupId, group }) => adGroupId === id && group === name)))) return groups;
+        await wait(pause);
+      }
+    },
+    createAutomaticGroups: ({ groups, ...account }) => create("targets", "target", "targetId", account, groups.map(({ adGroupId, group, state, bidCents: cents }) => ({ adGroupId, negative: false, state, targetType: "THEME", targetDetails: { themeTarget: { matchType: Object.keys(SUGGESTION_THEMES).find((name) => SUGGESTION_THEMES[name] === group) } }, bid: { bid: cents / 100 } })), 100),
+    updateAutomaticGroups: ({ groups, ...account }) => sendItems("update", "targets", "target", "targetId", account, groups.map(({ targetId, state, bidCents: cents }) => ({ targetId, state, bid: { bid: cents / 100 } })), 100),
     /** What a campaign holds now, to add only what is missing. */
     async readCampaignContent({ campaignId, ...account }) {
       const own = { campaignIdFilter: { include: [campaignId] } };

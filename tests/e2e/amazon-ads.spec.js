@@ -666,6 +666,27 @@ test("reviews a new campaign in full and finishes one that is not complete", asy
   expect(posts).toEqual([{ action: "confirmChange", id: "c1", confirmed: true }, { action: "finishCampaign", id: "c1", confirmed: true }]);
 });
 
+test("reviews an automatic campaign with its four groups", async ({ page }, testInfo) => {
+  const plan = {
+    name: "Search Term Finder", budgetCents: 100, isAutomatic: true, bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [],
+    adGroups: [{
+      name: "Main", defaultBidCents: 25, products: [{ sku: "4569116470", asin: "B0ONE", title: "School Counselor Badge Reel" }], keywords: [], negatives: [{ keyword: "badge buddy", matchType: "PHRASE" }],
+      automaticGroups: [{ group: "CLOSE_MATCH", state: "ENABLED", bidCents: 30 }, { group: "LOOSE_MATCH", state: "ENABLED", bidCents: null }, { group: "SUBSTITUTES", state: "ENABLED", bidCents: 20 }, { group: "COMPLEMENTS", state: "PAUSED", bidCents: null }],
+    }],
+  };
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ changes: [change({ id: "a1", field: "new_campaign", campaignId: "new:search term finder", campaign: plan.name, itemId: null, before: "NONE", after: "CREATED", plan, preparedBy: "Marketing", reason: "Finds new search terms.", totalBefore: undefined, totalAfter: undefined })] }) } }) });
+  await dismiss(page);
+  await expect(page.getByRole("table", { name: "Changes waiting" })).toContainText("1 ad group, 1 product, automatic targeting, 1 negative keyword");
+  await page.getByRole("button", { name: "Review and confirm: Search Term Finder" }).click();
+  const review = page.getByRole("dialog");
+  expect(await facts(review, "New campaign")).toEqual(["Campaign: Search Term Finder", "Daily budget: $1.00", "Starts: Paused", "Targeting: Automatic. Amazon picks the searches and products.", "Bidding: Dynamic bids, down only"]);
+  expect(await facts(review, "Automatic targeting")).toEqual(["Group: Shows the ad for: Bid", "Close match: Searches close to the product: $0.30", "Loose match: Searches loosely related to it: $0.25 (default bid)", "Substitutes: Pages of similar products: $0.20", "Complements: Pages of products that go with it: Off"]);
+  await expect(review).not.toContainText("0 keywords");
+  await page.screenshot({ path: testInfo.outputPath("automatic-review.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath("automatic-phone.png") });
+});
+
 test("shows the newer kinds of changes, and changes a confirmed list back", async ({ page }, testInfo) => {
   const products = [{ id: "p1", campaignId: "2", adGroupId: "g2", asin: "B012345678", state: "PAUSED" }];
   const item = (id, values) => change({ id, preparedBy: "Marketing", reason: `Reason for ${id}.`, totalBefore: undefined, totalAfter: undefined, ...values });

@@ -998,7 +998,7 @@ describe("New Amazon Ads campaigns", () => {
     const amazon = { campaigns: [{ campaignId: "1", name: "Nurse", state: "ENABLED", budgets: [{ recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { currencyCode: "USD", value: 10 } } } }] }], adGroups: [], ads: [], targets: [] };
     const kinds = { campaigns: ["campaign", "campaignId"], adGroups: ["adGroup", "adGroupId"], ads: ["ad", "adId"], targets: ["target", "targetId"] };
     const created = [];
-    const control = { fail };
+    const control = { fail, onWait: () => {}, updated: [] };
     const fetchImpl = async (url, options) => {
       if (url.includes("/auth/o2/token")) return json({ access_token: "access" });
       const [, action, kind] = /\/adsApi\/v1\/(\w+)\/(\w+)$/.exec(url);
@@ -1006,13 +1006,24 @@ describe("New Amazon Ads campaigns", () => {
       if (action === "query") return json({ [kind]: amazon[kind].filter((entry) => !body.campaignIdFilter || body.campaignIdFilter.include.includes(entry.campaignId)) });
       const [name, idName] = kinds[kind];
       const answer = { success: [], error: [] };
+      if (action === "update") {
+        for (const [index, item] of body[kind].entries()) {
+          const reason = control.fail(kind, item);
+          if (reason) { answer.error.push({ index, errors: [{ message: reason }] }); continue; }
+          const entry = amazon[kind].find((found) => found[idName] === item[idName]);
+          Object.assign(entry, item, item.bid ? { bid: { ...entry.bid, ...item.bid } } : {});
+          control.updated.push(item);
+          answer.success.push({ index, [name]: entry });
+        }
+        return json(answer, 207);
+      }
       for (const [index, item] of body[kind].entries()) {
         const reason = control.fail(kind, item);
         if (reason) { answer.error.push({ index, errors: [{ message: reason }] }); continue; }
         const campaignId = item.campaignId || amazon.adGroups.find(({ adGroupId }) => adGroupId === item.adGroupId)?.campaignId;
         const entry = { ...item, ...(campaignId ? { campaignId } : {}), [idName]: `${kind}-${amazon[kind].length}` };
         for (const budget of entry.budgets || []) budget.budgetValue.monetaryBudgetValue.monetaryBudget.currencyCode = "USD";
-        if (kind === "adGroups") entry.bid.currencyCode = "USD";
+        if (kind === "adGroups" || entry.bid) entry.bid.currencyCode = "USD";
         amazon[kind].push(entry);
         created.push([kind, item]);
         answer.success.push({ index, [name]: entry });
@@ -1029,7 +1040,7 @@ describe("New Amazon Ads campaigns", () => {
       finishChange: async ({ id, status, message = null }) => { Object.assign(rows.find((row) => row.id === id), { status, message }); },
     };
     const clock = { now: new Date("2026-12-28T20:00:00.123Z") };
-    const service = createAmazonAdsService({ env, store: fakeStore({ status: "connected", accounts: [{ id: "a1", name: "Shop", profileId: "8" }], accountId: "a1" }), changeStore: store, findListings: async () => listings, now: () => clock.now, client: createAmazonAdsClient({ env, fetchImpl, wait: async () => {} }) });
+    const service = createAmazonAdsService({ env, store: fakeStore({ status: "connected", accounts: [{ id: "a1", name: "Shop", profileId: "8" }], accountId: "a1" }), changeStore: store, findListings: async () => listings, now: () => clock.now, client: createAmazonAdsClient({ env, fetchImpl, wait: async () => { control.onWait(); } }) });
     const changes = service.changes();
     const prepare = (campaign = wanted()) => changes.prepareCampaign({ workspaceId: "w", userId: null, agentId: "marketing", campaign, reason: "New listing" });
     const who = { workspaceId: "w", userId: "mark", confirmed: true };
@@ -1053,6 +1064,57 @@ describe("New Amazon Ads campaigns", () => {
     expect(created.slice(3).map(([, { negative, bid, targetDetails }]) => [negative, bid?.bid, targetDetails.keywordTarget])).toEqual([[false, 0.8, { keyword: "counselor badge reel", matchType: "EXACT" }], [false, undefined, { keyword: "counselor gifts", matchType: "PHRASE" }], [true, undefined, { keyword: "badge buddy", matchType: "PHRASE" }]]);
     expect(store.rows[0].campaignId).toBe("campaigns-1");
     await expect(prepare()).rejects.toThrow(/already has a campaign named/);
+  });
+  describe("with automatic targeting", () => {
+    const automatic = (groupValues = {}, values = {}) => wanted({ name: "Finder", targeting: "AUTOMATIC", placementAdjustments: [], ...values }, { keywords: undefined, automaticGroups: [{ group: "CLOSE_MATCH", bidCents: 40 }, { group: "COMPLEMENTS", state: "PAUSED" }], ...groupValues });
+    const THEMES = ["KEYWORDS_CLOSE_MATCH", "KEYWORDS_LOOSE_MATCH", "PRODUCT_SUBSTITUTES", "PRODUCT_COMPLEMENTS"];
+    const groupsOf = (amazon) => amazon.targets.filter(({ targetDetails }) => targetDetails.themeTarget).map(({ targetDetails, state, bid }) => [targetDetails.themeTarget.matchType, state, bid.bid]);
+    const planned = [["KEYWORDS_CLOSE_MATCH", "ENABLED", 0.4], ["KEYWORDS_LOOSE_MATCH", "ENABLED", 0.5], ["PRODUCT_SUBSTITUTES", "ENABLED", 0.5], ["PRODUCT_COMPLEMENTS", "PAUSED", 0.5]];
+    const addThemes = (amazon, names = THEMES) => names.forEach((matchType) => amazon.targets.push({ targetId: `auto-${matchType}`, campaignId: "campaigns-1", adGroupId: "adGroups-0", negative: false, state: "ENABLED", targetType: "THEME", targetDetails: { themeTarget: { matchType } }, bid: { currencyCode: "USD", bid: 0.5 } }));
+
+    it("sets the bids and states of the groups Amazon makes", async () => {
+      const { amazon, control, created, store, changes, prepare, who } = setupCampaigns();
+      const { changeId } = await prepare(automatic());
+      expect(store.rows[0].plan).toMatchObject({ isAutomatic: true, adGroups: [{ keywords: [], automaticGroups: [{ group: "CLOSE_MATCH", bidCents: 40, state: "ENABLED" }, { group: "LOOSE_MATCH", bidCents: null, state: "ENABLED" }, { group: "SUBSTITUTES" }, { group: "COMPLEMENTS", state: "PAUSED" }] }] });
+      // Amazon makes the groups a little later than the ad group.
+      control.onWait = () => { if (!amazon.targets.some(({ targetId }) => targetId.startsWith("auto-"))) addThemes(amazon); };
+      expect(await changes.confirm({ ...who, id: changeId })).toMatchObject({ status: "applied" });
+      expect(created[0][1]).toMatchObject({ state: "PAUSED", autoCreationSettings: { autoCreateTargets: true } });
+      expect(created.map(([kind]) => kind)).toEqual(["campaigns", "adGroups", "ads", "targets"]);
+      expect(groupsOf(amazon)).toEqual(planned);
+      // Only what differs from what Amazon made is sent.
+      expect(control.updated.map(({ targetId }) => targetId)).toEqual(["auto-KEYWORDS_CLOSE_MATCH", "auto-PRODUCT_COMPLEMENTS"]);
+      const { bids } = await changes.describe(who);
+      expect(bids.targets.filter(({ isAutomatic }) => isAutomatic).map(({ name }) => name)).toEqual(["Close match", "Loose match", "Substitutes", "Complements"]);
+      await expect(changes.prepare({ ...who, campaignId: "campaigns-1", adGroupId: "adGroups-0", field: "new_target", keyword: "counselor gift", matchType: "EXACT", value: 50 })).rejects.toThrow(/automatic campaign/);
+    });
+    it("leaves groups that are late to Finish, which makes only the missing ones", async () => {
+      const { amazon, created, changes, prepare, who } = setupCampaigns();
+      const { changeId } = await prepare(automatic());
+      const first = await changes.confirm({ ...who, id: changeId });
+      expect(first).toMatchObject({ status: "failed", message: 'The campaign is on Amazon, paused, but not complete. Amazon has not made all automatic groups in "Main" yet. Wait a few minutes, then press Finish.' });
+      addThemes(amazon, THEMES.slice(0, 2));
+      const before = created.length;
+      expect(await changes.finishCampaign({ ...who, id: changeId })).toMatchObject({ status: "applied" });
+      expect(created.slice(before).map(([, { targetType, targetDetails }]) => [targetType, targetDetails.themeTarget.matchType])).toEqual([["THEME", "PRODUCT_SUBSTITUTES"], ["THEME", "PRODUCT_COMPLEMENTS"]]);
+      expect(groupsOf(amazon)).toEqual(planned);
+    });
+    it("says which group Amazon refused", async () => {
+      const { amazon, control, changes, prepare, who } = setupCampaigns({ fail: (kind, item) => (item.targetId === "auto-KEYWORDS_CLOSE_MATCH" ? "Bid too low" : null) });
+      const { changeId } = await prepare(automatic());
+      control.onWait = () => { if (amazon.targets.length < 2) addThemes(amazon); };
+      expect((await changes.confirm({ ...who, id: changeId })).message).toBe('The campaign is on Amazon, paused, but not complete. Automatic group close match in "Main": Bid too low.');
+    });
+    it("refuses a plan that mixes targeting or goes over the highest bid", async () => {
+      const { store, prepare } = setupCampaigns();
+      const all = ["CLOSE_MATCH", "LOOSE_MATCH", "SUBSTITUTES", "COMPLEMENTS"].map((name) => ({ group: name, state: "PAUSED" }));
+      for (const [plan, reason] of [
+        [automatic({ keywords: group.keywords }), /no keywords of its own/], [wanted({}, { automaticGroups: [] }), /Only a campaign with/], [automatic({}, { targeting: "BOTH" }), /MANUAL or AUTOMATIC/], [automatic({ automaticGroups: all }), /at least one/],
+        [automatic({ automaticGroups: [{ group: "GIFTS" }] }), /CLOSE_MATCH/], [automatic({ automaticGroups: [all[0], all[0]] }), /there twice/], [automatic({ automaticGroups: [{ group: "CLOSE_MATCH", bidCents: 1 }] }), /bid from/], [automatic({ automaticGroups: [{ group: "CLOSE_MATCH", state: "ARCHIVED" }] }), /ENABLED or PAUSED/],
+      ]) await expect(prepare(plan)).rejects.toThrow(reason);
+      store.getLimits = async () => ({ limitCents: 1000, maxBidCents: 60 });
+      await expect(prepare(automatic({ automaticGroups: [{ group: "LOOSE_MATCH", bidCents: 70 }] }))).rejects.toThrow(/highest bid/);
+    });
   });
   it("says what is missing, and finishes without making anything twice", async () => {
     const { created, control, store, changes, prepare, who } = setupCampaigns({ fail: (kind, item) => (kind === "ads" ? "Product is not eligible" : item.targetDetails?.keywordTarget.matchType === "EXACT" ? "Blocked word" : null) });

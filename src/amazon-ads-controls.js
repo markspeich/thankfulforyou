@@ -28,6 +28,11 @@ const SHORT_STRATEGIES = { SALES_DOWN_ONLY: "Down only", SALES_UP_AND_DOWN: "Up 
 const PLACEMENTS = { TOP_OF_SEARCH: "Top of search", REST_OF_SEARCH: "Rest of search", PRODUCT_PAGE: "Product pages" };
 const MATCHES = { BROAD: "Broad match", PHRASE: "Phrase match", EXACT: "Exact match" };
 const TARGETS = { ...MATCHES, PRODUCT: "Product", SIMILAR: "Similar products" };
+// What Amazon aims at by itself in an automatic campaign, and what each group means.
+const AUTOMATIC = {
+  CLOSE_MATCH: ["Close match", "Searches close to the product"], LOOSE_MATCH: ["Loose match", "Searches loosely related to it"],
+  SUBSTITUTES: ["Substitutes", "Pages of similar products"], COMPLEMENTS: ["Complements", "Pages of products that go with it"],
+};
 const isNewCampaign = ({ field }) => field === "new_campaign";
 // Amazon has the campaign, but not everything that belongs in it.
 const isIncomplete = (change) => isNewCampaign(change) && change.status === "failed" && !change.campaignId.startsWith("new:");
@@ -170,13 +175,16 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   /** The whole campaign, as it will be made on Amazon. */
   function planFacts({ plan }) {
     const list = (caption, heads, rows) => `<table class="ads-facts ads-plan-list"><caption>${escapeHtml(caption)}</caption><thead><tr>${heads.map((head) => `<th scope="col">${head}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td>${escapeHtml(value)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    const bidOf = ({ defaultBidCents }, { bidCents }) => (bidCents === null ? `${money(defaultBidCents)} (default bid)` : money(bidCents));
     const placements = plan.placementAdjustments.filter(({ percent }) => percent);
     return `${factTable("New campaign", [
-      ["Campaign", plan.name], ["Daily budget", money(plan.budgetCents), true], ["Starts", "Paused"], ["Bidding", STRATEGIES[plan.bidStrategy]],
+      ["Campaign", plan.name], ["Daily budget", money(plan.budgetCents), true], ["Starts", "Paused"], ...(plan.isAutomatic ? [["Targeting", "Automatic. Amazon picks the searches and products."]] : []), ["Bidding", STRATEGIES[plan.bidStrategy]],
       ...placements.map(({ placement, percent }) => [`Bids for ${PLACEMENTS[placement].toLowerCase()}`, `Up to ${percent}% higher`]),
     ])}${plan.adGroups.map((group) => `<section class="ads-plan-group"><h3>Ad group: ${escapeHtml(group.name)}</h3>
       ${list(count(group.products.length, "product"), ["Product", "SKU"], group.products.map(({ title, sku }) => [title, sku]))}
-      ${list(count(group.keywords.length, "keyword"), ["Keyword", "Type", "Bid"], group.keywords.map(({ keyword, matchType, bidCents }) => [keyword, MATCHES[matchType], bidCents === null ? `${money(group.defaultBidCents)} (default bid)` : money(bidCents)]))}
+      ${plan.isAutomatic
+        ? list("Automatic targeting", ["Group", "Shows the ad for", "Bid"], group.automaticGroups.map((entry) => [...AUTOMATIC[entry.group], entry.state === "PAUSED" ? "Off" : bidOf(group, entry)]))
+        : list(count(group.keywords.length, "keyword"), ["Keyword", "Type", "Bid"], group.keywords.map((entry) => [entry.keyword, MATCHES[entry.matchType], bidOf(group, entry)]))}
       ${group.negatives.length ? list(count(group.negatives.length, "negative keyword"), ["Blocked search", "Type"], group.negatives.map(({ keyword, matchType }) => [keyword, MATCHES[matchType]])) : ""}</section>`).join("")}`;
   }
   /** The review of a new campaign, or of the rest of one that is not complete. */
@@ -186,7 +194,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     openDialog(isRest ? "Finish this campaign on Amazon?" : "Create this campaign on Amazon?", `${isRest && change.message ? `<p class="catalog-error">${escapeHtml(change.message)}</p>` : ""}${planFacts(change)}${reasonOf(change)}
       <p>${isRest ? "The app sends only what Amazon does not have yet. " : ""}The campaign is paused, so it spends nothing until you restart it.</p>`, isRest ? "Confirm and finish" : "Confirm and create", `[data-change="${id}"]`, async (_, close) => {
       close({ focus: false });
-      const result = await run({ title: isRest ? "Finishing Campaign" : "Creating Campaign", description: "Sending the campaign, its products, and its keywords to Amazon. Keep this page open.", progressLabel: "Sending to Amazon...", failure: "Unable to create the campaign.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: isRest ? "finishCampaign" : "confirmChange", id, confirmed: true });
+      const result = await run({ title: isRest ? "Finishing Campaign" : "Creating Campaign", description: "Sending the campaign and everything in it to Amazon. Keep this page open.", progressLabel: "Sending to Amazon...", failure: "Unable to create the campaign.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: isRest ? "finishCampaign" : "confirmChange", id, confirmed: true });
       if (!result) return;
       take(result);
       message = result.status === "applied" ? `${campaign} is on Amazon, paused. Press Restart beside it when you want it to run.` : "";
@@ -251,9 +259,9 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     ])}${month ? factTable(field === "negative" ? "Searches with these words, last 30 days" : "Last 30 days", metrics(month).map(([label, value, full]) => [full || label, value])) : ""}</div>`;
   }
 
-  const planSummary = ({ adGroups }) => {
+  const planSummary = ({ adGroups, isAutomatic }) => {
     const total = (list) => adGroups.reduce((sum, group) => sum + group[list].length, 0);
-    return [count(adGroups.length, "ad group"), count(total("products"), "product"), count(total("keywords"), "keyword"), ...(total("negatives") ? [count(total("negatives"), "negative keyword")] : [])].join(", ");
+    return [count(adGroups.length, "ad group"), count(total("products"), "product"), isAutomatic ? "automatic targeting" : count(total("keywords"), "keyword"), ...(total("negatives") ? [count(total("negatives"), "negative keyword")] : [])].join(", ");
   };
   const canSend = (change) => controls.canConfirm && !controls.limits?.isStopped && !change.moved && !change.problem;
   /** What can't be sent comes first, then what needs a closer look, then the rest by campaign. */

@@ -299,6 +299,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
   /** Compares one change with what Amazon has now. Gives what is saved for review. */
   function checkLine({ current, changes, limits, line: { campaignId, itemId, field, value } }) {
     const item = requireItem(current, { campaignId, itemId, field });
+    if (field === "new_target" && current.bids.targets.some(({ adGroupId, isAutomatic }) => isAutomatic && adGroupId === item.group.id)) throw refuse(422, "This is an automatic campaign, where Amazon picks the searches and products. Add it to another campaign.");
     if (field === "new_target" && item.added) throw refuse(422, item.added.state === "PAUSED" ? "This ad group has it already, paused. Restart it instead." : "This ad group has it already.");
     if (field === "negative" && item.value === value) throw refuse(422, value === "ADDED" ? "Amazon already has this negative keyword there." : "Amazon does not list this negative keyword there.");
     if (item.value === value) throw refuse(422, "Amazon already has this value, so there is nothing to change.");

@@ -97,6 +97,6 @@ export function requireWithinLimits({ field, before, after, limits }) {
 /** The same for everything in a new campaign. */
 export function requirePlanWithinLimits(plan, limits) {
   requireWithinLimits({ field: "budget", before: null, after: plan.budgetCents, limits });
-  const bids = plan.adGroups.flatMap(({ defaultBidCents, keywords }) => [defaultBidCents, ...keywords.map(({ bidCents }) => bidCents ?? 0)]);
+  const bids = plan.adGroups.flatMap(({ defaultBidCents, keywords, automaticGroups = [] }) => [defaultBidCents, ...[...keywords, ...automaticGroups].map(({ bidCents }) => bidCents ?? 0)]);
   requireWithinLimits({ field: "bid", before: null, after: Math.max(...bids), limits });
 }
