@@ -320,13 +320,14 @@ test("manages fixed SVG designs from the Fixed Designs workspace", async ({ page
     "Campaigns",
     "Search terms",
     "Sales by listing",
+    "Search positions",
     "Ad changes",
   ]);
   await expect(
     page.locator(".workspace-nav .workspace-nav-item:not(.workspace-nav-item-logout)").evaluateAll((buttons) => (
       buttons.map((button) => Math.round(button.getBoundingClientRect().height))
     )),
-  ).resolves.toEqual(Array(16).fill(46));
+  ).resolves.toEqual(Array(17).fill(46));
 
   await page.getByRole("button", { name: "Fixed Designs", exact: true }).click();
   await expect(page).toHaveURL(/\/fixed-designs$/);

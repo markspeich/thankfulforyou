@@ -17,7 +17,7 @@ export const WORKSPACE_ROUTE_SEGMENTS = Object.freeze({
 });
 
 /** The pages of the Amazon Ads section, by the part of the address after /amazon-ads. */
-export const AMAZON_ADS_PAGES = Object.freeze({ dashboard: "Ads dashboard", "": "Campaigns", "search-terms": "Search terms", sales: "Sales by listing", changes: "Ad changes" });
+export const AMAZON_ADS_PAGES = Object.freeze({ dashboard: "Ads dashboard", "": "Campaigns", "search-terms": "Search terms", sales: "Sales by listing", positions: "Search positions", changes: "Ad changes" });
 
 /** The name of an Amazon Ads page as its address has it. An address that is not known opens Campaigns. */
 export function readAmazonAdsPage(itemId) {

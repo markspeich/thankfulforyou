@@ -1,6 +1,7 @@
 import { fetchAmazonAds, runAmazonAdsAction } from "./amazon-ads-api.js";
 import { createAmazonAdsControls, isBlocked, readNegative } from "./amazon-ads-controls.js";
 import { createAmazonAdsDashboard } from "./amazon-ads-dashboard.js";
+import { createAmazonAdsPositions } from "./amazon-ads-positions.js";
 import { createAmazonAdsSales } from "./amazon-ads-sales.js";
 import { AMAZON_ADS_PAGES, readAmazonAdsPage } from "./app-routes.js";
 import { createPhotoViewer } from "./photo-viewer.js";
@@ -83,6 +84,9 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   const sales = createAmazonAdsSales(ownRequests);
   // Everything on the dashboard is saved in the app, so it works while Amazon does not answer.
   const dashboard = createAmazonAdsDashboard({ ...ownRequests, run: (...options) => run(...options) });
+  // Also saved in the app. Amazon's own sign-in has no part in it.
+  const positions = createAmazonAdsPositions({ ...ownRequests, run: (...options) => run(...options) });
+  const loadPositions = (options) => { if (page === "positions" && ["connected", "reconnect_required"].includes(data?.state)) void positions.load(options); };
   const loadDashboard = () => { if (page === "dashboard" && ["connected", "reconnect_required"].includes(data?.state)) void dashboard.load(); };
   const loadSales = (options) => { if (page === "sales" && data?.state === "connected" && data.periods) void sales.load({ from: period().startDate, to: period().endDate }, options); };
 
@@ -136,7 +140,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     }
     render();
     scheduleCheck();
-    if (!loadError) { loadSales({ fresh: true }); loadDashboard(); }
+    if (!loadError) { loadSales({ fresh: true }); loadDashboard(); loadPositions({ fresh: true }); }
     if (data?.state === "connected") await loadControls();
   }
 
@@ -404,6 +408,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   /** What a page shows once an ads account is connected. */
   function results() {
     if (page === "dashboard") return '<div class="ads-dashboard" data-dashboard></div>';
+    if (page === "positions") return '<div class="ads-positions" data-positions></div>';
     if (page === "changes") return data.state === "connected" ? `${controls.waiting()}${controls.limit({ hasButtons: true })}${controls.log()}` : "";
     if (data.periods) return `${periodBar()}${RESULT_PAGES[page]()}`;
     return data.state === "connected" && !data.pending ? '<p class="catalog-empty">No results yet. Use Refresh to ask Amazon for the last 30 days.</p>' : "";
@@ -412,7 +417,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   function render() {
     const connected = data?.state === "connected";
     // The change log and the dashboard do not use the report that Refresh asks for.
-    const usesReport = !["changes", "dashboard"].includes(page);
+    const usesReport = !["changes", "dashboard", "positions"].includes(page);
     const isReport = ["", "search-terms"].includes(page);
     const status = !connected || !isReport ? "" : data.fetchedAt ? ` Updated ${escapeHtml(formatTime(data.fetchedAt))}.` : "";
     const body = !data ? (loadError ? '<button type="button" class="catalog-button ads-retry" data-action="reload">Try again</button>' : '<p class="catalog-empty" role="status">Loading Amazon Ads...</p>')
@@ -421,7 +426,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
           : data.state === "choose_account" ? accountCard()
             : `${data.state === "reconnect_required" ? connectCard("Connect Amazon Ads again", "Amazon stopped accepting the saved sign-in. Earlier results stay here.") : ""}${results()}`;
     const canChange = ["", "changes"].includes(page);
-    const problems = [connectionProblem, loadError || (connected && page !== "dashboard" ? data.error : "")].filter(Boolean);
+    const problems = [connectionProblem, loadError || (connected && !["dashboard", "positions"].includes(page) ? data.error : "")].filter(Boolean);
     // New numbers can arrive while the campaign menu is open.
     const isMenuOpen = view.querySelector("[data-campaign-menu]")?.open;
     const focusedBox = document.activeElement?.dataset?.termCampaign;
@@ -434,6 +439,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     if (isNameFocused) view.querySelector("h1").focus({ preventScroll: true });
     onWaiting(active && connected ? controls.waitingCount() : 0);
     if (page === "dashboard") { dashboard.render(); return; }
+    if (page === "positions") { positions.render(); return; }
     if (!data?.periods || !["connected", "reconnect_required"].includes(data.state)) return;
     if (page === "") renderPicked();
     if (page === "search-terms") {
@@ -505,14 +511,15 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       if (isSwitch) controls.clearMessage();
       if (isSwitch || !isLoading) render();
       if (isSwitch) view.scrollTop = 0;
-      if (isLoading) { if (isSwitch) { loadSales(); loadDashboard(); } return; }
+      if (isLoading) { if (isSwitch) { loadSales(); loadDashboard(); loadPositions(); } return; }
       if (!isSwitch || !data) { await load(); return; }
       loadSales();
       loadDashboard();
+      loadPositions();
       // Someone may have prepared a change since the section was opened.
       if (page === "changes" && data.state === "connected") await loadControls();
     },
     close() { active = false; photoViewer.close(); onWaiting(0); connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); render(); },
+    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); positions.reset(); render(); },
   };
 }

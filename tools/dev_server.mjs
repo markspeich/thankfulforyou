@@ -197,6 +197,7 @@ const server = createServer(async (request, response) => {
     || requestUrl.pathname === "/api/cron/sync-sales-metrics"
     || requestUrl.pathname === "/api/cron/refresh-listings"
     || requestUrl.pathname === "/api/cron/refresh-amazon-ads"
+    || requestUrl.pathname === "/api/cron/check-search-positions"
     || requestUrl.pathname === "/api/dashboard-metrics"
   ) {
     const requestId = randomUUID();
@@ -235,6 +236,7 @@ const server = createServer(async (request, response) => {
         "/api/cron/sync-sales-metrics": "../api/cron/sync-sales-metrics.js",
         "/api/cron/refresh-listings": "../api/cron/refresh-listings.js",
         "/api/cron/refresh-amazon-ads": "../api/cron/refresh-amazon-ads.js",
+        "/api/cron/check-search-positions": "../api/cron/check-search-positions.js",
         "/api/dashboard-metrics": "../api/dashboard-metrics.js",
       };
       const modulePath = modulePathByPathname[requestUrl.pathname];

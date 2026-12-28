@@ -36,6 +36,8 @@ const CHANGE_ACTIONS = {
 const READ_ACTIONS = {
   history: async (service, workspaceId, { kind, from, to, campaignId, adGroupId, totals, offset }) => ({ history: await service.readHistory({ workspaceId, kind, from, to, campaignId, adGroupId, totals, offset }) }),
   salesByListing: async (service, workspaceId, { from, to, by, listing, offset }) => ({ salesByListing: await service.readSalesByListing({ workspaceId, from, to, by, listing, offset }) }),
+  searchPositions: async (service, workspaceId, { runId }, _lookup, { userId }) => ({ searchPositions: await service.searchPositions().read({ workspaceId, userId, runId }) }),
+  searchPositionHistory: async (service, workspaceId, { keyword, listing, from, to, offset }) => ({ searchPositionHistory: await service.searchPositions().readHistory({ workspaceId, keyword, listing, from, to, offset }) }),
   products: async (service, workspaceId) => ({ products: await service.listProducts({ workspaceId }) }),
   advertised: async (service, workspaceId) => ({ advertised: await service.listAdvertised({ workspaceId }) }),
   keywordIdeas: async (service, workspaceId, { asins, campaignId, adGroupId }) => ({ keywordIdeas: await service.changes().keywordIdeas({ workspaceId, asins, campaignId, adGroupId }) }),
@@ -43,7 +45,13 @@ const READ_ACTIONS = {
   listings: (service, workspaceId, { sku }, lookup) => (sku === undefined ? lookup().list({ workspaceId }) : lookup().read({ sku })),
 };
 
-// All a Claude's key can do besides reading. Sending a change to Amazon, the limits, the stop switch,
+// The list of keywords to look up in Amazon's search. It changes nothing on Amazon, and a cap limits what it can cost.
+const KEYWORD_ACTIONS = {
+  addSearchKeywords: async (service, who, { keywords }) => ({ searchKeywords: await service.searchPositions().addKeywords({ ...who, keywords }) }),
+  removeSearchKeywords: async (service, who, { keywords }) => ({ searchKeywords: await service.searchPositions().removeKeywords({ ...who, keywords }) }),
+};
+
+// All a Claude's key can do with the ads besides reading. Sending a change to Amazon, the limits, the stop switch,
 // and the connection are not here, so a key can never reach them.
 const onlyChange = ({ changeId, controls }) => ({ change: controls.changes.find(({ id }) => id === changeId) });
 const AGENT_ACTIONS = {
@@ -94,14 +102,16 @@ export function createAmazonAdsHandler({ env = process.env, resolveAuth = create
       const answer = (view) => res.status(200).json({ ...view, ...(view.state === "not_configured" ? { returnUrl: redirectUri } : {}) });
       if (req.method === "GET") return answer(await service.describe({ workspaceId }));
       const body = readBody(req);
-      if (Object.hasOwn(READ_ACTIONS, body.action ?? "")) return res.status(200).json(await READ_ACTIONS[body.action](service, workspaceId, body, createLookup));
+      if (Object.hasOwn(READ_ACTIONS, body.action ?? "")) return res.status(200).json(await READ_ACTIONS[body.action](service, workspaceId, body, createLookup, { userId }));
+      if (Object.hasOwn(KEYWORD_ACTIONS, body.action ?? "")) return res.status(200).json(await KEYWORD_ACTIONS[body.action](service, { workspaceId, userId, agentId }, body));
       if (agentId) {
         const action = Object.hasOwn(AGENT_ACTIONS, body.action) ? AGENT_ACTIONS[body.action] : null;
-        if (!action) throw new AmazonAdsError("This key can only read the ads and prepare or discard its own changes. A person confirms changes in the app.", { statusCode: 403 });
+        if (!action) throw new AmazonAdsError("This key can only read the ads, prepare or discard its own changes, and add or remove tracked search keywords. A person confirms changes in the app.", { statusCode: 403 });
         return res.status(200).json(await action(service.changes(), { workspaceId, userId, agentId }, body));
       }
       if (body.action === "dashboard") return res.status(200).json({ dashboard: await service.readDashboard({ workspaceId, userId }) });
       if (body.action === "setTargetAcos") return res.status(200).json({ target: await service.setTargetAcos({ workspaceId, userId, percent: body.percent, current: body.current }) });
+      if (body.action === "setSearchSettings") return res.status(200).json({ searchPositions: await service.searchPositions().setSettings({ workspaceId, userId, cap: body.cap, weeklyOn: body.weeklyOn, current: body.current }) });
       if (body.action === "refresh") return answer(await service.start({ workspaceId }));
       if (body.action === "check") return answer(await service.collect({ workspaceId }));
       const change = CHANGE_ACTIONS[body.action];

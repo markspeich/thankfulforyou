@@ -1165,3 +1165,137 @@ test("shows each listing's main image, which opens large", async ({ page }, test
   await expect(page.getByRole("button", { name: "Dashboard", exact: true })).not.toBeInViewport();
   await sales.getByRole("row").nth(2).screenshot({ path: testInfo.outputPath("pictures-phone.png") });
 });
+
+const positionRow = (keyword, values = {}) => ({ keyword, status: "checked", message: null, checkedAt: "2027-01-04T12:10:00Z", normalCount: 97, adCount: 20, hasPrevious: true, isTracked: true, addedBy: "Marketing", addedAt: null, listings: [], ...values });
+const positionListing = (values) => ({ asin: "B0H5TJYK3D", sku: "4569116470", title: "Custom Badge Reel <Personalized>", normal: null, normalOverall: null, ad: null, adOverall: null, previousNormal: null, previousAd: null, ...values });
+const positions = (values = {}) => ({
+  isConfigured: true, problem: null, canSet: true, cap: 800, weeklyOn: true, trackedCount: 34, leftOut: [], weeklyCostMicros: 51_000, nextCheckAt: "2099-01-11T12:00:00Z", open: null,
+  runs: [{ id: "r2", isFirst: false, keywordCount: 33, startedAt: "2027-01-04T12:05:00Z", finishedAt: "2027-01-04T12:15:00Z" }, { id: "r1", isFirst: true, keywordCount: 33, startedAt: "2026-12-29T12:05:00Z", finishedAt: "2026-12-29T12:15:00Z" }],
+  rows: [
+    positionRow("custom badge reels", { listings: [positionListing({ normal: 4, normalOverall: 8, previousNormal: 9 }), positionListing({ asin: "B2", sku: "COW", title: "Cow Badge Reel", normal: 26, ad: 3, previousNormal: 20, previousAd: 5 })] }),
+    positionRow("nurse gifts", { status: "failed", message: "DataForSEO could not finish this search.", checkedAt: null }),
+    positionRow("pharmacy lanyard", { addedBy: "Marketing", hasPrevious: false }),
+    positionRow("rn badge", { listings: [positionListing({ ad: 17, previousNormal: 60 })] }),
+    positionRow("new idea", { status: "new", addedBy: "Mark", checkedAt: null, normalCount: null, hasPrevious: false }),
+    ...Array.from({ length: 30 }, (_, index) => positionRow(`quiet word ${index}`)),
+  ], ...values,
+});
+const positionHistory = (route) => route.fulfill({ json: { searchPositionHistory: { count: 2, rows: [{ keyword: "custom badge reels", checkedAt: "2027-01-04T12:10:00Z", normalCount: 97, adCount: 20, positions: [positionListing({ normal: 4 })] }, { keyword: "custom badge reels", checkedAt: "2026-12-29T12:10:00Z", normalCount: 96, adCount: 20, positions: [] }] } } });
+
+test("shows where the listings are in Amazon's search, with earlier checks", async ({ page }, testInfo) => {
+  const posts = await openApp(page, "/listings", connected(), {
+    searchPositions: (route, { runId }) => route.fulfill({ json: { searchPositions: runId ? positions({ rows: [positionRow("older word")] }) : positions() } }),
+    searchPositionHistory: positionHistory,
+  });
+  await go(page, "Search positions");
+  await expect(page).toHaveURL(/\/amazon-ads\/positions$/);
+  await dismiss(page);
+  const table = page.getByRole("table", { name: "Search positions" });
+  const row = (keyword) => table.getByRole("row").filter({ has: page.getByRole("button", { name: keyword, exact: true }) });
+  await expect(row("custom badge reels")).toContainText("Custom Badge Reel <Personalized>SKU 4569116470, and 1 more listing#4Up 5#3Another listing#9Ad #5Jan 4, 2027");
+  await expect(row("pharmacy lanyard")).toContainText("Added by MarketingNot in the first 97Not checked");
+  await expect(row("rn badge")).toContainText("Not found#17#60");
+  await expect(row("nurse gifts")).toContainText("Could not be checkedDataForSEO could not finish this search.");
+  await expect(row("new idea")).toContainText("Waits for the next check");
+  await expect(page.getByText("found for 2 of 33 keywords")).toBeVisible();
+  await expect(page.getByText(/Next check: .*costs about \$0\.05/)).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(26);
+  await page.screenshot({ path: testInfo.outputPath("positions.png") });
+  await page.getByRole("button", { name: "Show all keywords" }).click();
+  await expect(table.getByRole("row")).toHaveCount(36);
+  await page.getByRole("button", { name: "Not found", exact: true }).click();
+  await expect(table.getByRole("row")).toHaveCount(26);
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search keywords and listings" }).fill("cow");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(page.getByRole("searchbox", { name: "Search keywords and listings" })).toBeFocused();
+  await page.getByRole("button", { name: "custom badge reels" }).click();
+  const checks = page.getByRole("table", { name: "Checks of custom badge reels" });
+  await expect(checks.getByRole("row")).toHaveCount(3);
+  await expect(checks).toContainText("Dec 29, 2026Not in the first 96");
+  await expect(page.getByRole("button", { name: "Remove this keyword" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("history.png") });
+  await page.getByRole("searchbox", { name: "Search keywords and listings" }).fill("");
+  await page.getByRole("combobox", { name: "Check" }).selectOption("r1");
+  await expect(page.getByRole("button", { name: "older word" })).toBeVisible();
+  expect(posts.filter(({ action }) => action === "searchPositions").map(({ runId }) => runId)).toEqual([undefined, "r1"]);
+});
+
+test("adds and removes keywords, and saves the limit and the weekly checks", async ({ page }, testInfo) => {
+  let view = positions({ weeklyOn: false, nextCheckAt: null });
+  let release;
+  const posts = await openApp(page, "/amazon-ads/positions", connected(), {
+    searchPositions: (route) => route.fulfill({ json: { searchPositions: view } }), searchPositionHistory: positionHistory,
+    addSearchKeywords: async (route, { keywords }) => {
+      if (keywords[0] === "fails") return route.fulfill({ status: 500, json: { error: "The database is busy." } });
+      await new Promise((resolve) => { release = resolve; });
+      view = { ...view, trackedCount: 35, rows: [positionRow("cow lanyard", { status: "new", addedBy: "Mark" }), ...view.rows] };
+      return route.fulfill({ json: { searchKeywords: { trackedCount: 35, cap: 35, results: [{ keyword: "cow lanyard", result: "added" }, { keyword: "too much", result: "refused", problem: "The list is full: it can hold 35 keywords." }] } } });
+    },
+    removeSearchKeywords: (route) => { view = { ...view, rows: view.rows.slice(1) }; return route.fulfill({ json: { searchKeywords: { results: [{ keyword: "cow lanyard", result: "removed" }] } } }); },
+    setSearchSettings: (route, body) => { view = { ...view, ...(body.cap ? { cap: body.cap } : { weeklyOn: body.weeklyOn, nextCheckAt: "2099-01-11T12:00:00Z" }) }; return route.fulfill({ json: { searchPositions: view } }); },
+  });
+  const box = page.getByRole("textbox", { name: "Keywords to add" });
+  const add = page.getByRole("button", { name: "Add keywords" });
+  await add.click();
+  await expect(page.getByText("Enter at least one keyword.")).toBeVisible();
+  await box.fill("fails");
+  await add.click();
+  await expect(page.getByRole("dialog")).toContainText("The database is busy.");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).last().click();
+  await expect(box).toHaveValue("fails");
+  await box.fill("Cow  Lanyard\ntoo much");
+  await add.click();
+  await expect(page.getByRole("dialog")).toContainText("Adding 2 keywords to the list.");
+  await expect.poll(() => typeof release).toBe("function");
+  release();
+  await expect(page.getByText("1 keyword added, 1 not added. The list now has 35 of at most 35.")).toBeVisible();
+  await expect(page.getByText("too much: The list is full")).toBeVisible();
+  await expect(box).toHaveValue("too much");
+  await page.screenshot({ path: testInfo.outputPath("added.png"), fullPage: true });
+  await page.getByRole("button", { name: "cow lanyard" }).click();
+  await page.getByRole("button", { name: "Remove this keyword" }).click();
+  await expect(page.getByRole("button", { name: "cow lanyard" })).toHaveCount(0);
+  await expect(page.getByText("Weekly checks are off.")).toBeVisible();
+  await page.getByRole("button", { name: "Start weekly checks" }).click();
+  await expect(page.getByRole("button", { name: "Stop weekly checks" })).toBeFocused();
+  const cap = page.getByRole("textbox", { name: "Most keywords to check" });
+  await cap.fill("9000");
+  await cap.press("Enter");
+  await expect(page.getByText("Enter a whole number from 1 to 5,000.")).toBeVisible();
+  await cap.fill("1,000");
+  await cap.press("Enter");
+  await expect(cap).toHaveValue("1000");
+  expect(posts.filter(({ action }) => /SearchKeywords|SearchSettings/.test(action)).map(({ accessToken: _, ...body }) => body)).toEqual([
+    { action: "addSearchKeywords", keywords: ["fails"] }, { action: "addSearchKeywords", keywords: ["cow lanyard", "too much"] }, { action: "removeSearchKeywords", keywords: ["cow lanyard"] },
+    { action: "setSearchSettings", weeklyOn: true }, { action: "setSearchSettings", cap: 1000, current: 800 },
+  ]);
+});
+
+test("says why checks stopped or what is left out, and search positions fit a phone", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let fails = true;
+  let empty = false;
+  await openApp(page, "/amazon-ads/positions", connected(), {
+    searchPositionHistory: positionHistory,
+    searchPositions: (route) => (fails ? route.fulfill({ status: 500, json: { error: "Unable to read." } }) : empty ? route.fulfill({ json: { searchPositions: positions({ rows: [], runs: [], trackedCount: 0, weeklyOn: false }) } }) : route.fulfill({ json: { searchPositions: positions({ canSet: false, problem: "DataForSEO has $0.10 left.", leftOut: ["rare word"], open: { startedAt: "2027-01-04T12:05:00Z", keywordCount: 33, doneCount: 12 } }) } })),
+  });
+  await expect(page.getByText("The search positions could not be read. Unable to read.")).toBeVisible();
+  fails = false;
+  empty = true;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("The list is empty. Checks start once it has keywords.")).toBeVisible();
+  await expect(page.getByText("No keywords yet.")).toBeVisible();
+  empty = false;
+  await page.getByRole("button", { name: "Refresh the page" }).click();
+  await expect(page.getByText("The last try to check stopped. DataForSEO has $0.10 left.")).toBeVisible();
+  await expect(page.getByText(/the 1 keyword added last is not checked: rare word/)).toBeVisible();
+  await expect(page.getByText("A check is running: 12 of 33 keywords done.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /weekly checks/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "custom badge reels" }).click();
+  await expect(page.getByRole("table", { name: "Checks of custom badge reels" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.screenshot({ path: testInfo.outputPath("phone.png") });
+  await page.getByRole("button", { name: "custom badge reels" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("phone-table.png") });
+});

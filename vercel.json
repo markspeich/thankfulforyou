@@ -58,6 +58,10 @@
     {
       "path": "/api/cron/refresh-amazon-ads",
       "schedule": "45 * * * *"
+    },
+    {
+      "path": "/api/cron/check-search-positions",
+      "schedule": "5-55/10 * * * *"
     }
   ],
   "functions": {
@@ -71,6 +75,9 @@
       "maxDuration": 300
     },
     "api/cron/refresh-amazon-ads.js": {
+      "maxDuration": 300
+    },
+    "api/cron/check-search-positions.js": {
       "maxDuration": 300
     },
     "api/etsy-connection.js": {

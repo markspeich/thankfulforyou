@@ -8,6 +8,7 @@ import { createAmazonAdsHistory } from "./amazon-ads-history.js";
 import { createSalesByListing } from "./amazon-sales-by-listing.js";
 import { createSalesByListingStore } from "./amazon-sales-by-listing-store.js";
 import { createAmazonAdsStore } from "./amazon-ads-store.js";
+import { createSearchPositions } from "./search-positions.js";
 
 // Amazon asks apps to check a report at most once a minute.
 const CHECK_INTERVAL_MS = 55_000;
@@ -16,7 +17,7 @@ const REPORT_KINDS = ["campaigns", "searchTerms"];
 // Results per keyword are extra: without them, the rest of the page still updates.
 const TARGET_WAIT_MS = 30 * 60 * 1000;
 
-export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, salesStore, alert, findListings, now = () => new Date() } = {}) {
+export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, salesStore, alert, findListings, searchOptions = {}, now = () => new Date() } = {}) {
   const configured = () => hasAmazonAdsConfig(env);
 
   const toAccount = ({ id, name }) => ({ id, name });
@@ -180,6 +181,11 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       return advertisedProducts({ campaigns, adGroups, ads });
     },
     configured, describe, start, collect,
+    /** Where the listings show up in Amazon's search, checked by DataForSEO. */
+    searchPositions: () => createSearchPositions({
+      env, now, changeStore: changeStore || createAmazonAdsChangeStore(),
+      readListings: async ({ workspaceId }) => (await (salesStore || createSalesByListingStore()).getListings({ workspaceId })).amazonListings, ...searchOptions,
+    }),
     changes: () => createAmazonAdsChangeService({ readAccount, client, alert, findListings, now, ...(changeStore ? { store: changeStore } : {}) }),
     authorizeUrl: ({ redirectUri, state }) => client.buildAuthorizeUrl({ redirectUri, state }),
     async connect({ workspaceId, userId, code, redirectUri }) {
