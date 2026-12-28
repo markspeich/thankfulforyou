@@ -17,13 +17,15 @@ const MAX_ACCOUNT_PAGES = 10;
 const MAX_LIST_PAGES = 10;
 // Waits between tries when Amazon says there are too many requests. Only reads are repeated.
 const BUSY_WAITS_MS = [1_000, 3_000];
+// Amazon takes only a few new reports at a time (seen December 28, 2026).
+const REPORT_WAITS_MS = [5_000, 15_000];
 const MAX_BUSY_WAIT_MS = 30_000;
 // Amazon allows few suggested bids at a time, and refuses larger requests more often.
 const SUGGESTION_WAITS_MS = [3_000, 6_000, 12_000, 20_000];
 const SUGGESTION_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
 
 export class AmazonAdsError extends Error {
-  constructor(message, { statusCode = 502, reconnect = false, uncertain = false, refused = false } = {}) {
+  constructor(message, { statusCode = 502, reconnect = false, uncertain = false, refused = false, busy = false } = {}) {
     super(message);
     this.name = "AmazonAdsError";
     this.statusCode = statusCode;
@@ -33,6 +35,8 @@ export class AmazonAdsError extends Error {
     this.uncertain = uncertain;
     // True when Amazon turned down what was asked, so asking the same again won't help.
     this.refused = refused;
+    // True when Amazon had too many requests.
+    this.busy = busy;
   }
 }
 
@@ -94,7 +98,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     }
     const reason = payload?.message || payload?.details;
     if (response.status === 401 || response.status === 403) throw new AmazonAdsError(withReason("Amazon refused access to the ads account. Check that Amazon approved this app for the Ads API and that the person who connected it can open the ads account.", reason));
-    if (response.status === 429) throw new AmazonAdsError(withReason("Amazon Ads is limiting requests right now. Try again in a few minutes.", reason));
+    if (response.status === 429) throw new AmazonAdsError(withReason("Amazon Ads is limiting requests right now. Try again in a few minutes.", reason), { busy: true });
     throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500, refused: response.status === 400 || response.status === 422 });
   }
   // The profile is one account in the United States. The account id covers every country, and Amazon refuses to list campaigns that way.
@@ -271,7 +275,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {
         accessRequestedAccounts: [{ advertiserAccountId }],
         reports: [{ format: "CSV", periods: [{ datePeriod: { startDate, endDate } }], query: { fields } }],
-      }, {}, BUSY_WAITS_MS))).reportId;
+      }, {}, REPORT_WAITS_MS))).reportId;
     },
     async getReport({ accessToken, reportId }) {
       const report = reportFrom(await post("/adsApi/v1/retrieve/reports", accessToken, { reportIds: [reportId] }, {}, BUSY_WAITS_MS));

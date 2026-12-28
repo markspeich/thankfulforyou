@@ -100,7 +100,7 @@ export function createAmazonAdsHistory({ readAccount, client, store = createAmaz
     return job.isComplete ? null : { startDate: addDays(job.reachesBackTo, -REPORT_DAYS), endDate: addDays(job.reachesBackTo, -1) };
   }
 
-  async function advance(kind, { workspaceId, account }) {
+  async function advance(kind, { workspaceId, account, pass }) {
     const accountId = account.accountId;
     let job = await store.getJob({ workspaceId, accountId, kind });
     /** Runs one step. A refusal moves the job on; any other failure of Amazon's leaves it for the next hour. */
@@ -108,6 +108,7 @@ export function createAmazonAdsHistory({ readAccount, client, store = createAmaz
       try { job = await run(); }
       catch (error) {
         if (!(error instanceof AmazonAdsError)) throw error;
+        if (error.busy) pass.isBusy = true;
         const isLate = job.reportId && age(job.requestedAt) > REPORT_LIMIT_MS;
         job = error.refused ? refused(kind, job, error.message) : { ...job, ...(isLate ? { reportId: null, requestedAt: null } : {}), lastError: error.message };
       }
@@ -121,7 +122,7 @@ export function createAmazonAdsHistory({ readAccount, client, store = createAmaz
       });
     }
     // Twice, so a refused field name makes way for the other one right away.
-    for (let tries = 0; tries < 2 && !job.reportId; tries += 1) {
+    for (let tries = 0; tries < 2 && !job.reportId && !pass.isBusy; tries += 1) {
       const period = nextPeriod(job);
       if (!period) return;
       const { fieldChoice } = job;
@@ -135,9 +136,13 @@ export function createAmazonAdsHistory({ readAccount, client, store = createAmaz
     /** One step for each kind. One kind that fails does not stop the others. */
     async update({ workspaceId, isTimeLeft = () => true, onError = () => {} }) {
       const account = await readAccount(workspaceId);
-      for (const kind of HISTORY_KINDS) {
+      const jobs = await Promise.all(HISTORY_KINDS.map(async (kind) => ({ kind, job: await store.getJob({ workspaceId, accountId: account.accountId, kind }) })));
+      // The kind with the least history goes first, because Amazon may take only some of the new reports.
+      const reach = ({ job }) => job.reachesBackTo || (job.reportId ? "9998" : "9999");
+      const pass = { isBusy: false };
+      for (const { kind } of jobs.sort((first, second) => reach(second).localeCompare(reach(first)))) {
         if (!isTimeLeft()) return;
-        try { await advance(kind, { workspaceId, account }); } catch (error) { onError(error); }
+        try { await advance(kind, { workspaceId, account, pass }); } catch (error) { onError(error); }
       }
     },
     /** Saved results by day, or added up over the days. */

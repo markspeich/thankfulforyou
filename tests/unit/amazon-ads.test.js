@@ -725,7 +725,7 @@ describe("Amazon Ads daily history", () => {
         const result = answer(request);
         asked.push(request);
         if (result === "refused") throw new AmazonAdsError("Unknown field", { refused: true });
-        if (result === "busy") throw new AmazonAdsError("Busy");
+        if (result === "busy") throw new AmazonAdsError("Busy", { busy: true });
         return String(asked.length - 1);
       },
       getReport: async ({ reportId }) => { const result = answer(asked[reportId]); return { status: result === "failed" ? "FAILED" : result === "waiting" ? "PENDING" : "COMPLETED", urls: [reportId] }; },
@@ -770,6 +770,19 @@ describe("Amazon Ads daily history", () => {
     await run(9);
     expect(jobs.get("campaigns")).toMatchObject({ misses: 0, isComplete: false, reachesBackTo: "2026-11-28" });
     expect(store.saveDays.mock.calls.filter(([{ kind }]) => kind === "campaigns")).toHaveLength(1);
+  });
+  it("asks for nothing more in a run once Amazon is too busy, and starts with the kind that has least", async () => {
+    let left;
+    const { run, asked, saved } = setupHistory(({ startDate }) => (asked.length > left ? "busy" : [row(startDate)]));
+    left = 2;
+    await run();
+    expect(asked).toHaveLength(4);
+    left = 100;
+    await run();
+    // The last two kinds have nothing yet, so they are asked for before the older days of the others.
+    expect(asked.slice(4, 6).map(({ endDate }) => endDate)).toEqual(["2026-12-27", "2026-12-27"]);
+    await run();
+    expect(new Set(saved.map(({ kind }) => kind)).size).toBe(5);
   });
   it("refuses rows outside the asked days, and saves the words of a keyword", async () => {
     const { run, saved, jobs } = setupHistory(({ fields, startDate }) => [row(fields.includes("adGroupTarget.id") ? startDate : "2020-01-01", { "adGroupTarget.id": "77" })], { names: [{ id: "77", name: "badge reel", kind: "Exact match" }] });
