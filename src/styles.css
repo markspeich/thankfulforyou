@@ -6683,6 +6683,7 @@ img.database-order-row-thumbnail {
 .ads-view .ads-limit .catalog-actions { margin-top: 0; }
 .ads-budget { min-height: 32px; padding: 4px 0; border: 0; background: none !important; box-shadow: none; color: #006764; font: inherit; font-variant-numeric: tabular-nums; text-decoration: underline; cursor: pointer; }
 .ads-view [data-campaign-row] { cursor: pointer; }
+.ads-view .ads-start { white-space: nowrap; }
 .ads-view .catalog-table tbody tr.is-picked { background: #e0f2f1; box-shadow: inset 4px 0 0 #007b78; }
 .ads-pick { display: block; min-height: 0; padding: 0; border: 0; background: none !important; box-shadow: none; color: inherit !important; font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
 .ads-pick:hover { text-decoration: underline; }

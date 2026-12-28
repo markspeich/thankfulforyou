@@ -368,10 +368,10 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     const canChange = controls.hasControls();
     const rows = campaigns.map((row) => {
       const [budget, action] = canChange ? controls.cells(row.id) : ["", ""];
-      return `<tr role="row" data-campaign-row="${escapeHtml(row.id)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-pick aria-pressed="false">${escapeHtml(row.name)}</button><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${budget}${metricCells(row)}${action}</tr>`;
+      return `<tr role="row" data-campaign-row="${escapeHtml(row.id)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-pick aria-pressed="false">${escapeHtml(row.name)}</button><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${canChange ? controls.startCell(row.id) : ""}${budget}${metricCells(row)}${action}</tr>`;
     }).join("");
-    const total = `<tr role="row" class="ads-all-row"><th scope="row" role="rowheader"><span class="catalog-title">All campaigns</span></th>${canChange ? '<td role="cell"></td>' : ""}${metricCells(period().totals)}${canChange ? '<td role="cell"></td>' : ""}</tr>`;
-    const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
+    const total = `<tr role="row" class="ads-all-row"><th scope="row" role="rowheader"><span class="catalog-title">All campaigns</span></th>${canChange ? '<td role="cell"></td><td role="cell"></td>' : ""}${metricCells(period().totals)}${canChange ? '<td role="cell"></td>' : ""}</tr>`;
+    const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader">Date Started</th><th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
     const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Change, pause, or restart</span></th>' : "";
     return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see its keywords and bids below. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, total + rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
   }

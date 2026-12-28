@@ -550,6 +550,11 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       // Saved results keep the name a campaign had then.
       return [...reported.map((row) => ({ ...row, name: find(row.id)?.name || row.name })), ...idle];
     },
+    /** The day a campaign starts at Amazon, which can still be ahead. */
+    startCell(id) {
+      const { startDate } = find(id) || {};
+      return `<td role="cell" data-label="Date Started" class="ads-start">${startDate ? `<span>${formatDay(startDate)}${startDate > pacificToday() ? '<span class="catalog-sku">Not started yet</span>' : ""}</span>` : ""}</td>`;
+    },
     /** The budget cell and the last cell of a campaign's row. */
     cells(id) {
       const campaign = find(id);

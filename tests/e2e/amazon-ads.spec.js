@@ -575,6 +575,8 @@ test("changes a campaign's name and dates in one review", async ({ page }, testI
   await dismiss(page);
   const table = page.getByRole("table", { name: "Campaigns" });
   await expect(table).toContainText("Starts Jan 10, 2090 · Ends Feb 10, 2090");
+  await expect(table.getByRole("columnheader").nth(1)).toHaveText("Date Started");
+  await expect(table.locator(".ads-start")).toHaveText(["Dec 1, 2026", "Jan 10, 2090Not started yet", "Jan 1, 2025"]);
   await page.screenshot({ path: testInfo.outputPath("edit-buttons.png") });
   await page.getByRole("button", { name: "Change name and dates of Nurse badge reels" }).click();
   await expect(page.getByLabel("Start date")).toBeDisabled();
