@@ -29,8 +29,20 @@ const refuse = (statusCode, message) => new AmazonAdsError(message, { statusCode
 const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const isBid = (field) => ["bid", "default_bid"].includes(field);
 // Changes to one keyword, other target, or ad group instead of the whole campaign.
-const isItem = (field) => isBid(field) || field === "target_state";
-const nounFor = (field) => (isBid(field) ? "bid" : isItem(field) ? "keyword" : "campaign");
+const isItem = (field) => isBid(field) || ["target_state", "negative"].includes(field);
+const nounFor = (field) => (isBid(field) ? "bid" : field === "negative" ? "negative keyword" : isItem(field) ? "keyword" : "campaign");
+const VALUES = { state: ["ENABLED", "PAUSED"], target_state: ["ENABLED", "PAUSED"], negative: ["ADDED", "REMOVED"] };
+// The most words Amazon takes in a negative keyword of each type.
+const NEGATIVE_WORDS = { PHRASE: 4, EXACT: 10 };
+const MAX_NEGATIVE_LENGTH = 80;
+const NEGATIVE_KINDS = { PHRASE: "Negative phrase", EXACT: "Negative exact", BROAD: "Negative broad" };
+const plainWords = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
+// What a negative keyword is stays the same after Amazon deletes it, so taking one off can be changed back.
+const negativeId = ({ campaignId, adGroupId, matchType, keyword }) => `${adGroupId || campaignId}|${matchType}|${plainWords(keyword)}`;
+function readNegativeId(itemId, campaignId) {
+  const [place, matchType, keyword] = itemId.split("|");
+  return { adGroupId: place === campaignId ? null : place, matchType, keyword };
+}
 const isOpen = (change) => OPEN.includes(change.status);
 
 /** What a campaign can cost on its daily budget: nothing while paused or ended, and the higher amount while a budget rule applies. */
@@ -50,17 +62,27 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
   async function read(workspaceId) {
     const account = await readAccount(workspaceId);
     // Without the bids, budgets and pausing must still work.
-    const [campaigns, bids] = await Promise.all([client.listCampaigns(account), client.listBids(account).catch((error) => {
+    const orProblem = (error) => {
       if (!(error instanceof AmazonAdsError)) throw error;
       return { problem: error.message };
-    })]);
-    return { account, campaigns, bids };
+    };
+    const [campaigns, bids, found] = await Promise.all([client.listCampaigns(account), client.listBids(account).catch(orProblem), client.listNegatives(account).catch(orProblem)]);
+    // Amazon names only the ad group of a negative that is in one.
+    const campaignOf = ({ campaignId, adGroupId }) => (adGroupId ? bids.adGroups?.find(({ id }) => id === adGroupId)?.campaignId : campaignId);
+    const negatives = found.problem || bids.problem ? { problem: found.problem || bids.problem } : found.map((entry) => ({ ...entry, campaignId: campaignOf(entry) })).filter(({ campaignId }) => campaignId).map((entry) => ({ id: negativeId(entry), ...entry }));
+    return { account, campaigns, bids, negatives };
   }
 
   /** What a change is about as Amazon has it now, or undefined when Amazon does not list it. */
-  function findItem({ campaigns, bids }, { campaignId, itemId, field }) {
+  function findItem({ campaigns, bids, negatives }, { campaignId, itemId, field }) {
     const campaign = campaigns.find(({ id }) => id === campaignId);
     if (!campaign || !isItem(field)) return campaign && { campaign, value: field === "state" ? campaign.state : campaign.budgetCents };
+    if (field === "negative") {
+      const { adGroupId, matchType, keyword } = readNegativeId(itemId, campaignId);
+      const group = adGroupId && bids.adGroups?.find(({ id }) => id === adGroupId);
+      if (adGroupId && group?.campaignId !== campaignId) return undefined;
+      return { campaign, group, value: negatives.some?.((entry) => entry.campaignId === campaignId && entry.id === itemId) ? "ADDED" : "REMOVED", name: `${keyword}, ${NEGATIVE_KINDS[matchType] || "Negative"}` };
+    }
     const target = field !== "default_bid" ? bids.targets?.find(({ id }) => id === itemId) : null;
     const group = bids.adGroups?.find(({ id }) => id === (field === "default_bid" ? itemId : target?.adGroupId));
     if (group?.campaignId !== campaignId) return undefined;
@@ -73,7 +95,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     const changes = await store.listChanges({ workspaceId, accountId: account.accountId });
     for (const change of changes.filter(({ status }) => ["accepted", "unknown"].includes(status))) {
       // Unread bids say nothing about whether Amazon made the change.
-      if (isItem(change.field) && current.bids.problem) continue;
+      if (isItem(change.field) && (current.bids.problem || (change.field === "negative" && current.negatives.problem))) continue;
       const shown = findItem(current, change)?.value === change.after;
       if (!shown && new Date(change.confirmedAt) > before(SETTLE_TIMEOUT_MS)) continue;
       Object.assign(change, shown ? { status: "applied", message: null } : { status: "failed", message: "Amazon still does not show this change." });
@@ -84,17 +106,17 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
 
   function requireItem(current, change) {
     if (isItem(change.field) && current.bids.problem) throw refuse(502, `Keywords and bids could not be read from Amazon. ${current.bids.problem}`);
+    if (change.field === "negative" && current.negatives.problem) throw refuse(502, `Negative keywords could not be read from Amazon. ${current.negatives.problem}`);
     const item = findItem(current, change);
     if (!item) throw refuse(404, `Amazon no longer lists that ${isItem(change.field) ? "keyword or ad group" : "campaign"}. Reload the page.`);
     return item;
   }
 
   /** Refuses a change that breaks a rule, and says what it does to the daily total. */
-  function assess({ current: { campaigns, bids }, changes, item: { campaign, group, target, value }, field, after, limitCents }) {
+  function assess({ current: { campaigns, bids }, changes, item: { campaign, group, target, value }, itemId, field, after, limitCents }) {
     if (campaign.ended) throw refuse(409, "This campaign has ended. Change its end date in Amazon's campaign manager first.");
-    const itemId = isItem(field) ? (target || group).id : null;
     if (changes.some((change) => change.campaignId === campaign.id && isOpen(change) && (itemId ? change.itemId === itemId && change.field === field : !isItem(change.field)))) throw refuse(409, `Amazon does not show the last change to this ${nounFor(field)} yet. Try again in a few minutes.`);
-    if (field === "target_state") return { isLarge: false };
+    if (["target_state", "negative"].includes(field)) return { isLarge: false };
     if (itemId) {
       // Compared with what is bid now, also when that is the ad group's default.
       const bidNow = value ?? group.bidCents;
@@ -109,7 +131,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
 
   async function describe({ workspaceId, userId }, current) {
     current ||= await read(workspaceId);
-    const { campaigns, bids, account } = current;
+    const { campaigns, bids, negatives, account } = current;
     const changes = await settle({ workspaceId, ...current });
     const totalCents = totalDailyCents(campaigns, changes);
     let limitCents = await store.getLimit({ workspaceId });
@@ -121,13 +143,13 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     }
     const [suggestions, canConfirm, names] = await Promise.all([store.listSuggestions({ workspaceId, accountId: account.accountId, since: before(SUGGESTION_SHOWN_MS).toISOString() }), store.isConfirmer({ workspaceId, userId }), store.namesFor({ workspaceId, ids: changes.flatMap((change) => [change.createdBy, change.confirmedBy]) })]);
     return {
-      campaigns, bids: bids.problem ? bids : { ...bids, suggestions }, totalCents, limitCents, canConfirm,
+      campaigns, bids: bids.problem ? bids : { ...bids, suggestions }, negatives: negatives.problem ? negatives : negatives.map(({ targetId, ...entry }) => entry), totalCents, limitCents, canConfirm,
       changes: changes.map(({ createdBy, confirmedBy, accountId, ...change }) => {
         const view = { ...change, preparedBy: names.get(createdBy) || null, confirmedBy: names.get(confirmedBy) || null };
         if (change.status !== "ready") return view;
         try {
           const item = requireItem(current, change);
-          return { ...view, moved: item.value !== change.before, ...assess({ current, changes, item, field: change.field, after: change.after, limitCents }) };
+          return { ...view, moved: item.value !== change.before, ...assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limitCents }) };
         } catch (error) {
           if (!(error instanceof AmazonAdsError)) throw error;
           return { ...view, problem: error.message };
@@ -136,7 +158,9 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     };
   }
 
-  function send(account, { field, campaignId, itemId, after }) {
+  function send({ account, negatives }, { field, campaignId, itemId, after }) {
+    if (field === "negative" && after === "ADDED") return client.addNegative({ ...account, campaignId, ...readNegativeId(itemId, campaignId) });
+    if (field === "negative") return client.removeNegatives({ ...account, targetIds: negatives.filter((entry) => entry.campaignId === campaignId && entry.id === itemId).map(({ targetId }) => targetId) });
     if (field === "bid") return client.updateBid({ ...account, targetId: itemId, cents: after });
     if (field === "default_bid") return client.updateDefaultBid({ ...account, adGroupId: itemId, cents: after });
     if (field === "target_state") return client.updateTargetState({ ...account, targetId: itemId, state: after });
@@ -156,6 +180,15 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     const change = typeof id === "string" && UUID.test(id) ? await store.getChange({ workspaceId, id }) : null;
     if (change?.status !== "ready") throw refuse(409, "This change is no longer waiting. Reload the page.");
     return change;
+  }
+
+  /** The id of a negative keyword to add, after checking what Amazon would refuse. */
+  function newNegativeId({ campaignId, adGroupId, matchType, keyword }) {
+    if (!Object.hasOwn(NEGATIVE_WORDS, matchType)) throw refuse(400, "Choose PHRASE or EXACT as the `matchType` of the negative keyword.");
+    const words = typeof keyword === "string" ? plainWords(keyword) : "";
+    if (!words || words.length > MAX_NEGATIVE_LENGTH || words.includes("|") || words.split(" ").length > NEGATIVE_WORDS[matchType]) throw refuse(422, `A negative ${matchType.toLowerCase()} keyword needs 1 to ${NEGATIVE_WORDS[matchType]} words in \`keyword\`, with at most ${MAX_NEGATIVE_LENGTH} characters.`);
+    if (adGroupId !== null && (typeof adGroupId !== "string" || !adGroupId || adGroupId.includes("|"))) throw refuse(400, "Give the id of the ad group, or leave `adGroupId` out for the whole campaign.");
+    return negativeId({ campaignId, adGroupId, matchType, keyword: words });
   }
 
   function requireIds(ids, most) {
@@ -180,7 +213,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     const finish = (status, message = null) => store.finishChange({ workspaceId, id, status, message });
     try {
       const changes = (await settle({ workspaceId, ...current })).filter((entry) => entry.id !== id);
-      const { isLarge } = assess({ current, changes, item, field: change.field, after: change.after, limitCents: await store.getLimit({ workspaceId }) });
+      const { isLarge } = assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limitCents: await store.getLimit({ workspaceId }) });
       if (isLarge && largeChange !== true) throw refuse(422, `This more than doubles the ${isBid(change.field) ? "bid" : "budget"}. Tick the box to confirm that is what you want.`);
     } catch (error) {
       await finish("failed", error instanceof AmazonAdsError ? error.message : "The app could not check this change, so nothing was sent.");
@@ -190,7 +223,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     let message = null;
     let isAnswered = true;
     try {
-      ({ status, message } = await send(account, change));
+      ({ status, message } = await send(current, change));
     } catch (error) {
       isAnswered = false;
       status = error instanceof AmazonAdsError && !error.uncertain ? "failed" : "unknown";
@@ -233,10 +266,10 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       }
       return { saved };
     },
-    /** Saves a change for review. Nothing is sent to Amazon. */
-    async prepare({ workspaceId, userId, agentId = null, campaignId, itemId = null, field, value, reason = "" }) {
-      const isState = ["state", "target_state"].includes(field);
-      if ((isItem(field) && (typeof itemId !== "string" || !itemId)) || (isState ? !["ENABLED", "PAUSED"].includes(value) : !isBid(field) && field !== "budget")) throw refuse(400, "Choose a change to a campaign.");
+    /** Saves a change for review. Nothing is sent to Amazon. A negative keyword is named by its id, or by its words, type, and place. */
+    async prepare({ workspaceId, userId, agentId = null, campaignId, itemId = null, field, value, reason = "", keyword = null, matchType = null, adGroupId = null }) {
+      if (field === "negative" && !itemId) itemId = newNegativeId({ campaignId, adGroupId, matchType, keyword });
+      if ((isItem(field) && (typeof itemId !== "string" || !itemId)) || (VALUES[field] ? !VALUES[field].includes(value) : !isBid(field) && field !== "budget")) throw refuse(400, "Choose a change to a campaign.");
       // Null takes a keyword back to its ad group's default bid.
       if (isBid(field) && !(field === "bid" && value === null) && !(Number.isInteger(value) && value >= MIN_BID_CENTS && value <= MAX_BID_CENTS)) throw refuse(422, "Enter a bid from $0.02 to $1,000.00.");
       if (field === "budget" && !(Number.isInteger(value) && value >= MIN_BUDGET_CENTS && value <= MAX_CENTS)) throw refuse(422, "Enter a daily budget of at least $1.00.");
@@ -245,8 +278,13 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       const { limitCents, ...view } = await describe({ workspaceId, userId }, current);
       const ids = { campaignId, itemId: isItem(field) ? itemId : null };
       const item = requireItem(current, { ...ids, field });
+      if (field === "negative") {
+        // An id can come back from the log, so its words are checked like new ones.
+        if (value === "ADDED" && newNegativeId({ campaignId, ...readNegativeId(itemId, campaignId) }) !== itemId) throw refuse(400, "This is not a negative keyword's id.");
+        if (item.value === value) throw refuse(422, value === "ADDED" ? "Amazon already has this negative keyword there." : "Amazon does not list this negative keyword there.");
+      }
       if (item.value === value) throw refuse(422, "Amazon already has this value, so there is nothing to change.");
-      assess({ current, changes: view.changes, item, field, after: value, limitCents });
+      assess({ current, changes: view.changes, item, itemId: ids.itemId, field, after: value, limitCents });
       if (agentId) {
         const waiting = (await store.listChanges({ workspaceId, accountId: current.account.accountId })).filter(({ status }) => status === "ready");
         const replaced = waiting.find((change) => change.campaignId === campaignId && change.itemId === ids.itemId && (!ids.itemId || change.field === field));

@@ -1,5 +1,5 @@
 import { fetchAmazonAds, runAmazonAdsAction } from "./amazon-ads-api.js";
-import { createAmazonAdsControls } from "./amazon-ads-controls.js";
+import { createAmazonAdsControls, isBlocked, readNegative } from "./amazon-ads-controls.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const CHECK_INTERVAL_MS = 60_000;
@@ -62,6 +62,11 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   /** The last 30 days for what a change is about, or null when there are no results for it. */
   function monthResults({ field, campaignId, itemId }) {
     const month = data?.periods?.find((entry) => entry.days === 30);
+    if (field === "negative" && month) {
+      const negative = readNegative({ campaignId, itemId });
+      const blocked = month.searchTerms.filter((term) => term.campaignId === campaignId && (!negative.adGroupId || controls.groupName(negative.adGroupId) === term.adGroup) && isBlocked(term.term, negative));
+      return Object.fromEntries(["spendCents", "salesCents", "orders", "clicks", "impressions"].map((name) => [name, blocked.reduce((sum, term) => sum + term[name], 0)]));
+    }
     if (!month || field === "default_bid" || (["bid", "target_state"].includes(field) && !month.targets)) return null;
     return (["bid", "target_state"].includes(field) ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 };
   }

@@ -7,7 +7,7 @@ const OPEN = ["ready", "sending", "accepted", "unknown"];
 function check({ data, error }) { if (error) throw error; return data; }
 // A keyword without its own bid uses its ad group's default bid.
 const DEFAULT_BID = "default";
-const toValue = (field, value) => (["state", "target_state"].includes(field) ? value : value === DEFAULT_BID ? null : Number(value));
+const toValue = (field, value) => (["state", "target_state", "negative"].includes(field) ? value : value === DEFAULT_BID ? null : Number(value));
 const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 const toChange = (row) => row && ({
   id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,

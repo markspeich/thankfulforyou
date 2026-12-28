@@ -15,7 +15,7 @@ const STATE_MAX_AGE_SECONDS = 900;
 const CHANGE_ACTIONS = {
   controls: async (changes, who) => ({ controls: await changes.describe(who) }),
   suggestBids: async (changes, who, { itemIds }) => ({ suggestions: await changes.suggestions({ ...who, itemIds }) }),
-  prepareChange: (changes, who, { campaignId, itemId, field, value }) => changes.prepare({ ...who, campaignId, itemId, field, value }),
+  prepareChange: (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId }) => changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
   confirmChanges: (changes, who, { ids, confirmed, largeIds }) => changes.confirmMany({ ...who, ids, confirmed, largeIds }),
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
@@ -28,7 +28,7 @@ const CHANGE_ACTIONS = {
 const onlyChange = ({ changeId, controls }) => ({ change: controls.changes.find(({ id }) => id === changeId) });
 const AGENT_ACTIONS = {
   controls: CHANGE_ACTIONS.controls,
-  prepareChange: async (changes, who, { campaignId, itemId, field, value, reason }) => onlyChange(await changes.prepare({ ...who, campaignId, itemId, field, value, reason })),
+  prepareChange: async (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId, reason }) => onlyChange(await changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId, reason })),
   discardChange: async (changes, who, body) => onlyChange(await CHANGE_ACTIONS.discardChange(changes, who, body)),
 };
 

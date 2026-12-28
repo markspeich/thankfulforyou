@@ -48,6 +48,9 @@ describe("Amazon Ads change persistence", () => {
     const pause = await add("5", { field: "target_state", itemId: "k1", item: "badge reel", before: "ENABLED", after: "PAUSED" });
     expect(await store.getChange({ workspaceId, id: pause.id })).toMatchObject({ itemId: "k1", before: "ENABLED", after: "PAUSED" });
     expect(await status(newer)).toBe("ready");
+    const negative = await add("5", { field: "negative", itemId: "5|PHRASE|badge buddy", item: "badge buddy, Negative phrase", before: "REMOVED", after: "ADDED" });
+    expect(await store.getChange({ workspaceId, id: negative.id })).toMatchObject({ itemId: "5|PHRASE|badge buddy", before: "REMOVED", after: "ADDED" });
+    await expect(add("5", { field: "negative", before: "REMOVED", after: "ADDED" })).rejects.toMatchObject({ code: "23514" });
     await expect(add("5", { field: "target_state", before: "ENABLED", after: "PAUSED" })).rejects.toMatchObject({ code: "23514" });
     await expect(add("5", { field: "bid", before: 1, after: 2 })).rejects.toMatchObject({ code: "23514" });
   });

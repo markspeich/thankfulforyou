@@ -157,8 +157,9 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     throw new AmazonAdsError(`There are too many ${key === "campaigns" ? "campaigns" : "keywords"} to change them on this page.`);
   }
 
-  async function update(kind, account, item) {
-    const payload = await post(`/adsApi/v1/update/${kind}`, account.accessToken, { [kind]: [item] }, profileHeader(account), BUSY_WAITS_MS);
+  const update = (kind, account, item) => change(`update/${kind}`, account, { [kind]: [item] });
+  async function change(path, account, body) {
+    const payload = await post(`/adsApi/v1/${path}`, account.accessToken, body, profileHeader(account), BUSY_WAITS_MS);
     if (payload.success?.length) return { status: "accepted", message: null };
     const reasons = (payload.error || []).flatMap((entry) => entry?.errors || []).map((entry) => safeReason(entry?.message || entry?.code)).filter(Boolean);
     if (payload.error?.length) return { status: "failed", message: withReason("Amazon did not accept the change.", reasons.join(" ")) };
@@ -217,6 +218,11 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
         }),
       };
     },
+    /** Negative keywords. One of an ad group has its id, one of a whole campaign has null there. */
+    async listNegatives(account) {
+      const targets = await listAll("/adsApi/v1/query/targets", "targets", account, { negativeFilter: { include: [true] } });
+      return targets.filter((target) => target.negative && target.targetDetails?.keywordTarget?.keyword).map(({ targetId, adGroupId, campaignId, targetDetails: { keywordTarget } }) => ({ targetId: String(targetId), adGroupId: adGroupId ? String(adGroupId) : null, campaignId: campaignId ? String(campaignId) : null, keyword: keywordTarget.keyword, matchType: keywordTarget.matchType }));
+    },
     /** Amazon's suggested bid for one ad group's targets, by target id, with the range it gives. Reads only. */
     async suggestBids({ accessToken, profileId, campaignId, adGroupId, targets }) {
       const found = {};
@@ -240,6 +246,9 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     updateBid: ({ targetId, cents, ...account }) => update("targets", account, { targetId, bid: { bid: cents === null ? null : cents / 100 } }),
     updateTargetState: ({ targetId, state, ...account }) => update("targets", account, { targetId, state }),
     updateDefaultBid: ({ adGroupId, cents, ...account }) => update("adGroups", account, { adGroupId, bid: { defaultBid: cents / 100 } }),
+    addNegative: ({ campaignId, adGroupId, keyword, matchType, ...account }) => change("create/targets", account, { targets: [{ adProduct: "SPONSORED_PRODUCTS", ...(adGroupId ? { adGroupId } : { campaignId }), negative: true, state: "ENABLED", targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } } }] }),
+    /** Amazon has no pause for negatives, so this deletes them. */
+    removeNegatives: ({ targetIds, ...account }) => change("delete/targets", account, { targetIds }),
     async createReport({ accessToken, advertiserAccountId, startDate, endDate, fields }) {
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {
         accessRequestedAccounts: [{ advertiserAccountId }],

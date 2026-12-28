@@ -8,7 +8,7 @@ import { hashTodoKey } from "../../api/_lib/todo-service.js";
 import { createAmazonAdsAuth, createAmazonAdsCallbackHandler, createAmazonAdsHandler } from "../../api/_lib/amazon-ads-handler.js";
 import { createScheduledAmazonAdsHandler } from "../../api/cron/refresh-amazon-ads.js";
 import { acos, filterSearchTerms } from "../../src/amazon-ads-page.js";
-import { centsFrom } from "../../src/amazon-ads-controls.js";
+import { centsFrom, isBlocked } from "../../src/amazon-ads-controls.js";
 
 const env = { AMAZON_ADS_CLIENT_ID: "client", AMAZON_ADS_CLIENT_SECRET: "secret", CRON_SECRET: "s" };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
@@ -259,6 +259,13 @@ describe("Amazon Ads changes", () => {
       if (url.endsWith("/query/adGroups")) return json({ adGroups });
       if (url.endsWith("/query/targets")) return json({ targets: body.nextToken ? targets.slice(1) : targets.slice(0, 1), ...(body.nextToken || targets.length < 2 ? {} : { nextToken: "more" }) });
       if (url.endsWith("/sp/targets/bid/recommendations") && suggest) return suggest(body);
+      if (url.endsWith("/create/targets") || url.endsWith("/delete/targets")) {
+        updates.push(body);
+        if (answer) return answer();
+        if (body.targetIds) for (const targetId of body.targetIds) targets.splice(targets.findIndex((entry) => entry.targetId === targetId), 1);
+        else targets.push({ ...body.targets[0], targetId: `new${targets.length}` });
+        return json({ success: [{ index: 0 }], error: [] }, 207);
+      }
       if (!url.includes("/update/")) throw new Error(`unexpected ${url}`);
       updates.push(Object.values(body)[0]);
       if (answer) return answer();
@@ -478,6 +485,51 @@ describe("Amazon Ads changes", () => {
     await send(changes, (await set("ENABLED")).changeId);
     expect(updates).toEqual([[{ targetId: "k1", state: "PAUSED" }], [{ targetId: "k1", state: "ENABLED" }]]);
   });
+  it("adds a negative keyword to a campaign or an ad group, and takes it off again", async () => {
+    const existing = { targetId: "n1", adGroupId: "g1", state: "ENABLED", negative: true, targetDetails: { keywordTarget: { keyword: "Free  Shipping", matchType: "EXACT" } } };
+    const { changes, updates, store } = setupChanges({ targets: [adsTarget("k1", "g1", 0.7), existing] });
+    const set = (value, values) => changes.prepare({ ...who, campaignId: "1", field: "negative", value, ...values });
+    const view = await changes.describe(who);
+    expect(view.negatives).toEqual([{ id: "g1|EXACT|free shipping", campaignId: "1", adGroupId: "g1", keyword: "Free  Shipping", matchType: "EXACT" }]);
+    expect(view.bids.targets.map((target) => target.id)).toEqual(["k1"]);
+
+    const words = { keyword: " Badge  Buddy ", matchType: "PHRASE" };
+    const added = await set("ADDED", words);
+    expect(added.controls.changes[0]).toMatchObject({ itemId: "1|PHRASE|badge buddy", item: "badge buddy, Negative phrase", before: "REMOVED", after: "ADDED", isLarge: false, moved: false });
+    const inGroup = await set("ADDED", { ...words, adGroupId: "g1" });
+    expect(updates).toEqual([]);
+    await expect(changes.confirm({ ...who, userId: "assistant", id: added.changeId, confirmed: true })).rejects.toMatchObject({ statusCode: 403 });
+    expect((await changes.confirmMany({ ...who, ids: [added.changeId, inGroup.changeId], confirmed: true })).results.map(({ status }) => status)).toEqual(["accepted", "accepted"]);
+    const target = { adProduct: "SPONSORED_PRODUCTS", negative: true, state: "ENABLED", targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword: "badge buddy", matchType: "PHRASE" } } };
+    expect(updates).toEqual([{ targets: [{ ...target, campaignId: "1" }] }, { targets: [{ ...target, adGroupId: "g1" }] }]);
+    expect(store.rows.map(({ status }) => status)).toEqual(["applied", "applied"]);
+    await expect(set("ADDED", words)).rejects.toThrow(/already has/);
+
+    const removed = await set("REMOVED", { itemId: "g1|EXACT|free shipping" });
+    expect((await send(changes, removed.changeId)).controls.changes[0].status).toBe("applied");
+    expect(updates.at(-1)).toEqual({ targetIds: ["n1"] });
+    await expect(set("REMOVED", { itemId: "g1|EXACT|free shipping" })).rejects.toThrow(/does not list/);
+    await set("ADDED", { itemId: "g1|EXACT|free shipping" });
+  });
+  it("refuses negative keywords Amazon would not take, and keeps the rest working without them", async () => {
+    const { changes } = setupChanges({ adGroups: [adsGroup("g1", "1", 0.5), adsGroup("g2", "2", 0.5)] });
+    const add = (values) => changes.prepare({ ...who, campaignId: "1", field: "negative", value: "ADDED", keyword: "badge buddy", matchType: "PHRASE", ...values });
+    for (const bad of [{ matchType: "BROAD" }, { matchType: undefined }, { matchType: "toString" }, { adGroupId: 5 }, { adGroupId: "" }, { value: "PAUSED" }]) await expect(add(bad)).rejects.toMatchObject({ statusCode: 400 });
+    for (const keyword of [undefined, "  ", "a|b", "one two three four five", "x".repeat(81)]) await expect(add({ keyword })).rejects.toMatchObject({ statusCode: 422 });
+    await add({ matchType: "EXACT", keyword: "one two three four five" });
+    await expect(add({ adGroupId: "g2" })).rejects.toThrow(/no longer lists/);
+    await expect(add({ campaignId: "9" })).rejects.toThrow(/no longer lists/);
+    await expect(add({ itemId: "1|BROAD|badge buddy" })).rejects.toMatchObject({ statusCode: 400 });
+
+    const failing = setupChanges({ bidsFail: true });
+    expect((await failing.changes.describe(who)).negatives.problem).toMatch(/Not today/);
+    await expect(failing.changes.prepare({ ...who, campaignId: "1", field: "negative", value: "ADDED", keyword: "badge buddy", matchType: "PHRASE" })).rejects.toThrow(/could not be read/);
+  });
+  it("matches searches the way a negative keyword does", () => {
+    const phrase = { matchType: "PHRASE", keyword: "badge buddy" };
+    expect(["Nurse Badge Buddy reel", "badge buddys", "badge reel buddy", "mybadge buddy"].map((term) => isBlocked(term, phrase))).toEqual([true, true, false, false]);
+    expect(["badge buddy", "nurse badge buddy"].map((term) => isBlocked(term, { ...phrase, matchType: "EXACT" }))).toEqual([true, false]);
+  });
   it("changes a default bid and says how many keywords use it", async () => {
     const { changes, updates } = setupChanges();
     const { changeId, controls } = await bid(changes, "g1", 65, "default_bid");
@@ -540,6 +592,9 @@ describe("Amazon Ads changes", () => {
     const refused = await post(change);
     expect(refused).toMatchObject({ statusCode: 409, body: { error: expect.stringContaining("Someone else's") } });
     expect((await post({ action: "discardChange", id: changeId })).statusCode).toBe(403);
+    const negative = (await post({ action: "prepareChange", campaignId: "1", field: "negative", value: "ADDED", keyword: "badge buddy", matchType: "PHRASE", adGroupId: "g1", reason: "Not sold on Amazon" })).body.change;
+    expect(negative).toMatchObject({ status: "ready", itemId: "g1|PHRASE|badge buddy", after: "ADDED" });
+    expect((await post({ action: "discardChange", id: negative.id })).body.change.status).toBe("discarded");
     const own = (await post({ ...change, itemId: "k2" })).body.change;
     expect((await post({ action: "discardChange", id: own.id })).body.change.status).toBe("discarded");
     // A person can confirm what it prepared.

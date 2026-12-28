@@ -528,6 +528,31 @@ test("confirms or discards the whole waiting list at once", async ({ page }, tes
   expect(posts[2].ids).toHaveLength(15);
 });
 
+test("a negative keyword shows what its searches did", async ({ page }, testInfo) => {
+  const add = change({ field: "negative", itemId: "2|PHRASE|badge reel", item: "badge reel, Negative phrase", before: "REMOVED", after: "ADDED", totalAfter: undefined, preparedBy: "Marketing", reason: "Not sold on Amazon yet." });
+  const remove = change({ id: "c2", field: "negative", itemId: "g2|EXACT|badge holders", item: "badge holders, Negative exact", before: "ADDED", after: "REMOVED", totalAfter: undefined });
+  const done = { ...add, id: "c3", status: "applied", confirmedAt: "2026-12-27T18:01:00Z", confirmedBy: "mark@example.com" };
+  const negatives = [{ id: "2|PHRASE|badge reel", campaignId: "2", adGroupId: null, keyword: "badge reel", matchType: "PHRASE" }];
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: controls({ negatives, changes: [add, remove, done] }) } }),
+    prepareChange: (route) => route.fulfill({ status: 409, json: { error: "Enough for this test." } }),
+  });
+  await dismiss(page);
+  const rows = page.getByRole("table", { name: "Changes waiting" }).getByRole("row");
+  await expect(rows.nth(1)).toContainText(/Teacher badge reels\s*Whole campaign\s*badge reel\s*Negative phrase\s*Negative keyword\s*Not blocked\s*Blocked\s*\$9\.70\s*\$59\.97/);
+  await expect(rows.nth(3)).toContainText(/Main\s*badge holders\s*Negative exact\s*Negative keyword\s*Blocked\s*Not blocked\s*\$12\.40/);
+  await page.screenshot({ path: testInfo.outputPath("negatives.png") });
+  await page.getByRole("button", { name: /^Review and confirm: / }).first().click();
+  const review = page.getByRole("dialog");
+  expect(await facts(review, "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Whole campaign", "Keyword: badge reel", "Keyword type: Negative phrase", "Current status: Not blocked", "New status: Blocked"]);
+  expect((await facts(review, "Searches with these words, last 30 days")).slice(0, 3)).toEqual(["Spend: $9.70", "Ad sales: $59.97", "Orders: 3"]);
+  await page.screenshot({ path: testInfo.outputPath("negative-review.png") });
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Change back" }).click();
+  expect(posts).toEqual([{ action: "prepareChange", campaignId: "2", itemId: "2|PHRASE|badge reel", field: "negative", value: "REMOVED" }]);
+});
+
 test("says which changes were not made when Amazon stops answering", async ({ page }) => {
   const waiting = ["a", "b", "c"].map((id) => change({ id, field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55 }));
   const after = controls({ changes: [{ ...waiting[0], status: "applied" }, { ...waiting[1], status: "unknown", message: "Amazon Ads did not respond." }, waiting[2]] });
