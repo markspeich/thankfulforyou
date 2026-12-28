@@ -271,10 +271,10 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {
         accessRequestedAccounts: [{ advertiserAccountId }],
         reports: [{ format: "CSV", periods: [{ datePeriod: { startDate, endDate } }], query: { fields } }],
-      }))).reportId;
+      }, {}, BUSY_WAITS_MS))).reportId;
     },
     async getReport({ accessToken, reportId }) {
-      const report = reportFrom(await post("/adsApi/v1/retrieve/reports", accessToken, { reportIds: [reportId] }));
+      const report = reportFrom(await post("/adsApi/v1/retrieve/reports", accessToken, { reportIds: [reportId] }, {}, BUSY_WAITS_MS));
       return { status: report.status, failureReason: safeReason(report.failureReason || report.failureCode), urls: (report.completedReportParts || []).map((part) => part?.url) };
     },
     async downloadReportPart({ url }) {
