@@ -85,7 +85,7 @@ function readFulfillment(item) {
 }
 
 // Amazon sends its "move to FBA" sales forecast as a warning. Nothing is wrong with the listing.
-const isPromotion = (issue) => issue.code === "101265" && /sales forecast on FBA conversion/i.test(issue.message);
+export const isPromotion = (issue) => issue.code === "101265" && /sales forecast on FBA conversion/i.test(issue.message);
 
 export function normalizeAmazonListing(item) {
   const summary = list(item.summaries).find((entry) => entry?.marketplaceId === MARKETPLACE) || {};
