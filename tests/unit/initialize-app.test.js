@@ -90,6 +90,7 @@ describe("initialize app tool", () => {
           { workspace_id: PRIMARY_WORKSPACE_ID, name: "Graphic Designer", kind: "claude", handles_type: "new_design" },
           { workspace_id: PRIMARY_WORKSPACE_ID, name: "Developer", kind: "claude", handles_type: "app_change" },
           { workspace_id: PRIMARY_WORKSPACE_ID, name: "Assistant", kind: "claude", handles_type: "general_task" },
+          { workspace_id: PRIMARY_WORKSPACE_ID, name: "Marketing", kind: "claude", handles_type: "marketing" },
         ],
         options: { onConflict: "workspace_id,handles_type" },
       },

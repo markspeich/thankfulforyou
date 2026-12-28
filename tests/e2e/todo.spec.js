@@ -205,6 +205,17 @@ test("adds a general task and filters by that type", async ({ page }) => {
   await expect(row(page, "Call the supplier")).toContainText("General Task, from you");
 });
 
+test("adds a marketing item", async ({ page }) => {
+  const state = await openApp(page, "/to-do");
+  await page.getByRole("button", { name: "Add item" }).click();
+  await page.getByLabel("What is it?").fill("Try a spring campaign");
+  await page.getByLabel("Type", { exact: true }).selectOption({ label: "Marketing" });
+  await page.getByRole("button", { name: "Add to the list" }).click();
+  await expect.poll(() => state.posts[0]).toMatchObject({ action: "create", type: "marketing" });
+  await page.getByRole("button", { name: "Marketing 1" }).click();
+  await expect(row(page, "Try a spring campaign")).toContainText("Marketing, from you");
+});
+
 test("filters, searches, and remembers the board", async ({ page }) => {
   await openApp(page, "/to-do");
   await page.getByRole("button", { name: "Graphic Design 1" }).click();
@@ -324,7 +335,7 @@ test("fits the top into three rows on a phone, with the filters in one dropdown"
     expect(middles[2] - middles[1]).toBeGreaterThan(30);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
-  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "Graphic Design 1", "App changes 1", "General Tasks 0", "Other 1"]);
+  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "Graphic Design 1", "App changes 1", "General Tasks 0", "Marketing 0", "Other 1"]);
   await choice.focus();
   await choice.selectOption("mine");
   await expect(page.locator(".todo-row")).toHaveCount(2);
