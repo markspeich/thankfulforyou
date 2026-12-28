@@ -157,7 +157,7 @@ test("lists a picked campaign's bids and changes one after a review", async ({ p
   await review.getByLabel("This is more than double the bid.").check();
   await review.getByRole("button", { name: "Confirm and send" }).click();
   await expect(page.getByText("Amazon now shows teacher <gift>, Broad match with the new value.")).toBeVisible();
-  await expect(page.getByText("Bid on teacher <gift>, Broad match from the default bid to $1.20")).toBeVisible();
+  await expect(page.getByRole("table", { name: "Change log" }).getByRole("row").nth(1)).toContainText(/Teacher badge reelsMain\s*teacher <gift>Broad match\s*Bid\s*Default bid\s*\$1\.20\s*On Amazon/);
   await page.screenshot({ path: testInfo.outputPath("bid-after.png"), fullPage: true });
   await page.getByRole("button", { name: "Change back" }).click();
   expect(posts).toEqual([
@@ -227,7 +227,7 @@ test("pauses a keyword after a review, and offers to change it back", async ({ p
   await page.screenshot({ path: testInfo.outputPath("pause-review.png") });
   await review.getByRole("button", { name: "Confirm and send" }).click();
   await expect(page.getByText("Amazon now shows badge holder, Phrase match with the new status.")).toBeVisible();
-  await expect(page.getByText("Pause badge holder, Phrase match", { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole("table", { name: "Change log" }).getByRole("row").nth(1)).toContainText(/badge holderPhrase match\s*Status\s*Running\s*Paused\s*On Amazon/);
   await expect(page.getByRole("button", { name: "Restart badge holder, Phrase match" })).toBeVisible();
   await page.getByRole("table", { name: "Keywords and bids" }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("pause-after.png") });
@@ -452,5 +452,30 @@ test("shows who prepared a change and why, before it is confirmed", async ({ pag
   await page.keyboard.press("Escape");
   await section.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("waiting-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("lists finished changes in a table with their full reasons", async ({ page }, testInfo) => {
+  const reason = "33 clicks and $29.04 spent from Nov 27 to Dec 26 without one order, while the exact match of the same words still gets a sale each week. A lower bid keeps it visible but cheaper.";
+  const done = (values) => change({ status: "applied", confirmedAt: "2026-12-27T18:01:00Z", confirmedBy: "mark@example.com", ...values });
+  const changes = [
+    done({ id: "c1", field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 88, after: 70, preparedBy: "Marketing", reason }),
+    done({ id: "c2", field: "target_state", itemId: "gone", item: "old words, Exact match", status: "failed", message: "Amazon still does not show this change." }),
+    done({ id: "c3", field: "budget", before: 500, after: 1000 }),
+    done({ id: "c4", field: "limit", campaignId: null, campaign: "", before: 2000, after: 3000 }),
+  ];
+  await page.setViewportSize({ width: 1064, height: 1136 });
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ changes }) } }) });
+  await dismiss(page);
+  const log = page.getByRole("table", { name: "Change log" });
+  await expect(log.getByRole("row")).toContainText(["When", "Phrase match", `Marketing: ${reason}`, "old words, Exact match", "Amazon still does not show this change.", "Daily budget", "All campaigns"]);
+  await expect(log.getByRole("button", { name: "Change back" })).toHaveCount(2);
+  await log.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("log-table.png") });
+  expect(await log.evaluate((node) => node.scrollWidth <= node.parentElement.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(500);
+  await log.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("log-table-phone.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

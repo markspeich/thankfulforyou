@@ -8,12 +8,11 @@ const STATUS = {
   ready: ["Waiting for Confirm", "draft"], sending: ["Sending", "draft"], accepted: ["Sent, not showing yet", "draft"], applied: ["On Amazon", "good"],
   failed: ["Not changed", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
 };
-const LABELS = { state: "Status", target_state: "Status", budget: "Daily budget", limit: "Total daily budget limit", bid: "Bid", default_bid: "Default bid" };
+const LABELS = { state: "Status", target_state: "Status", budget: "Daily budget", limit: "Total daily limit", bid: "Bid", default_bid: "Default bid" };
 const isBid = (field) => ["bid", "default_bid"].includes(field);
 // A keyword without its own bid uses its ad group's default bid.
 const isState = (field) => ["state", "target_state"].includes(field);
-const showValue = (field, value) => (isState(field) ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "the default bid" : money(value));
-const summary = ({ field, before, after, item }) => (isState(field) ? `${after === "PAUSED" ? "Pause" : "Restart"}${field === "target_state" ? ` ${item}` : ""}` : `${field === "bid" ? `Bid on ${item}` : field === "default_bid" ? item : LABELS[field]} from ${showValue(field, before)} to ${showValue(field, after)}`);
+const showValue = (field, value) => (isState(field) ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "Default bid" : money(value));
 
 /** Whole cents from what was typed, or null when it is not an amount. */
 export function centsFrom(text) {
@@ -104,11 +103,15 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
 
   const reasonOf = ({ reason, preparedBy }) => (reason ? `<p class="ads-reason"><strong>${escapeHtml(preparedBy || "Reason")}:</strong> ${escapeHtml(reason)}</p>` : "");
   const factTable = (caption, rows) => `<table class="ads-facts"><caption>${caption}</caption><tbody>${rows.map(([label, value, isNew]) => `<tr><th scope="row">${label}</th><td>${isNew ? `<strong>${escapeHtml(value)}</strong>` : escapeHtml(value)}</td></tr>`).join("")}</tbody></table>`;
+  /** The keyword or other target, and the ad group, that a change is about, while Amazon still lists them. */
+  function aboutOf({ field, itemId }) {
+    const target = ["bid", "target_state"].includes(field) ? findTarget(itemId) : null;
+    return { target, group: findGroup(target ? target.adGroupId : itemId) };
+  }
   /** A waiting change and the last 30 days of what it is about, one fact per row. */
   function facts(change) {
     const { field, before, after, itemId } = change;
-    const target = ["bid", "target_state"].includes(field) ? findTarget(itemId) : null;
-    const group = findGroup(target ? target.adGroupId : itemId);
+    const { target, group } = aboutOf(change);
     const isKeyword = !target || ["Broad match", "Phrase match", "Exact match"].includes(target.kind);
     const noun = isKeyword ? "Keyword" : "Target";
     const what = isBid(field) ? (field === "bid" ? "bid" : "default bid") : field === "budget" ? "daily budget" : "status";
@@ -131,13 +134,19 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   const waitingItem = (change) => `<li class="amazon-change">${facts(change)}<p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>${reasonOf(change)}
     ${change.moved || change.problem ? `<p class="catalog-error">${escapeHtml(change.moved ? "This changed on Amazon since then. Discard this and make the change again." : change.problem)}</p>` : ""}
     <div class="catalog-actions">${controls.canConfirm && !change.moved && !change.problem ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${change.id}">Review and confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${change.id}">Discard</button></div></li>`;
-  const logItem = (change) => {
-    const [label, tone] = STATUS[change.status];
-    const canUndo = change.status === "applied" && change.field !== "limit" && currentValue(change) === change.after;
-    return `<li><p><strong>${escapeHtml(change.campaign || "All campaigns")}</strong>: ${escapeHtml(summary(change))} <span class="catalog-pill is-${tone}">${change.field === "limit" ? "Saved" : label}</span></p>
-      <p class="catalog-muted">${formatTime(change.confirmedAt || change.createdAt)}${change.confirmedBy || change.preparedBy ? ` by ${escapeHtml(change.confirmedBy || change.preparedBy)}` : ""}.${change.message ? ` ${escapeHtml(change.message)}` : ""}</p>${reasonOf(change)}
-      ${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${change.id}">Change back</button>` : ""}</li>`;
-  };
+  /** One finished change in the log. The reason and any message from Amazon get a row of their own, in full. */
+  function logRows(change) {
+    const { field, status, before, after, confirmedAt, createdAt, confirmedBy, preparedBy, id } = change;
+    const [label, tone] = STATUS[status];
+    const canUndo = status === "applied" && field !== "limit" && currentValue(change) === after;
+    const { target, group } = aboutOf(change);
+    const cell = (name, value, note = "") => `<td role="cell" data-label="${name}">${value || note ? `<span>${escapeHtml(value)}${note ? `<span class="catalog-sku">${escapeHtml(note)}</span>` : ""}</span>` : ""}</td>`;
+    const notes = `${reasonOf(change)}${change.message ? `<p class="ads-reason">${escapeHtml(change.message)}</p>` : ""}`;
+    return `<tr role="row"${notes ? ' class="has-note"' : ""}><th scope="row" role="rowheader">${formatTime(confirmedAt || createdAt)}${confirmedBy || preparedBy ? `<span class="catalog-sku" title="${escapeHtml(confirmedBy || preparedBy)}">by ${escapeHtml((confirmedBy || preparedBy).split("@")[0])}</span>` : ""}</th>
+      ${cell("Campaign", change.campaign || "All campaigns", group?.name)}${cell("Keyword", target?.name || (field === "default_bid" ? "" : change.item) || "", target?.kind)}${cell("Change", LABELS[field])}${cell("Before", showValue(field, before))}
+      <td role="cell" data-label="After"><strong>${escapeHtml(showValue(field, after))}</strong></td><td role="cell" data-label="Result"><span class="catalog-pill is-${tone}">${field === "limit" ? "Saved" : label}</span></td>
+      <td role="cell" class="ads-row-actions">${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${id}">Change back</button>` : ""}</td></tr>${notes ? `<tr role="row" class="ads-log-note"><td role="cell" colspan="8">${notes}</td></tr>` : ""}`;
+  }
 
   return {
     take,
@@ -193,7 +202,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     log() {
       if (!controls) return "";
       const changes = controls.changes.filter((change) => change.status !== "ready");
-      return `<section class="catalog-card catalog-section" data-ads-log tabindex="-1"><h2>Change log</h2>${changes.length ? `<ul class="amazon-changes">${changes.map(logItem).join("")}</ul>` : '<p class="catalog-muted">No ad changes have been made in this app.</p>'}</section>`;
+      return `<section class="catalog-card catalog-section" data-ads-log tabindex="-1"><h2>Change log</h2>${changes.length ? `<div class="catalog-table-wrap"><table class="catalog-table ads-log" role="table" aria-label="Change log"><thead role="rowgroup"><tr role="row">${["When", "Campaign", "Keyword", "Change", "Before", "After", "Result"].map((name) => `<th scope="col" role="columnheader">${name}</th>`).join("")}<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Change back</span></th></tr></thead><tbody role="rowgroup">${changes.map(logRows).join("")}</tbody></table></div>` : '<p class="catalog-muted">No ad changes have been made in this app.</p>'}</section>`;
     },
     async onClick(button) {
       const { adsAction: action, campaign: campaignId, change: changeId } = button.dataset;
