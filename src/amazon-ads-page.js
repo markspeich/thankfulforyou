@@ -50,6 +50,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   let suggestionProblem = "";
   let isSuggesting = false;
   let busy = false;
+  let reloading = false; // the round arrow is working
   let active = false;
   let epoch = 0;
   let timer = null;
@@ -99,6 +100,20 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     render();
     scheduleCheck();
     if (data?.state === "connected") await loadControls();
+  }
+
+  /** The round arrow: reads the page again, with the campaigns, bids, and waiting changes as they are now. */
+  async function reload() {
+    if (reloading) return;
+    const requestEpoch = epoch;
+    reloading = true;
+    render();
+    await load();
+    if (requestEpoch !== epoch) return;
+    const focusLost = document.activeElement === document.body;
+    reloading = false;
+    render();
+    if (focusLost) view.querySelector('[data-action="reload"]')?.focus({ preventScroll: true });
   }
 
   // Read apart from the results, so the page still shows them when Amazon does not answer.
@@ -316,8 +331,8 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
           : data.state === "choose_account" ? accountCard()
             : `${data.state === "reconnect_required" ? connectCard("Connect Amazon Ads again", "Amazon stopped accepting the saved sign-in. Earlier results stay here.") : ""}${data.periods ? results() : connected && !data.pending ? '<p class="catalog-empty">No results yet. Use Refresh to ask Amazon for the last 30 days.</p>' : ""}`;
     const problems = [connectionProblem, loadError || (connected ? data.error : "")].filter(Boolean);
-    view.innerHTML = `<header class="catalog-header"><div><h1>Amazon Ads</h1><p>${data?.account ? `${escapeHtml(data.account.name)}. ` : ""}Nothing is sent to Amazon until a change is confirmed.${status}</p></div>
-      ${connected ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
+    view.innerHTML = `<header class="catalog-header"><div><div class="catalog-heading"><h1>Amazon Ads</h1><button type="button" class="orders-refresh-button" data-action="reload" aria-label="Refresh the page" title="Refresh the page: campaigns, bids, and changes as they are now" aria-busy="${reloading}"${reloading || !data ? " disabled" : ""}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg></button></div><p>${data?.account ? `${escapeHtml(data.account.name)}. ` : ""}Nothing is sent to Amazon until a change is confirmed.${status}</p></div>
+      ${connected ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" title="Ask Amazon for new results for the last 30 days" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
       ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
       ${connected && data.pending ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected ? controls.banner() : ""}${body}${connected && data.periods ? controls.log() : ""}`;
     if (data?.periods && ["connected", "reconnect_required"].includes(data.state)) renderPicked();
@@ -338,7 +353,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     if (button.dataset.adsAction) void controls.onClick(button);
     if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
     if (button.hasAttribute("data-no-orders")) { noOrders = !noOrders; renderTerms(); }
-    if (button.dataset.action === "reload") { loadError = ""; render(); void load(); }
+    if (button.dataset.action === "reload") { loadError = ""; void reload(); }
     if (button.dataset.action === "connect") void connect();
     if (button.dataset.action === "refresh") show(await run({ title: "Refreshing Amazon Ads", description: "Asking Amazon for the last 30 days of results.", progressLabel: "Asking Amazon...", failure: "Unable to refresh Amazon Ads.", focus: '[data-action="refresh"]' }, { action: "refresh" }), "[data-pending]");
     if (button.dataset.account) {
@@ -352,6 +367,6 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   return {
     open() { active = true; takeConnectionResult(); render(); return load(); },
     close() { active = false; connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); render(); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); render(); },
   };
 }

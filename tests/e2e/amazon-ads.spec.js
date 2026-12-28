@@ -309,6 +309,31 @@ test("refresh shows a working dialog, then waits for Amazon", async ({ page }) =
   expect(posts).toEqual([{ action: "refresh" }]);
 });
 
+test("the round arrow reads the page again and keeps the picked campaign", async ({ page }, testInfo) => {
+  let isLater = false;
+  let release;
+  const posts = await openApp(page, "/amazon-ads", connected(), { controls: async (route) => {
+    if (isLater) await new Promise((resolve) => { release = resolve; });
+    return route.fulfill({ json: { controls: controls(!isLater ? {} : { changes: [change({ reason: "New since the page opened.", preparedBy: "Marketing" })] }) } });
+  } });
+  await dismiss(page);
+  await page.locator('[data-campaign-row="2"] [data-pick]').click();
+  const button = page.getByRole("button", { name: "Refresh the page" });
+  await expect(page.getByRole("button", { name: "Change limit" })).toBeVisible();
+  isLater = true;
+  await button.click();
+  await expect(button).toBeDisabled();
+  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
+  await page.screenshot({ path: testInfo.outputPath("reload.png") });
+  await expect.poll(() => Boolean(release)).toBe(true);
+  release();
+  await expect(page.getByText("New since the page opened.")).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect(button).toBeFocused();
+  await expect(page.locator('[data-campaign-row="2"] [data-pick]')).toHaveAttribute("aria-pressed", "true");
+  expect(posts).toEqual([]);
+});
+
 test("a failed refresh explains why and keeps the results", async ({ page }) => {
   await openApp(page, "/amazon-ads", connected(), { refresh: (route) => route.fulfill({ status: 502, json: { error: "Amazon Ads did not respond. Try again in a few minutes." } }) });
   await page.getByRole("button", { name: "Refresh", exact: true }).last().click();
