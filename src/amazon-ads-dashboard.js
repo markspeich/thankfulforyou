@@ -1,9 +1,9 @@
 // The dashboard of the Amazon Ads section: whether the ads are changing over time, on numbers the app already saved.
 import { describeChange } from "./amazon-ads-controls.js";
+import { createDateRangeFilter } from "./date-range-filter.js";
 
-const PERIODS = [["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All saved history"]];
-// Fewer weeks than this would be a few loose points, so 30 days also shows 12 weeks.
-const WEEKS_SHOWN = { 30: 12, 90: 13 };
+// Fewer weeks than this would be a few loose points, so short periods also show 12 weeks.
+const MIN_WEEKS = 12;
 const LINES_SHOWN = 8;
 const COLORS = 8;
 const ACOS = { width: 900, height: 400, left: 82, right: 84, top: 112, bottom: 30, noSales: 52, over: 84 };
@@ -18,7 +18,7 @@ const plural = (value, word) => `${count(value)} ${word}${value === 1 ? "" : "s"
 const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const dollars = (cents) => `$${count(Math.round(cents / 100))}`;
 const formatDay = (day, options = {}) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC", ...options });
-const span = ({ from, to }) => `${formatDay(from)} to ${formatDay(to)}`;
+const span = ({ from, to }) => (from === to ? formatDay(from) : `${formatDay(from)} to ${formatDay(to)}`);
 const dayNumber = (day) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 
 /** Spend as a percentage of ad sales. Null without ad sales, which is never the same as 0%. */
@@ -52,12 +52,20 @@ export function groupMarkers(days, x) {
   return groups;
 }
 
+/** The weeks to draw for a period: those it touches, and at least 12. */
+export function weeksFor(weeks, { from, to }) {
+  const end = weeks.findLastIndex((week) => week.from <= to) + 1;
+  const first = weeks.findIndex((week) => week.to >= from);
+  return weeks.slice(Math.max(0, Math.min(first < 0 ? end : first, end - MIN_WEEKS)), end);
+}
+
 /** `run` shows the working and error dialogs and resolves to the answer, or null after a failure. */
 export function createAmazonAdsDashboard({ view, request, run, onAuthenticationError }) {
   let epoch = 0;
   let data = null;
+  let dataKey = ""; // the choice of days that `data` answers
+  let isLoading = false;
   let problem = "";
-  let period = "30";
   let compare = "before";
   const hidden = new Set();
   let openMarker = null; // the first day of the marker whose changes are listed
@@ -65,29 +73,48 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
 
   const node = () => view.querySelector("[data-dashboard]");
 
+  const dateFilter = createDateRangeFilter({
+    idPrefix: "adsDashboard", initialRange: "30d", alignLeft: true, getRoot: node,
+    getRightEdge: () => view.getBoundingClientRect().right,
+    getPeriod: () => data?.current && { startDate: data.current.from, endDate: data.current.to },
+    render: () => render(),
+    onChange({ isCustom }) {
+      openMarker = null;
+      void load();
+      if (isCustom) node()?.querySelector("#adsDashboardCustomRangeButton")?.focus({ preventScroll: true });
+    },
+  });
+
   async function load() {
     const requestEpoch = ++epoch;
+    const key = dateFilter.key();
     problem = "";
+    isLoading = true;
     render();
     try {
-      const { dashboard } = await request({ action: "dashboard" });
+      const { dashboard } = await request({ action: "dashboard", ...dateFilter.value() });
       if (requestEpoch !== epoch) return;
       data = dashboard;
+      dataKey = key;
     } catch (error) {
       if (requestEpoch !== epoch) return;
       if (onAuthenticationError(error)) return;
       problem = error.message;
     }
+    isLoading = false;
     render();
   }
 
-  const chosen = () => data.periods.find(({ name }) => name === period);
-  const reference = () => (compare === "start" ? data.startingLine : chosen().before);
-  const weeksShown = () => (WEEKS_SHOWN[period] ? data.weeks.slice(-WEEKS_SHOWN[period]) : data.weeks);
+  const reference = () => (compare === "start" ? data.startingLine : data.before);
+  const weeksShown = () => weeksFor(data.weeks, data.current);
+  /** Today alone is not a whole day yet, so it is not compared. */
+  const isOnlyToday = () => data.current.from === data.today;
+  /** Why there are no ad results for the chosen days. */
+  const missing = () => (data.current.from > data.lastDay ? "Not in yet" : "Not saved");
 
-  /** The campaigns that spent something in the period, most first, each with a color that stays its own. */
+  /** The campaigns that spent something in the period, or in the last 28 days without results for it, each with a color that stays its own. */
   function lines() {
-    const { campaigns } = chosen().current;
+    const campaigns = data.current.ads?.spendCents ? data.current.campaigns : weeksShown().findLast(({ window }) => window)?.window.campaigns || {};
     const spent = data.campaigns.map((campaign, index) => ({ ...campaign, index, sums: campaigns[campaign.id] })).filter(({ sums }) => sums?.spendCents > 0).sort((a, b) => b.sums.spendCents - a.sums.spendCents);
     const taken = new Set();
     return spent.slice(0, LINES_SHOWN).sort((a, b) => a.index - b.index).map((campaign) => {
@@ -99,31 +126,46 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
   }
 
   function tiles() {
-    const { current } = chosen();
+    const { current } = data;
     const before = reference();
     const { ads } = current;
-    const amount = (name) => changeText({ value: ads?.[name] ?? null, days: current.days }, { value: before?.ads?.[name] ?? null, days: before?.days });
-    const [now, then] = [acosOf(ads), acosOf(before?.ads)];
-    const acosChange = !before?.ads ? "" : now !== null && then !== null ? (now.toFixed(1) === then.toFixed(1) ? "Same as before" : `${now < then ? "Down" : "Up"} from ${then.toFixed(1)}%`) : `Was ${acosText(before.ads).toLowerCase()}`;
-    const totalChange = changeText({ value: current.totalSalesCents, days: current.days }, { value: before?.totalSalesCents ?? null, days: before?.days });
+    const amount = (name) => changeText({ value: ads?.[name] ?? null, days: ads?.days }, { value: before.ads?.[name] ?? null, days: before.ads?.days });
+    const [now, then] = [acosOf(ads), acosOf(before.ads)];
+    const acosChange = !ads || !before.ads ? "" : now !== null && then !== null ? (now.toFixed(1) === then.toFixed(1) ? "Same as before" : `${now < then ? "Down" : "Up"} from ${then.toFixed(1)}%`) : `Was ${acosText(before.ads).toLowerCase()}`;
+    const totalChange = isOnlyToday() ? "" : changeText({ value: current.totalSalesCents, days: current.days }, { value: before.totalSalesCents, days: before.days });
+    const share = ads && current.adDaysSalesCents ? `Ad spend is ${((ads.spendCents / current.adDaysSalesCents) * 100).toFixed(1)}% of ${ads.days === current.days ? "this" : `the sales on ${span(ads)}`}` : isOnlyToday() ? "So far today" : "";
     const tone = (text, isUpGood) => (/^(Up|Down) /.test(text) ? (text.startsWith("Up") === isUpGood ? "is-good" : "is-bad") : "");
     const list = [
-      ["ACOS", acosText(ads), acosChange, tone(acosChange, false), data.target.percent ? `Target ${data.target.percent}%` : "Ad spend as a share of ad sales"],
-      ["Ad spend", money(ads.spendCents), amount("spendCents"), "", `${plural(ads.clicks, "click")}${ads.clicks ? `, ${money(ads.spendCents / ads.clicks)} each` : ""}`],
-      ["Ad sales", money(ads.salesCents), amount("salesCents"), tone(amount("salesCents"), true), `${plural(ads.orders, "order")}${before?.ads && before.days === current.days ? `, was ${count(before.ads.orders)}` : ""}`],
-      ["Total Amazon sales", current.totalSalesCents === null ? "Not saved" : money(current.totalSalesCents), totalChange, tone(totalChange, true), current.totalSalesCents ? `Ad spend is ${((ads.spendCents / current.totalSalesCents) * 100).toFixed(1)}% of this` : ""],
+      ["ACOS", acosText(ads, missing()), acosChange, tone(acosChange, false), data.target.percent ? `Target ${data.target.percent}%` : "Ad spend as a share of ad sales"],
+      ["Ad spend", ads ? money(ads.spendCents) : missing(), amount("spendCents"), "", ads ? `${plural(ads.clicks, "click")}${ads.clicks ? `, ${money(ads.spendCents / ads.clicks)} each` : ""}` : ""],
+      ["Ad sales", ads ? money(ads.salesCents) : missing(), amount("salesCents"), tone(amount("salesCents"), true), ads ? `${plural(ads.orders, "order")}${before.ads?.days === ads.days ? `, was ${count(before.ads.orders)}` : ""}` : ""],
+      ["Total Amazon sales", current.totalSalesCents === null ? "Not saved" : money(current.totalSalesCents), totalChange, tone(totalChange, true), share],
     ];
     return `<dl class="ads-tiles ads-dash-tiles">${list.map(([name, value, change, style, note]) => `<div class="catalog-card"><dt>${name}</dt><dd>${value}</dd>${change ? `<dd class="ads-dash-change ${style}">${change}</dd>` : ""}${note ? `<dd class="catalog-muted">${note}</dd>` : ""}</div>`).join("")}</dl>`;
   }
 
   function notes() {
-    const { current, before, overlapDays } = chosen();
+    const { current, before, startingLine, firstDay, lastDay } = data;
+    const { ads } = current;
+    const then = reference();
+    const savedFrom = `Ad results are saved from ${formatDay(firstDay, { year: "numeric" })}`;
+    const newest = `Amazon sends ad results a day or more late, and the newest are for ${formatDay(lastDay)}`;
+    const isLate = ads && ads.from > current.from;
+    const isShort = ads && ads.to < current.to;
+    const compared = ads || current;
+    const sharedDays = Math.max(0, dayNumber(compared.to < startingLine.to ? compared.to : startingLine.to) - dayNumber(compared.from > startingLine.from ? compared.from : startingLine.from) + 1);
+    const isSame = compared.from === startingLine.from && compared.to === startingLine.to;
+    const isUneven = (ads && then.ads && ads.days !== then.ads.days) || (!isOnlyToday() && current.totalSalesCents !== null && then.totalSalesCents !== null && current.days !== then.days);
     const list = [
-      compare === "before" && !before?.ads ? `Ad results are saved from ${formatDay(data.firstDay, { year: "numeric" })}, so there is no earlier period to compare the ads with.` : "",
-      compare === "start" && !data.startingLine.ads ? "The days before Claude's changes are not saved, so there is nothing to compare with." : "",
-      compare === "start" && data.startingLine.ads && overlapDays ? (overlapDays === current.days ? "These are the same days, so there is nothing to compare yet." : `${plural(overlapDays, "day")} ${overlapDays === 1 ? "is" : "are"} in both periods.`) : "",
-      reference()?.ads && reference().days !== current.days ? "The periods have different lengths, so amounts are compared per day." : "",
-      `Amazon keeps adding ad sales for about a week after a click, so ${formatDay(data.countingFrom)} to ${formatDay(data.lastDay)} are still being counted.`,
+      !ads ? (current.from > lastDay ? `${newest}. The ad figures for ${current.from === current.to ? "this day" : "these days"} are not in yet.` : `${savedFrom}, so there are none for these days.`) : "",
+      isLate || isShort ? `${[isLate ? savedFrom : "", isShort ? newest : ""].filter(Boolean).join(". ")}. The ad figures cover ${span(ads)}.` : "",
+      isOnlyToday() ? "Today is not over, so its total sales are not compared with another day." : "",
+      current.totalSalesCents === null ? "Total sales are saved from Jan 1, 2026, so there is no total for these days." : "",
+      compare === "before" && ads && !before.ads ? `${isLate ? "There" : `${savedFrom}, so there`} is no earlier period to compare the ads with.` : "",
+      compare === "start" && !startingLine.ads ? "The days before Claude's changes are not saved, so there is nothing to compare with." : "",
+      compare === "start" && startingLine.ads && sharedDays ? (isSame ? "These are the same days, so there is nothing to compare yet." : `${plural(sharedDays, "day")} ${sharedDays === 1 ? "is" : "are"} in both periods.`) : "",
+      isUneven ? "The periods have different lengths, so amounts are compared per day." : "",
+      ads && ads.to >= data.countingFrom ? ((days) => `Amazon keeps adding ad sales for about a week after a click, so ${span(days)} ${days.from === days.to ? "is" : "are"} still being counted.`)({ from: ads.from > data.countingFrom ? ads.from : data.countingFrom, to: ads.to }) : "",
       data.salesReadUntil ? `Total sales were last read on ${new Date(data.salesReadUntil).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}, so the last days may be too low.` : "",
       data.problem ? `The last update from Amazon had a problem. The app tries again every hour. ${data.problem}` : "",
     ].filter(Boolean);
@@ -136,11 +178,13 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
 
   function acosChart(campaigns) {
     const weeks = weeksShown().filter(({ window }) => window);
-    if (!weeks.length) return '<p class="catalog-empty">The chart starts once 28 days of ad results are saved.</p>';
+    if (!weeks.length) return `<p class="catalog-empty">There are no 28 days of saved ad results up to these days. They are saved from ${formatDay(data.firstDay, { year: "numeric" })}.</p>`;
     const { width, height, left, right, top, bottom, noSales, over } = ACOS;
     const firstX = dayNumber(weeks[0].to);
-    const changeDays = data.changeDays.filter(({ day }) => dayNumber(day) >= firstX);
-    const lastX = Math.max(dayNumber(weeks.at(-1).to), dayNumber(data.lastDay), ...changeDays.map(({ day }) => dayNumber(day)));
+    // Up to now, the newest changes also show. Older weeks end with their own last day.
+    const isNewest = weeks.at(-1) === data.weeks.at(-1);
+    const changeDays = data.changeDays.filter(({ day }) => dayNumber(day) >= firstX && (isNewest || day <= weeks.at(-1).to));
+    const lastX = Math.max(dayNumber(weeks.at(-1).to), ...(isNewest ? [dayNumber(data.lastDay)] : []), ...changeDays.map(({ day }) => dayNumber(day)));
     const inner = width - left - right - 36;
     const x = (day) => left + 18 + (lastX === firstX ? 0.5 : (dayNumber(day) - firstX) / (lastX - firstX)) * inner;
     const y = (percent) => top + (1 - percent / 100) * (height - top - bottom);
@@ -223,13 +267,14 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
   const table = (label, names, rows) => `<div class="catalog-table-wrap"><table class="catalog-table" role="table" aria-label="${label}">${heads(names)}<tbody role="rowgroup">${rows.map(([first, ...cells]) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(first)}</span></th>${cells.map((cell, index) => `<td role="cell" data-label="${escapeHtml(names[index + 1])}" class="is-num">${escapeHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
   function campaignTable() {
-    const { current } = chosen();
+    const { current } = data;
     const before = reference();
+    if (!current.ads) return `<p class="catalog-empty">${current.from > data.lastDay ? "Amazon has not sent ad results for these days yet." : "No ad results are saved for these days."}</p>`;
     const rows = data.campaigns.map((campaign) => ({ ...campaign, sums: current.campaigns[campaign.id] })).filter(({ sums }) => sums?.spendCents > 0).sort((a, b) => b.sums.spendCents - a.sums.spendCents);
     if (!rows.length) return '<p class="catalog-empty">No campaign spent anything in these days.</p>';
     const none = { spendCents: 0, salesCents: 0 };
-    const row = (name, sums, then) => [name, money(sums.spendCents), money(sums.salesCents), acosText(sums), before?.ads ? acosText(then || none) : "Not saved"];
-    return table("Results by campaign", ["Campaign", "Ad spend", "Ad sales", "ACOS", compare === "start" ? "ACOS before Claude's changes" : "ACOS before"], [...rows.map(({ id, name, sums }) => row(name, sums, before?.campaigns[id])), row("All campaigns", current.ads, before?.ads)]);
+    const row = (name, sums, then) => [name, money(sums.spendCents), money(sums.salesCents), acosText(sums), before.ads ? acosText(then || none) : "Not saved"];
+    return table("Results by campaign", ["Campaign", "Ad spend", "Ad sales", "ACOS", compare === "start" ? "ACOS before Claude's changes" : "ACOS before"], [...rows.map(({ id, name, sums }) => row(name, sums, before.campaigns[id])), row("All campaigns", current.ads, before.ads)]);
   }
 
   function numbers(campaigns) {
@@ -250,18 +295,23 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
     if (problem && !data) return `<p class="catalog-empty" role="alert">The dashboard could not be read. ${escapeHtml(problem)}</p><button type="button" class="catalog-button" data-dash-retry>Try again</button>`;
     if (!data) return '<p class="catalog-empty" role="status">Loading the dashboard...</p>';
     if (!data.firstDay) return `<p class="catalog-empty">No ad results are saved yet. The app asks Amazon for them every hour.${data.problem ? ` ${escapeHtml(data.problem)}` : ""}</p>`;
+    const pressed = (value, label) => `<button type="button" data-dash-compare="${value}" aria-pressed="${compare === value}">${label}</button>`;
+    const choices = `<div class="ads-period">${dateFilter.html()}<div class="catalog-filters" role="group" aria-label="Compare with">${pressed("before", "Compare with the period before")}${pressed("start", "Before Claude's changes")}</div></div>`;
+    // The numbers of other days would be taken for those of the chosen ones.
+    if (problem && dataKey !== dateFilter.key()) return `${choices}<div class="catalog-notices" role="alert"><p>These days could not be read. ${escapeHtml(problem)}</p><button type="button" class="catalog-button" data-dash-retry>Try again</button></div>`;
     const campaigns = lines();
-    const { current } = chosen();
-    const lastWindow = weeksShown().findLast(({ window }) => window)?.window;
+    const weeks = weeksShown();
+    const lastWindow = weeks.findLast(({ window }) => window)?.window;
     charts = {};
-    const pressed = (name, value, isOn, label) => `<button type="button" data-${name}="${value}" aria-pressed="${isOn}">${label}</button>`;
+    const { current } = data;
     const then = reference();
+    const withYears = (days) => (days.from.slice(0, 4) === data.today.slice(0, 4) ? span(days) : days.from === days.to ? formatDay(days.from, { year: "numeric" }) : `${formatDay(days.from, { year: "numeric" })} to ${formatDay(days.to, { year: "numeric" })}`);
+    const isCompared = !isOnlyToday() && ((current.ads && then.ads) || (current.totalSalesCents !== null && then.totalSalesCents !== null));
     return `${problem ? `<div class="catalog-notices" role="alert"><p>The newest numbers could not be read, so these are the earlier ones. ${escapeHtml(problem)}</p><button type="button" class="catalog-button" data-dash-retry>Try again</button></div>` : ""}
-      <div class="ads-period"><div class="catalog-filters" role="group" aria-label="Period">${PERIODS.map(([value, label]) => pressed("dash-period", value, value === period, label)).join("")}</div>
-      <div class="catalog-filters" role="group" aria-label="Compare with">${pressed("dash-compare", "before", compare === "before", "Compare with the period before")}${pressed("dash-compare", "start", compare === "start", "Before Claude's changes")}</div></div>
-      <p class="ads-dash-note"><strong>${span(current)}</strong>${then && (then.ads || then.totalSalesCents !== null) ? `, compared with ${span(then)}` : ""}.${data.updatedAt ? ` Ad results last read ${new Date(data.updatedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.` : ""}</p>
+      ${choices}
+      ${isLoading ? '<p class="ads-dash-note" role="status">Loading the numbers...</p>' : `<p class="ads-dash-note"><strong>${withYears(current)}</strong>${isCompared ? `, compared with ${withYears(then)}` : ""}.${data.updatedAt ? ` Ad results last read ${new Date(data.updatedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.` : ""}</p>`}
       ${tiles()}${notes()}
-      <section class="catalog-card catalog-section"><div class="ads-dash-top"><div><h2>ACOS, 28 days ending each week</h2><p class="catalog-muted">Ad spend as a share of ad sales. Lower is better. Each point covers 28 days, so a change shows fully after about four weeks.</p></div>${targetForm()}</div>
+      <section class="catalog-card catalog-section"><div class="ads-dash-top"><div><h2>ACOS, 28 days ending each week</h2><p class="catalog-muted">Ad spend as a share of ad sales. Lower is better. Each point covers 28 days, so a change shows fully after about four weeks.${weeks.length ? ` The charts show full weeks, ${span({ from: weeks[0].from, to: weeks.at(-1).to })}.` : ""}</p></div>${targetForm()}</div>
         ${lastWindow ? `<div class="ads-dash-chips" role="group" aria-label="Lines"><span><span class="ads-key is-overall"></span>Overall ${acosText(lastWindow)}</span>${campaigns.map(({ id, name, color }) => `<button type="button" data-line="${escapeHtml(id)}" aria-pressed="${!hidden.has(id)}"><span class="ads-key is-color-${color}"></span>${escapeHtml(name)} ${acosText(lastWindow.campaigns[id], "Too new")}</button>`).join("")}</div>` : ""}
         <div class="ads-chart" data-acos>${acosChart(campaigns)}</div></section>
       <div class="ads-dash-two"><section class="catalog-card catalog-section"><h2>Ad spend and ad sales by week</h2><div class="ads-chart">${barChart("spend", "Ad spend and ad sales", [["is-cost", "Ad spend", (week) => money(week.spendCents)], ["is-ads", "Ad sales", (week) => money(week.salesCents)]])}</div></section>
@@ -273,12 +323,15 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
     const target = node();
     if (!target) return;
     const focused = target.contains(document.activeElement) ? document.activeElement : null;
-    const name = focused && ["dashPeriod", "dashCompare", "line", "marker"].find((key) => key in focused.dataset);
-    const selector = name ? `[data-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}="${CSS.escape(focused.dataset[name])}"]` : "";
+    const name = focused && ["dashboardRange", "calDate", "calPreset", "dashCompare", "line", "marker"].find((key) => key in focused.dataset);
+    const selector = name ? `[data-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}="${CSS.escape(focused.dataset[name])}"]` : focused?.id ? `#${CSS.escape(focused.id)}` : "";
     const isOpen = target.querySelector("[data-numbers]")?.open;
     const typed = target.querySelector("#ads-target")?.value;
     const scrolled = target.querySelector('[data-plot="acos"]')?.parentElement.scrollLeft;
     target.innerHTML = body();
+    target.classList.toggle("is-loading", isLoading && Boolean(data));
+    target.setAttribute("aria-busy", String(isLoading));
+    dateFilter.bind();
     // On a phone the chart is wider than the screen, and the newest weeks matter most.
     const scroll = target.querySelector('[data-plot="acos"]')?.parentElement;
     if (scroll) scroll.scrollLeft = scrolled ?? scroll.scrollWidth;
@@ -305,8 +358,7 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
   function onClick(event) {
     const button = event.target.closest?.("[data-dashboard] button");
     if (!button) return;
-    const { dashPeriod, dashCompare, line, marker } = button.dataset;
-    if (dashPeriod) { period = dashPeriod; openMarker = null; render(); }
+    const { dashCompare, line, marker } = button.dataset;
     if (dashCompare) { compare = dashCompare; render(); }
     if (line) { if (!hidden.delete(line)) hidden.add(line); render(); }
     if (marker) { openMarker = openMarker === marker ? null : marker; render(); }
@@ -346,6 +398,6 @@ export function createAmazonAdsDashboard({ view, request, run, onAuthenticationE
 
   return {
     load, render,
-    reset() { epoch += 1; data = null; problem = ""; period = "30"; compare = "before"; hidden.clear(); openMarker = null; charts = null; },
+    reset() { epoch += 1; data = null; dataKey = ""; isLoading = false; problem = ""; dateFilter.reset(); compare = "before"; hidden.clear(); openMarker = null; charts = null; },
   };
 }

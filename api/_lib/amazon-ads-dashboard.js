@@ -5,6 +5,7 @@
 import { AmazonAdsError } from "./amazon-ads-client.js";
 import { addDays, reportPeriod } from "./amazon-ads-report.js";
 import { SALES_START } from "./amazon-sales-by-listing.js";
+import { computeDashboardWindows } from "./dashboard-metrics.js";
 
 // Fixed by its days, not by its numbers: Amazon was still adding sales to its last week.
 export const STARTING_LINE = Object.freeze({ from: "2026-11-28", to: "2026-12-27" });
@@ -18,17 +19,29 @@ const DAY_MS = 86_400_000;
 const daysIn = ({ from, to }) => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1;
 const later = (first, second) => (first > second ? first : second);
 const earlier = (first, second) => (first < second ? first : second);
-const pacificDay = (time) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(time));
+const dayAt = (time, timeZone) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(time));
+const pacificDay = (time) => dayAt(time, "America/Los_Angeles");
 const emptySums = () => ({ spendCents: 0, salesCents: 0, orders: 0, clicks: 0 });
 function addTo(sums, row) { for (const name of Object.keys(sums)) sums[name] += row[name]; }
 /** The first Sunday on or after a day. Weeks run from Monday to Sunday. */
 const sundayFrom = (day) => addDays(day, (7 - new Date(`${day}T00:00:00Z`).getUTCDay()) % 7);
 
+/** The chosen days and the days to compare them with, by the same rules as the main Dashboard. */
+export function dashboardPeriod({ range = "30d", startDate = null, endDate = null, now = new Date() } = {}) {
+  try {
+    const chosen = computeDashboardWindows({ range, startDate, endDate, now });
+    return { range: chosen.range, today: chosen.localTodayKey, from: chosen.startDate, to: chosen.endDate, before: { from: dayAt(chosen.prevStart, chosen.timeZone), to: dayAt(chosen.prevEnd, chosen.timeZone) } };
+  } catch (error) {
+    if (error.statusCode === 400) throw new AmazonAdsError(error.message, { statusCode: 422 });
+    throw error;
+  }
+}
+
 /**
  * `rows` are campaign results per day, saved from `firstDay` to `lastDay` without gaps. `orders` are the
- * Amazon orders that count as sales. Null always means not known, never zero.
+ * Amazon orders that count as sales. `period` comes from dashboardPeriod. Null always means not known, never zero.
  */
-export function summarizeDashboard({ rows, firstDay, lastDay, orders, changes }) {
+export function summarizeDashboard({ rows, firstDay, lastDay, orders, changes, period }) {
   const saved = { from: firstDay, to: lastDay };
   const totalByDay = new Map();
   for (const { day, subtotalCents } of orders) totalByDay.set(day, (totalByDay.get(day) || 0) + subtotalCents);
@@ -66,12 +79,22 @@ export function summarizeDashboard({ rows, firstDay, lastDay, orders, changes })
     return { ...span, days: daysIn(span), ads: isSaved ? all : null, campaigns: byCampaign, totalSalesCents };
   }
 
-  const periods = [30, 90, "all"].map((name) => {
-    const from = name === "all" ? firstDay : later(firstDay, addDays(lastDay, 1 - name));
-    const current = sum({ from, to: lastDay });
-    const overlap = daysIn({ from: later(from, STARTING_LINE.from), to: earlier(lastDay, STARTING_LINE.to) });
-    return { name: String(name), current, before: name === "all" ? null : sum({ from: addDays(from, -current.days), to: addDays(from, -1) }), overlapDays: Math.max(0, overlap) };
-  });
+  /**
+   * Ad results end a day or more before today and start with the saved history, while total sales are there
+   * for every day. So `ads` covers the part of the chosen days that is saved, and says which part that is.
+   */
+  function sumPeriod(span, adSpan) {
+    const ads = adSpan && adSpan.from <= adSpan.to ? sum(adSpan) : null;
+    return {
+      ...sum(span), ads: ads?.ads ? { from: ads.from, to: ads.to, days: ads.days, ...ads.ads } : null, campaigns: ads?.campaigns || {},
+      // What ad spend can be held against.
+      adDaysSalesCents: ads?.ads ? ads.totalSalesCents : null,
+    };
+  }
+  const current = sumPeriod({ from: period.from, to: period.to }, { from: later(period.from, firstDay), to: earlier(period.to, lastDay) });
+  // The comparison leaves out as many of its last days as are missing from the chosen ones.
+  const isWhole = current.ads?.from === period.from;
+  const before = sumPeriod(period.before, isWhole ? { from: period.before.from, to: earlier(period.before.to, addDays(period.before.from, current.ads.days - 1)) } : null);
 
   const weeks = [];
   for (let to = sundayFrom(addDays(firstDay, 6)); to <= lastDay; to = addDays(to, 7)) {
@@ -97,8 +120,8 @@ export function summarizeDashboard({ rows, firstDay, lastDay, orders, changes })
     if (entry.changes.length < CHANGES_SHOWN) entry.changes.push(change);
   }
   return {
-    firstDay, lastDay, countingFrom: addDays(lastDay, 1 - COUNTING_DAYS), campaigns: known.map(({ id, name }) => ({ id, name })), periods,
-    startingLine: sum(STARTING_LINE), weeks, changeDays: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+    firstDay, lastDay, countingFrom: addDays(lastDay, 1 - COUNTING_DAYS), campaigns: known.map(({ id, name }) => ({ id, name })), range: period.range, today: period.today, current, before,
+    startingLine: sumPeriod(STARTING_LINE, STARTING_LINE), weeks, changeDays: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
   };
 }
 
@@ -108,7 +131,7 @@ export function createAmazonAdsDashboard({ readCampaigns, salesStore, changeStor
     return { percent, canSet };
   };
   return {
-    async read({ workspaceId, accountId, userId }) {
+    async read({ workspaceId, accountId, userId, period = dashboardPeriod() }) {
       const [ads, target, changes, salesUpdatedAt] = await Promise.all([
         readCampaigns({ workspaceId, accountId }),
         describeTarget({ workspaceId, userId }),
@@ -121,12 +144,14 @@ export function createAmazonAdsDashboard({ readCampaigns, salesStore, changeStor
       // because the report was asked for a while before it was saved.
       const covered = ads.updatedAt ? reportPeriod(new Date(Date.parse(ads.updatedAt) - DAY_MS)).endDate : ads.lastDay;
       const lastDay = later(ads.lastDay, covered);
-      const from = later(SALES_START, earlier(ads.firstDay, addDays(lastDay, -179)));
-      const orders = await salesStore.listOrders({ workspaceId, from, to: lastDay });
+      const from = later(SALES_START, [ads.firstDay, period.from, period.before.from, STARTING_LINE.from].reduce(earlier));
+      const orders = await salesStore.listOrders({ workspaceId, from, to: later(period.to, lastDay) });
+      // Today is never complete, and the page says so.
+      const lastFullDay = earlier(period.to, addDays(period.today, -1));
       return {
-        ...status, ...summarizeDashboard({ rows: ads.rows, firstDay: ads.firstDay, lastDay, orders, changes }),
+        ...status, ...summarizeDashboard({ rows: ads.rows, firstDay: ads.firstDay, lastDay, orders, changes, period }),
         // Total sales of the last days are too low until the ledger has been read after them.
-        salesReadUntil: salesUpdatedAt && pacificDay(salesUpdatedAt) <= lastDay ? salesUpdatedAt : null,
+        salesReadUntil: salesUpdatedAt && pacificDay(salesUpdatedAt) <= lastFullDay ? salesUpdatedAt : null,
       };
     },
     /** `current` is what the page showed, so no newer choice is lost. */

@@ -1,30 +1,51 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAmazonAdsDashboard as createDashboardPage, acosText, changeText, groupMarkers } from "../../src/amazon-ads-dashboard.js";
-import { createAmazonAdsDashboard, summarizeDashboard } from "../../api/_lib/amazon-ads-dashboard.js";
+import { createAmazonAdsDashboard as createDashboardPage, acosText, changeText, groupMarkers, weeksFor } from "../../src/amazon-ads-dashboard.js";
+import { createAmazonAdsDashboard, dashboardPeriod, summarizeDashboard } from "../../api/_lib/amazon-ads-dashboard.js";
 import { createAmazonAdsHandler } from "../../api/_lib/amazon-ads-handler.js";
 import { addDays } from "../../api/_lib/amazon-ads-report.js";
 import { describeChange } from "../../src/amazon-ads-controls.js";
 
 const row = (day, campaignId = "1", values = {}) => ({ day, campaignId, campaign: `Campaign ${campaignId}`, spendCents: 100, salesCents: 200, orders: 1, clicks: 2, ...values });
 const daily = (from, to, campaignId, values) => { const rows = []; for (let day = from; day <= to; day = addDays(day, 1)) rows.push(row(day, campaignId, values)); return rows; };
-const summarize = (values = {}) => summarizeDashboard({ rows: daily("2026-09-29", "2026-12-27"), firstDay: "2026-09-29", lastDay: "2026-12-27", orders: [], changes: [], ...values });
+/** What a choice of days means at noon on a day in Chicago. */
+const periodOn = (day, range = "30d", dates = {}) => dashboardPeriod({ range, ...dates, now: new Date(`${day}T18:00:00Z`) });
+const summarize = (values = {}) => summarizeDashboard({ rows: daily("2026-09-29", "2026-12-27"), firstDay: "2026-09-29", lastDay: "2026-12-27", orders: [], changes: [], period: periodOn("2026-12-28"), ...values });
 
 describe("ads dashboard numbers", () => {
-  it("adds up each period and the same number of days before it", () => {
-    const { periods, startingLine } = summarize({ orders: [{ day: "2026-12-27", subtotalCents: 900 }, { day: "2026-11-27", subtotalCents: 500 }] });
-    const [month, quarter, all] = periods;
-    expect(month).toMatchObject({ name: "30", overlapDays: 30, current: { from: "2026-11-28", to: "2026-12-27", days: 30, totalSalesCents: 900, ads: { spendCents: 3000, salesCents: 6000, orders: 30, clicks: 60 } }, before: { from: "2026-10-29", to: "2026-11-27", totalSalesCents: 500, ads: { spendCents: 3000 } } });
-    // Older ad results are missing, not zero. Total sales go back further.
-    expect(quarter).toMatchObject({ current: { from: "2026-09-29", days: 90 }, before: { ads: null, campaigns: {}, totalSalesCents: 0 } });
-    expect(all).toMatchObject({ current: { from: "2026-09-29", days: 90 }, before: null });
-    expect(startingLine).toMatchObject({ from: "2026-11-28", to: "2026-12-27", ads: { spendCents: 3000 } });
+  it("uses the days of the main Dashboard, and compares the ads over as many days as are in", () => {
+    const orders = [{ day: "2026-12-28", subtotalCents: 700 }, { day: "2026-12-27", subtotalCents: 900 }, { day: "2026-11-28", subtotalCents: 500 }];
+    const { range, today, current, before, startingLine } = summarize({ orders });
+    expect({ range, today }).toEqual({ range: "30d", today: "2026-12-28" });
+    // Today has sales, but no ad results yet.
+    expect(current).toMatchObject({ from: "2026-11-29", to: "2026-12-28", days: 30, totalSalesCents: 1600, adDaysSalesCents: 900, ads: { from: "2026-11-29", to: "2026-12-27", days: 29, spendCents: 2900, orders: 29 } });
+    expect(before).toMatchObject({ from: "2026-10-30", to: "2026-11-28", totalSalesCents: 500, ads: { from: "2026-10-30", to: "2026-11-27", days: 29, spendCents: 2900 } });
+    expect(startingLine).toMatchObject({ from: "2026-11-28", to: "2026-12-27", ads: { days: 30, spendCents: 3000 } });
+  });
+  it("never shows missing ad results as zero", () => {
+    const at = (range, dates) => summarize({ period: periodOn("2026-12-28", range, dates), orders: [{ day: "2026-12-28", subtotalCents: 700 }] });
+    expect(at("today")).toMatchObject({ current: { from: "2026-12-28", to: "2026-12-28", ads: null, campaigns: {}, adDaysSalesCents: null, totalSalesCents: 700 }, before: { from: "2026-12-27", ads: null } });
+    expect(at("yesterday")).toMatchObject({ current: { from: "2026-12-27", ads: { days: 1, spendCents: 100 } }, before: { from: "2026-12-26", to: "2026-12-26", ads: { spendCents: 100 } } });
+    expect(at("mtd")).toMatchObject({ current: { from: "2026-12-01", ads: { days: 27 } }, before: { from: "2026-11-01", to: "2026-11-28", ads: { to: "2026-11-27", days: 27 } } });
+    // Saved history starts in the middle of the year.
+    expect(at("ytd")).toMatchObject({ current: { from: "2026-01-01", totalSalesCents: 700, ads: { from: "2026-09-29", days: 90 } }, before: { from: "2025-01-01", to: "2025-12-28", ads: null, totalSalesCents: null } });
+    expect(at("custom", { startDate: "2026-08-01", endDate: "2026-08-31" })).toMatchObject({ current: { ads: null, totalSalesCents: 0 }, before: { from: "2026-07-01", to: "2026-07-31", ads: null } });
+    expect(() => at("custom", { startDate: "2026-08-31", endDate: "2026-08-01" })).toThrow(/on or before/);
   });
   it("keeps the days before the changes fixed while the last 30 days move on", () => {
-    const later = (lastDay) => summarize({ rows: daily("2026-09-29", lastDay), lastDay });
-    expect(later("2027-01-10").periods[0]).toMatchObject({ overlapDays: 16, current: { from: "2026-12-12", to: "2027-01-10" } });
-    expect(later("2027-01-26").periods[0].overlapDays).toBe(0);
-    expect(later("2027-01-26").startingLine).toMatchObject({ from: "2026-11-28", to: "2026-12-27", ads: { spendCents: 3000 } });
+    const later = summarize({ rows: daily("2026-09-29", "2027-01-26"), lastDay: "2027-01-26", period: periodOn("2027-01-27") });
+    expect(later.current).toMatchObject({ from: "2026-12-29", to: "2027-01-27" });
+    expect(later.startingLine).toMatchObject({ from: "2026-11-28", to: "2026-12-27", ads: { spendCents: 3000 } });
     expect(summarize({ rows: daily("2026-12-01", "2026-12-27"), firstDay: "2026-12-01" }).startingLine.ads).toBeNull();
+  });
+  it("draws the weeks of the chosen days, and at least 12", () => {
+    const { weeks } = summarize();
+    const shown = (from, to) => { const list = weeksFor(weeks, { from, to }); return [list.length, list[0]?.from, list.at(-1)?.to]; };
+    expect(weeks).toHaveLength(12);
+    const many = Array.from({ length: 30 }, (_, index) => ({ from: addDays("2026-06-01", index * 7), to: addDays("2026-06-07", index * 7) }));
+    expect(weeksFor(many, { from: "2026-12-28", to: "2026-12-28" })).toEqual(many.slice(-12));
+    expect(weeksFor(many, { from: "2026-08-05", to: "2026-08-11" })).toEqual(many.slice(0, 11));
+    expect(weeksFor(many, { from: "2026-01-01", to: "2026-12-28" })).toEqual(many);
+    expect(shown("2026-01-01", "2026-02-01")).toEqual([0, undefined, undefined]);
   });
   it("draws whole weeks from Monday to Sunday, each with 28 days of ACOS", () => {
     const { weeks } = summarize({ rows: daily("2026-09-29", "2026-12-30"), lastDay: "2026-12-30" });
@@ -50,7 +71,7 @@ describe("ads dashboard numbers", () => {
     const make = (ads, synced = "2026-12-29T08:00:00Z") => createAmazonAdsDashboard({
       readCampaigns: async () => ({ rows: daily("2026-12-01", "2026-12-20"), firstDay: "2026-12-01", lastDay: "2026-12-20", updatedAt: "2026-12-28T20:00:00Z", problem: null, ...ads }),
       salesStore: { listOrders: vi.fn(async () => []), getSyncTime: async () => synced }, changeStore: { getTargetAcos: async () => 20, isConfirmer: async () => false, listApplied: async () => [] },
-    }).read({ workspaceId: "w", accountId: "a", userId: "u" });
+    }).read({ workspaceId: "w", accountId: "a", userId: "u", period: periodOn("2026-12-28") });
     expect(await make()).toMatchObject({ lastDay: "2026-12-26", salesReadUntil: null, target: { percent: 20, canSet: false } });
     expect((await make({}, "2026-12-25T08:00:00Z")).salesReadUntil).toBe("2026-12-25T08:00:00Z");
     expect(await make({ rows: [], firstDay: null, lastDay: null })).toMatchObject({ firstDay: null });
@@ -82,6 +103,8 @@ describe("the ACOS target", () => {
     const [person, agent] = [{ workspaceId: "w", userId: "mark" }, { workspaceId: "w", userId: null, agentId: "x" }];
     for (const action of ["dashboard", "setTargetAcos"]) expect((await call(agent, { action })).code).toBe(403);
     expect((await call(person, { action: "dashboard" })).body).toEqual({ dashboard: { firstDay: null } });
+    await call(person, { action: "dashboard", range: "custom", startDate: "2026-12-01", endDate: "2026-12-05" });
+    expect(service.readDashboard).toHaveBeenLastCalledWith({ workspaceId: "w", userId: "mark", range: "custom", startDate: "2026-12-01", endDate: "2026-12-05" });
     expect((await call(person, { action: "setTargetAcos", percent: 5, current: null })).body).toEqual({ target: { percent: 5 } });
     expect(service.setTargetAcos).toHaveBeenCalledWith({ workspaceId: "w", userId: "mark", percent: 5, current: null });
   });

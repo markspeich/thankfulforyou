@@ -3,7 +3,7 @@ import { assertReadableRows, parseReport, reportFields, reportPeriod, summarizeR
 import { advertisedProducts } from "./amazon-ads-advertised.js";
 import { createAmazonAdsChangeService } from "./amazon-ads-changes.js";
 import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
-import { createAmazonAdsDashboard } from "./amazon-ads-dashboard.js";
+import { createAmazonAdsDashboard, dashboardPeriod } from "./amazon-ads-dashboard.js";
 import { createAmazonAdsHistory } from "./amazon-ads-history.js";
 import { createSalesByListing } from "./amazon-sales-by-listing.js";
 import { createSalesByListingStore } from "./amazon-sales-by-listing-store.js";
@@ -151,9 +151,10 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
   }
 
   return {
-    async readDashboard({ workspaceId, userId }) {
+    async readDashboard({ workspaceId, userId, range, startDate, endDate }) {
+      const period = dashboardPeriod({ range, startDate, endDate, now: new Date(now()) });
       const { accountId, dashboard } = await openDashboard(workspaceId);
-      return dashboard.read({ workspaceId, accountId, userId });
+      return dashboard.read({ workspaceId, accountId, userId, period });
     },
     async setTargetAcos({ workspaceId, userId, percent, current }) {
       const { accountId, dashboard } = await openDashboard(workspaceId);
