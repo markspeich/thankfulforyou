@@ -1,8 +1,9 @@
 import { gzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-import { createAmazonAdsClient } from "../../api/_lib/amazon-ads-client.js";
+import { AmazonAdsError, createAmazonAdsClient } from "../../api/_lib/amazon-ads-client.js";
 import { parseCsv, parseReport, reportFields, reportPeriod, summarizeReport } from "../../api/_lib/amazon-ads-report.js";
+import { createAmazonAdsHistory } from "../../api/_lib/amazon-ads-history.js";
 import { createAmazonAdsService } from "../../api/_lib/amazon-ads-service.js";
 import { hashTodoKey } from "../../api/_lib/todo-service.js";
 import { createAmazonAdsAuth, createAmazonAdsCallbackHandler, createAmazonAdsHandler } from "../../api/_lib/amazon-ads-handler.js";
@@ -185,8 +186,9 @@ describe("Amazon Ads routes", () => {
     const now = () => new Date("2026-12-23T20:45:00Z");
     // A failure here must not stop the reports.
     const refreshSuggestions = vi.fn(async () => { throw new Error("busy"); });
+    const updateHistory = vi.fn(async () => { throw new Error("no history"); });
     const run = async (report) => {
-      const scheduled = { start: vi.fn(async () => ({ error: null })), collect: vi.fn(async () => ({ error: null })), changes: () => ({ refreshSuggestions }) };
+      const scheduled = { start: vi.fn(async () => ({ error: null })), collect: vi.fn(async () => ({ error: null })), changes: () => ({ refreshSuggestions }), updateHistory };
       const res = response();
       await createScheduledAmazonAdsHandler({ env, now, listWorkspaces: async () => [{ id: "w" }], createStore: () => fakeStore(undefined, report), createService: () => scheduled, recordRun: async () => {}, logError: () => {} })({ method: "GET", headers: { authorization: "Bearer s" } }, res);
       return [scheduled.start.mock.calls.length, scheduled.collect.mock.calls.length, res.statusCode];
@@ -196,6 +198,7 @@ describe("Amazon Ads routes", () => {
     expect(await run({ lastAttemptAt: "2026-12-23T19:45:00Z" })).toEqual([0, 0, 200]);
     expect(await run({ lastAttemptAt: "2026-12-22T20:45:00Z" })).toEqual([1, 0, 200]);
     expect(refreshSuggestions).toHaveBeenCalledTimes(4);
+    expect(updateHistory).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -671,5 +674,101 @@ describe("Amazon Ads changes", () => {
     await expect(bid(changes, "k1", 80)).rejects.toThrow(/Keywords and bids could not be read/);
     await send(changes, (await prepare(changes, "1", "state", "PAUSED")).changeId);
     expect(updates).toHaveLength(1);
+  });
+});
+
+describe("Amazon Ads daily history", () => {
+  const hour = 60 * 60 * 1000;
+  // `answer` gives the rows of a report, or "refused", "failed", "busy", or "waiting".
+  function setupHistory(answer, { names = [] } = {}) {
+    const clock = { time: Date.parse("2026-12-28T20:45:00Z") };
+    const jobs = new Map();
+    const saved = [];
+    const asked = [];
+    const blank = { reportId: null, requestedAt: null, startDate: null, endDate: null, recentAt: null, reachesBackTo: null, isComplete: false, notBefore: null, misses: 0, fieldChoice: 0, lastError: null };
+    const store = {
+      getJob: async ({ kind }) => jobs.get(kind) || blank,
+      saveJob: async ({ kind, job }) => { jobs.set(kind, job); },
+      saveDays: vi.fn(async (values) => { saved.push(values); }),
+      readDays: vi.fn(async () => ({ rows: [{}], count: 3, firstDay: "2026-11-28", lastDay: "2026-12-27" })),
+    };
+    const client = {
+      createReport: async (request) => {
+        const result = answer(request);
+        asked.push(request);
+        if (result === "refused") throw new AmazonAdsError("Unknown field", { refused: true });
+        if (result === "busy") throw new AmazonAdsError("Busy");
+        return String(asked.length - 1);
+      },
+      getReport: async ({ reportId }) => { const result = answer(asked[reportId]); return { status: result === "failed" ? "FAILED" : result === "waiting" ? "PENDING" : "COMPLETED", urls: [reportId] }; },
+      downloadReportPart: async ({ url }) => { const request = asked[url]; return [request.fields.join(","), ...answer(request).map((row) => request.fields.map((name) => row[name] ?? "").join(","))].join("\n"); },
+      listBids: async () => ({ targets: names }),
+    };
+    const history = createAmazonAdsHistory({ readAccount: async () => ({ accessToken: "t", accountId: "a1" }), client, store, now: () => new Date(clock.time) });
+    const run = async (times = 1) => { for (let index = 0; index < times; index += 1) { await history.update({ workspaceId: "w" }); clock.time += hour; } };
+    return { history, store, jobs, saved, asked, run, clock };
+  }
+  const row = (day, values = {}) => ({ "date.value": day, "campaign.id": "1", "campaign.name": "Nurse", "metric.impressions": 10, "metric.clicks": 2, "metric.totalCost": "1.10", "metric.sales": "9.99", "metric.purchases": 1, "budgetCurrency.value": "USD", ...values });
+
+  it("saves the last 30 days, then older ones until Amazon has no more, and reads recent days again daily", async () => {
+    const { run, saved, jobs } = setupHistory(({ startDate, endDate }) => (endDate < "2026-10-01" ? [] : [row(startDate), row(startDate)]));
+    await run(2);
+    const campaigns = () => saved.filter(({ kind }) => kind === "campaigns").map(({ startDate, endDate }) => [startDate, endDate]);
+    expect(saved.find(({ kind }) => kind === "campaigns").rows).toEqual([expect.objectContaining({ day: "2026-11-28", campaignId: "1", campaign: "Nurse", spendCents: 220, orders: 2 })]);
+    await run(8);
+    expect(campaigns()).toEqual([["2026-11-28", "2026-12-27"], ["2026-10-29", "2026-11-27"], ["2026-09-29", "2026-10-28"]]);
+    expect(jobs.get("campaigns")).toMatchObject({ isComplete: true, reportId: null });
+    await run(14);
+    expect(campaigns().at(-1)).toEqual(["2026-11-29", "2026-12-28"]);
+    expect(jobs.get("campaigns")).toMatchObject({ isComplete: true });
+  });
+  it("tries the other field name when Amazon refuses one, and keeps the other kinds going", async () => {
+    const { run, saved, jobs, asked } = setupHistory(({ fields, startDate }) => (fields.includes("placement.name") || fields.some((name) => name.startsWith("advertised")) ? "refused" : [row(startDate, { "placementClassification.value": "Top of Search" })]));
+    await run(2);
+    expect(saved.find(({ kind }) => kind === "placements").rows[0]).toMatchObject({ itemId: "Top of Search", item: "Top of Search" });
+    expect(new Set(saved.map(({ kind }) => kind))).toEqual(new Set(["campaigns", "targets", "searchTerms", "placements"]));
+    expect(jobs.get("products")).toMatchObject({ reportId: null, recentAt: null, lastError: "Unknown field", fieldChoice: 0 });
+    const productRequests = () => asked.filter(({ fields }) => fields.some((name) => name.startsWith("advertised"))).length;
+    expect(productRequests()).toBe(2);
+    await run(20);
+    expect(productRequests()).toBe(4);
+  });
+  it("never counts a busy or late Amazon as the end of the history", async () => {
+    let mode = "busy";
+    const { run, jobs, store } = setupHistory(({ startDate, endDate }) => (endDate === "2026-12-27" ? [row(startDate)] : mode));
+    await run(6);
+    expect(jobs.get("campaigns")).toMatchObject({ misses: 0, isComplete: false, lastError: "Busy" });
+    mode = "waiting";
+    await run(9);
+    expect(jobs.get("campaigns")).toMatchObject({ misses: 0, isComplete: false, reachesBackTo: "2026-11-28" });
+    expect(store.saveDays.mock.calls.filter(([{ kind }]) => kind === "campaigns")).toHaveLength(1);
+  });
+  it("refuses rows outside the asked days, and saves the words of a keyword", async () => {
+    const { run, saved, jobs } = setupHistory(({ fields, startDate }) => [row(fields.includes("adGroupTarget.id") ? startDate : "2020-01-01", { "adGroupTarget.id": "77" })], { names: [{ id: "77", name: "badge reel", kind: "Exact match" }] });
+    await run(2);
+    expect(saved.map(({ kind, rows }) => [kind, rows[0].item])).toEqual([["targets", "badge reel, Exact match"]]);
+    expect(jobs.get("campaigns").lastError).toMatch(/not asked for/);
+  });
+  it("reads saved days for the page and a Claude's key", async () => {
+    const { history, store } = setupHistory(() => []);
+    const ask = (values) => history.read({ workspaceId: "w", accountId: "a1", kind: "campaigns", from: "2026-12-01", to: "2026-12-27", ...values });
+    expect(await ask({ offset: 1 })).toMatchObject({ count: 3, nextOffset: 2, saved: { firstDay: "2026-11-28" } });
+    expect(store.readDays).toHaveBeenCalledWith(expect.objectContaining({ campaignId: null, totals: false, limit: 5000 }));
+    for (const values of [{ kind: "toString" }, { kind: undefined }, { from: "2026-02-30" }, { from: "2026-12-28" }, { campaignId: 5 }, { totals: "yes" }, { offset: -1 }]) await expect(ask(values)).rejects.toMatchObject({ statusCode: 400 });
+    const service = { readHistory: vi.fn(async () => "days"), listProducts: async () => ["ad"] };
+    const post = async (body) => { const res = { setHeader() {}, status() { return this; }, json(body) { this.body = body; } }; await createAmazonAdsHandler({ env, resolveAuth: async () => ({ workspaceId: "w", userId: null, agentId: "m" }), createService: () => service })({ method: "POST", headers: { host: "app.example" }, body }, res); return res.body; };
+    expect(await post({ action: "history", kind: "campaigns", workspaceId: "other" })).toEqual({ history: "days" });
+    expect(service.readHistory.mock.calls[0][0].workspaceId).toBe("w");
+    expect(await post({ action: "products" })).toEqual({ products: ["ad"] });
+  });
+  it("reads the advertised products and how a campaign bids", async () => {
+    const amount = { monetaryBudgetValue: { monetaryBudget: { value: 5, currencyCode: "USD" } } };
+    const fetchImpl = async (url) => json(url.endsWith("/query/ads")
+      ? { ads: [{ adId: 5, adGroupId: 9, campaignId: 1, state: "ENABLED", status: { deliveryStatus: "DELIVERING" }, creative: { productCreative: { productCreativeSettings: { advertisedProduct: { productId: "B0TEST" } } } } }] }
+      : { campaigns: [{ campaignId: 1, name: "Nurse", state: "ENABLED", budgets: [{ recurrenceTimePeriod: "DAILY", budgetValue: amount }], optimizations: { bidSettings: { bidStrategy: "SALES_DOWN_ONLY", bidAdjustments: { placementBidAdjustments: [{ placement: "TOP_OF_SEARCH", percentage: 20 }] } } } }] });
+    const client = createAmazonAdsClient({ env, fetchImpl });
+    const account = { accessToken: "t", profileId: "p" };
+    expect(await client.listProducts(account)).toEqual([{ id: "5", campaignId: "1", adGroupId: "9", asin: "B0TEST", state: "ENABLED", delivery: "Delivering" }]);
+    expect((await client.listCampaigns(account))[0]).toMatchObject({ bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [{ placement: "TOP_OF_SEARCH", percent: 20 }] });
   });
 });

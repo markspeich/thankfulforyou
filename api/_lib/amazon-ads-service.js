@@ -1,6 +1,7 @@
 import { AmazonAdsError, createAmazonAdsClient, hasAmazonAdsConfig } from "./amazon-ads-client.js";
 import { assertReadableRows, parseReport, reportFields, reportPeriod, summarizeReport } from "./amazon-ads-report.js";
 import { createAmazonAdsChangeService } from "./amazon-ads-changes.js";
+import { createAmazonAdsHistory } from "./amazon-ads-history.js";
 import { createAmazonAdsStore } from "./amazon-ads-store.js";
 
 // Amazon asks apps to check a report at most once a minute.
@@ -10,7 +11,7 @@ const REPORT_KINDS = ["campaigns", "searchTerms"];
 // Results per keyword are extra: without them, the rest of the page still updates.
 const TARGET_WAIT_MS = 30 * 60 * 1000;
 
-export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, now = () => new Date() } = {}) {
+export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, now = () => new Date() } = {}) {
   const configured = () => hasAmazonAdsConfig(env);
 
   const toAccount = ({ id, name }) => ({ id, name });
@@ -132,7 +133,17 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
     return describe({ workspaceId });
   }
 
+  const history = () => createAmazonAdsHistory({ readAccount, client, now, ...(historyStore ? { store: historyStore } : {}) });
+
   return {
+    /** Moves the permanent daily history one step on. */
+    updateHistory: (options) => history().update(options),
+    async readHistory({ workspaceId, ...options }) {
+      const connection = await store.getConnection({ workspaceId });
+      if (!connection?.accountId) throw new AmazonAdsError("Connect Amazon Ads first.", { statusCode: 409 });
+      return history().read({ ...options, workspaceId, accountId: connection.accountId });
+    },
+    listProducts: async ({ workspaceId }) => client.listProducts(await readAccount(workspaceId)),
     configured, describe, start, collect,
     changes: () => createAmazonAdsChangeService({ readAccount, client, now, ...(changeStore ? { store: changeStore } : {}) }),
     authorizeUrl: ({ redirectUri, state }) => client.buildAuthorizeUrl({ redirectUri, state }),

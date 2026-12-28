@@ -23,7 +23,7 @@ const SUGGESTION_WAITS_MS = [3_000, 6_000, 12_000, 20_000];
 const SUGGESTION_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
 
 export class AmazonAdsError extends Error {
-  constructor(message, { statusCode = 502, reconnect = false, uncertain = false } = {}) {
+  constructor(message, { statusCode = 502, reconnect = false, uncertain = false, refused = false } = {}) {
     super(message);
     this.name = "AmazonAdsError";
     this.statusCode = statusCode;
@@ -31,6 +31,8 @@ export class AmazonAdsError extends Error {
     this.reconnect = reconnect;
     // True when Amazon may have received the request, so a change must not be called refused.
     this.uncertain = uncertain;
+    // True when Amazon turned down what was asked, so asking the same again won't help.
+    this.refused = refused;
   }
 }
 
@@ -93,13 +95,19 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     const reason = payload?.message || payload?.details;
     if (response.status === 401 || response.status === 403) throw new AmazonAdsError(withReason("Amazon refused access to the ads account. Check that Amazon approved this app for the Ads API and that the person who connected it can open the ads account.", reason));
     if (response.status === 429) throw new AmazonAdsError(withReason("Amazon Ads is limiting requests right now. Try again in a few minutes.", reason));
-    throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500 });
+    throw new AmazonAdsError(withReason("Amazon Ads could not complete the request.", reason), { uncertain: response.ok || response.status >= 500, refused: response.status === 400 || response.status === 422 });
   }
   // The profile is one account in the United States. The account id covers every country, and Amazon refuses to list campaigns that way.
   const profileHeader = ({ profileId }) => {
     if (!profileId) throw new AmazonAdsError("Amazon did not say which US profile this ads account uses, so ads can't be changed here.");
     return { "Amazon-Advertising-API-Scope": profileId };
   };
+
+  /** How Amazon may move a campaign's bids. Only shown, so an unknown value is left empty. */
+  function biddingFrom({ bidStrategy, bidAdjustments } = {}) {
+    const placements = (bidAdjustments?.placementBidAdjustments || []).filter(({ placement, percentage }) => placement && Number.isFinite(percentage));
+    return { bidStrategy: safeReason(bidStrategy) || null, placementAdjustments: placements.map(({ placement, percentage }) => ({ placement: safeReason(placement), percent: percentage })) };
+  }
 
   function campaignFrom(campaign) {
     const budget = campaign?.budgets?.[0];
@@ -109,6 +117,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     return {
       id: String(campaign.campaignId), name: safeReason(campaign.name) || "Campaign", state: campaign.state, budgetCents: Math.round(amount.value * 100),
       ruleBudgetCents: Number.isFinite(amount.ruleValue) ? Math.round(amount.ruleValue * 100) : null, ended: Boolean(campaign.endDateTime) && Date.parse(campaign.endDateTime) < Date.now(),
+      ...biddingFrom(campaign.optimizations?.bidSettings),
     };
   }
 
@@ -154,7 +163,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
       nextToken = payload.nextToken || null;
       if (!nextToken) return items;
     }
-    throw new AmazonAdsError(`There are too many ${key === "campaigns" ? "campaigns" : "keywords"} to change them on this page.`);
+    throw new AmazonAdsError(`There are too many ${{ campaigns: "campaigns", ads: "ads" }[key] || "keywords"} to read them here.`);
   }
 
   const update = (kind, account, item) => change(`update/${kind}`, account, { [kind]: [item] });
@@ -172,7 +181,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     if (report?.reportId) return report;
     const failure = payload.error?.[0];
     const detail = failure?.errors?.[0] || failure;
-    throw new AmazonAdsError(withReason("Amazon did not accept the report request.", detail?.message || detail?.code));
+    throw new AmazonAdsError(withReason("Amazon did not accept the report request.", detail?.message || detail?.code), { refused: true });
   }
 
   return {
@@ -217,6 +226,15 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
           return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode), delivery: describeDelivery(target.status), suggestionTarget: suggestionTarget(target.targetDetails) };
         }),
       };
+    },
+    /** The products each ad group advertises. */
+    async listProducts(account) {
+      const ads = await listAll("/adsApi/v1/query/ads", "ads", account);
+      return ads.map(({ adId, adGroupId, campaignId, state, status, creative }) => {
+        const settings = creative?.productCreative?.productCreativeSettings;
+        const product = settings?.advertisedProduct || {};
+        return { id: String(adId), campaignId: campaignId ? String(campaignId) : null, adGroupId: adGroupId ? String(adGroupId) : null, asin: safeReason(product.resolvedProductId) || safeReason(product.productId) || null, state, delivery: describeDelivery(status) };
+      });
     },
     /** Negative keywords. One of an ad group has its id, one of a whole campaign has null there. */
     async listNegatives(account) {

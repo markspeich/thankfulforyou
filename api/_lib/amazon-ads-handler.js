@@ -23,7 +23,13 @@ const CHANGE_ACTIONS = {
   setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),
 };
 
-// All a Claude's key can do besides reading the results. Sending a change to Amazon, the daily limit,
+// These only read. People and a Claude's key can both use them.
+const READ_ACTIONS = {
+  history: async (service, workspaceId, { kind, from, to, campaignId, adGroupId, totals, offset }) => ({ history: await service.readHistory({ workspaceId, kind, from, to, campaignId, adGroupId, totals, offset }) }),
+  products: async (service, workspaceId) => ({ products: await service.listProducts({ workspaceId }) }),
+};
+
+// All a Claude's key can do besides reading. Sending a change to Amazon, the daily limit,
 // and the connection are not here, so a key can never reach them.
 const onlyChange = ({ changeId, controls }) => ({ change: controls.changes.find(({ id }) => id === changeId) });
 const AGENT_ACTIONS = {
@@ -71,6 +77,7 @@ export function createAmazonAdsHandler({ env = process.env, resolveAuth = create
       const answer = (view) => res.status(200).json({ ...view, ...(view.state === "not_configured" ? { returnUrl: redirectUri } : {}) });
       if (req.method === "GET") return answer(await service.describe({ workspaceId }));
       const body = readBody(req);
+      if (Object.hasOwn(READ_ACTIONS, body.action ?? "")) return res.status(200).json(await READ_ACTIONS[body.action](service, workspaceId, body));
       if (agentId) {
         const action = Object.hasOwn(AGENT_ACTIONS, body.action) ? AGENT_ACTIONS[body.action] : null;
         if (!action) throw new AmazonAdsError("This key can only read the ads and prepare or discard its own changes. A person confirms changes in the app.", { statusCode: 403 });

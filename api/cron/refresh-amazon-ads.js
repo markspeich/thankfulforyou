@@ -7,10 +7,12 @@ import { isAuthorizedCronRequest } from "./import-orders.js";
 
 export const SCHEDULED_AMAZON_ADS_JOB_NAME = "scheduled_amazon_ads_refresh";
 const SUGGESTIONS_MS = 200_000;
+// The function may run 300 seconds. No new part of the history starts after this.
+const HISTORY_UNTIL_MS = 230_000;
 const DAILY_MS = 20 * 60 * 60 * 1000;
 
 // Runs hourly: collects reports Amazon has finished, asks for new ones once a day,
-// and fills in suggested bids.
+// fills in suggested bids, and adds to the permanent daily history.
 export function createScheduledAmazonAdsHandler({
   env = process.env, listWorkspaces = listWorkspacesForScheduledImport, createStore = createAmazonAdsStore, createService = createAmazonAdsService,
   recordRun = recordBackgroundJobRun, now = () => new Date(), logError = console.error,
@@ -25,9 +27,12 @@ export function createScheduledAmazonAdsHandler({
       const store = createStore();
       const service = createService({ store });
       const results = [];
+      const connected = [];
+      const historyUntil = now().getTime() + HISTORY_UNTIL_MS;
       for (const { id: workspaceId } of await listWorkspaces()) {
         const connection = await store.getConnection({ workspaceId });
         if (connection?.status !== "connected" || !connection.accountId) continue;
+        connected.push(workspaceId);
         const suggestUntil = now().getTime() + SUGGESTIONS_MS;
         try { await service.changes().refreshSuggestions({ workspaceId, isTimeLeft: () => now().getTime() < suggestUntil }); }
         catch (failure) { logError("Scheduled Amazon Ads suggested bids failed", databaseErrorLogFields(failure)); }
@@ -42,6 +47,12 @@ export function createScheduledAmazonAdsHandler({
         results.push({ workspaceId, action, status });
         try { await recordRun({ jobName: SCHEDULED_AMAZON_ADS_JOB_NAME, workspaceId, status, startedAt, finishedAt: now(), summary: { action, error } }); }
         catch (failure) { logError("Scheduled Amazon Ads refresh was not recorded", databaseErrorLogFields(failure)); }
+      }
+      // Last, so it can't hold up the results on the page.
+      const logHistory = (failure) => logError("Scheduled Amazon Ads history failed", databaseErrorLogFields(failure));
+      for (const workspaceId of connected) {
+        try { await service.updateHistory({ workspaceId, isTimeLeft: () => now().getTime() < historyUntil, onError: logHistory }); }
+        catch (failure) { logHistory(failure); }
       }
       return res.status(200).json({ job: SCHEDULED_AMAZON_ADS_JOB_NAME, status: results.some((result) => result.status === "failed") ? "completed_with_issues" : "completed", workspaces: results });
     } catch (error) {

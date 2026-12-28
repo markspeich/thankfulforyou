@@ -6,7 +6,7 @@ const MAX_ROWS = 50_000;
 const MAX_SEARCH_TERMS = 500;
 const DAY_MS = 86_400_000;
 
-const METRICS = { "metric.impressions": "impressions", "metric.clicks": "clicks", "metric.totalCost": "spendCents", "metric.sales": "salesCents", "metric.purchases": "orders" };
+export const METRICS = { "metric.impressions": "impressions", "metric.clicks": "clicks", "metric.totalCost": "spendCents", "metric.sales": "salesCents", "metric.purchases": "orders" };
 const FIELDS = {
   campaigns: { "date.value": "date", "adProduct.value": "adType", "campaign.id": "campaignId", "campaign.name": "campaign", ...METRICS, "budgetCurrency.value": "currency" },
   // Only the id: what a keyword is and what it bids is read when the page opens.
@@ -17,7 +17,7 @@ const NUMBERS = new Set(Object.values(METRICS));
 
 export const reportFields = (kind) => Object.keys(FIELDS[kind]);
 
-const addDays = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+export const addDays = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
 // Amazon counts US ad days in Pacific time. Today is left out because it is incomplete.
 export function reportPeriod(now = new Date()) {
@@ -54,14 +54,17 @@ function numberFrom(value, column) {
   return number;
 }
 
-export function parseReport(kind, text) {
+export const parseReport = (kind, text) => parseFields(FIELDS[kind], text);
+
+/** Reads the named columns of a report, each under its own key. */
+export function parseFields(fields, text) {
   const [header, ...lines] = parseCsv(text);
   if (!header) return [];
   const names = header.map((name) => name.trim());
   // A renamed column must stop the update instead of showing zeros as if they were results.
-  const missing = reportFields(kind).filter((name) => !names.includes(name));
+  const missing = Object.keys(fields).filter((name) => !names.includes(name));
   if (missing.length) throw new AmazonAdsError(`Amazon's report is missing ${missing.join(", ")}, so the saved results were kept.`);
-  const columns = Object.entries(FIELDS[kind]).map(([name, key]) => ({ name, key, index: names.indexOf(name) }));
+  const columns = Object.entries(fields).map(([name, key]) => ({ name, key, index: names.indexOf(name) }));
   return lines.map((line) => Object.fromEntries(columns.map(({ name, key, index }) => {
     const value = line[index] ?? "";
     if (!NUMBERS.has(key)) return [key, value.trim()];
