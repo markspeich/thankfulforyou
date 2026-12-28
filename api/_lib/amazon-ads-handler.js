@@ -100,6 +100,8 @@ export function createAmazonAdsHandler({ env = process.env, resolveAuth = create
         if (!action) throw new AmazonAdsError("This key can only read the ads and prepare or discard its own changes. A person confirms changes in the app.", { statusCode: 403 });
         return res.status(200).json(await action(service.changes(), { workspaceId, userId, agentId }, body));
       }
+      if (body.action === "dashboard") return res.status(200).json({ dashboard: await service.readDashboard({ workspaceId, userId }) });
+      if (body.action === "setTargetAcos") return res.status(200).json({ target: await service.setTargetAcos({ workspaceId, userId, percent: body.percent, current: body.current }) });
       if (body.action === "refresh") return answer(await service.start({ workspaceId }));
       if (body.action === "check") return answer(await service.collect({ workspaceId }));
       const change = CHANGE_ACTIONS[body.action];

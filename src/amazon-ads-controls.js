@@ -10,9 +10,9 @@ const STATUS = {
 };
 const LABELS = {
   state: "Status", target_state: "Status", group_state: "Ad group status", product_state: "Product status", placement: "Placement bids", bid_strategy: "Bidding strategy", name: "Name", dates: "Dates", new_target: "New keyword",
-  budget: "Daily budget", limit: "Total daily limit", max_bid: "Highest bid", max_budget: "Highest campaign budget", max_increase: "Largest increase", sending: "Sending changes", negative: "Negative keyword", new_campaign: "New campaign", bid: "Bid", default_bid: "Default bid",
+  budget: "Daily budget", limit: "Total daily limit", max_bid: "Highest bid", max_budget: "Highest campaign budget", max_increase: "Largest increase", sending: "Sending changes", target_acos: "ACOS target", negative: "Negative keyword", new_campaign: "New campaign", bid: "Bid", default_bid: "Default bid",
 };
-const LIMIT_FIELDS = ["limit", "max_bid", "max_budget", "max_increase", "sending"];
+const LIMIT_FIELDS = ["limit", "max_bid", "max_budget", "max_increase", "sending", "target_acos"];
 const LIMIT_INPUTS = [
   { name: "limitCents", label: "All running campaigns together, in dollars a day", least: 100, most: 100_000_000, isRequired: true },
   { name: "maxBidCents", label: "Highest bid, in dollars for one click", least: 2, most: 100_000 },
@@ -61,8 +61,9 @@ function showValue(field, value) {
   if (field === "sending") return value === "ON" ? "Allowed" : "Stopped";
   if (field === "bid_strategy") return SHORT_STRATEGIES[value] || "Unknown";
   if (field === "placement") return value ? `${value}% higher` : "No change";
+  if (field === "target_acos" && value === null) return "No target";
   if (LIMIT_FIELDS.includes(field) && value === null) return "No limit";
-  if (field === "max_increase") return `${value}%`;
+  if (["max_increase", "target_acos"].includes(field)) return `${value}%`;
   if (value === "NONE") return "Not there";
   return isState(field) ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "Default bid" : money(value);
 }
@@ -71,6 +72,13 @@ function showValue(field, value) {
 export function readNegative({ campaignId, itemId }) {
   const [place, matchType, keyword] = itemId.split("|");
   return { adGroupId: place === campaignId ? null : place, matchType, keyword };
+}
+/** A change in one line, such as "Bid, nurse gifts: $0.88 to $0.80". */
+export function describeChange(change) {
+  const { field, item, before, after } = change;
+  const label = `${labelOf(change)}${item && !isUnnamed(field) ? `, ${item}` : ""}`;
+  if (["new_campaign", "new_target", "negative"].includes(field)) return `${label}: ${showValue(field, after).toLowerCase()}`;
+  return `${label}: ${showValue(field, before)} to ${showValue(field, after)}`;
 }
 /** Whether a negative keyword or product blocks a search. For ads on product pages Amazon reports the product's ASIN as the search. Amazon also counts plurals, which is only roughly the same here. */
 export function isBlocked(term, { matchType, keyword }) {

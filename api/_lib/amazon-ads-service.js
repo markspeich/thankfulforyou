@@ -2,8 +2,11 @@ import { AmazonAdsError, createAmazonAdsClient, hasAmazonAdsConfig } from "./ama
 import { assertReadableRows, parseReport, reportFields, reportPeriod, summarizeReport } from "./amazon-ads-report.js";
 import { advertisedProducts } from "./amazon-ads-advertised.js";
 import { createAmazonAdsChangeService } from "./amazon-ads-changes.js";
+import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
+import { createAmazonAdsDashboard } from "./amazon-ads-dashboard.js";
 import { createAmazonAdsHistory } from "./amazon-ads-history.js";
 import { createSalesByListing } from "./amazon-sales-by-listing.js";
+import { createSalesByListingStore } from "./amazon-sales-by-listing-store.js";
 import { createAmazonAdsStore } from "./amazon-ads-store.js";
 
 // Amazon asks apps to check a report at most once a minute.
@@ -137,7 +140,24 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
 
   const history = () => createAmazonAdsHistory({ readAccount, client, now, ...(historyStore ? { store: historyStore } : {}) });
 
+  /** What the dashboard needs. It works while Amazon does not answer, because everything is saved here. */
+  async function openDashboard(workspaceId) {
+    const connection = await store.getConnection({ workspaceId });
+    if (!connection?.accountId) throw new AmazonAdsError("Connect Amazon Ads first.", { statusCode: 409 });
+    // Far enough on both sides for every saved day.
+    const readCampaigns = (scope) => history().readAll({ ...scope, kind: "campaigns", from: "2000-01-01", to: "2999-12-31" });
+    return { accountId: connection.accountId, dashboard: createAmazonAdsDashboard({ readCampaigns, salesStore: salesStore || createSalesByListingStore(), changeStore: changeStore || createAmazonAdsChangeStore() }) };
+  }
+
   return {
+    async readDashboard({ workspaceId, userId }) {
+      const { accountId, dashboard } = await openDashboard(workspaceId);
+      return dashboard.read({ workspaceId, accountId, userId });
+    },
+    async setTargetAcos({ workspaceId, userId, percent, current }) {
+      const { accountId, dashboard } = await openDashboard(workspaceId);
+      return dashboard.setTarget({ workspaceId, accountId, userId, percent, current });
+    },
     /** Moves the permanent daily history one step on. */
     updateHistory: (options) => history().update(options),
     async readHistory({ workspaceId, ...options }) {
@@ -149,7 +169,7 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
     async readSalesByListing({ workspaceId, ...options }) {
       const connection = await store.getConnection({ workspaceId });
       if (!connection?.accountId) throw new AmazonAdsError("Connect Amazon Ads first.", { statusCode: 409 });
-      const readAds = (period) => history().readProducts({ ...period, accountId: connection.accountId });
+      const readAds = (period) => history().readAll({ ...period, kind: "products", accountId: connection.accountId });
       return createSalesByListing({ readAds, ...(salesStore ? { store: salesStore } : {}) }).read({ ...options, workspaceId });
     },
     listProducts: async ({ workspaceId }) => client.listProducts(await readAccount(workspaceId)),

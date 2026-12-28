@@ -29,7 +29,7 @@ it("reads saved orders, listings, and ad results together, past one page of orde
   await store.saveDays({ workspaceId, accountId: "a1", kind: "products", startDate: "2026-11-28", endDate: "2026-12-27", rows: [{ day: "2026-12-22", itemId: "B1", item: "B1", campaignId: "1", campaign: "C", adGroupId: "2", adGroup: "G", impressions: 5, clicks: 2, spendCents: 150, salesCents: 1000, orders: 1 }] });
   await store.saveJob({ workspaceId, accountId: "a1", kind: "products", job: { ...await store.getJob({ workspaceId, accountId: "a1", kind: "products" }), recentAt: "2026-12-28T12:00:00Z", reachesBackTo: "2026-11-28" } });
   const history = createAmazonAdsHistory({ readAccount: null, client: null, store });
-  const service = createSalesByListing({ store: createSalesByListingStore({ supabase }), readAds: (period) => history.readProducts({ ...period, accountId: "a1" }) });
+  const service = createSalesByListing({ store: createSalesByListingStore({ supabase }), readAds: (period) => history.readAll({ ...period, kind: "products", accountId: "a1" }) });
   const total = await service.read({ workspaceId, from: "2026-12-21", to: "2026-12-27" });
   expect(total.rows).toHaveLength(1);
   expect(total.rows[0]).toMatchObject({ key: "B1", orders: 1007, totalSalesCents: 1007000, adSpendCents: 150, adSalesCents: 1000, withoutAdsCents: 1006000 });

@@ -131,6 +131,21 @@ describe("Amazon Ads change persistence", () => {
     await reports.saveResults({ ...rows, targetError: "Unknown field" });
     expect(await reports.getReport({ workspaceId })).toMatchObject({ targetRows: null, targetError: "Unknown field" });
   });
+  it("saves the ACOS target, logs it, and lists only ad changes as applied", async () => {
+    const at = { workspaceId, accountId: "a1", userId: null };
+    expect(await store.getTargetAcos({ workspaceId })).toBeNull();
+    expect(await store.setTargetAcos({ ...at, before: 30, after: 20 })).toBe(false);
+    expect(await store.setTargetAcos({ ...at, before: null, after: 20 })).toBe(true);
+    expect(await store.setTargetAcos({ ...at, before: null, after: 25 })).toBe(false);
+    expect(await store.getTargetAcos({ workspaceId })).toBe(20);
+    await expect(store.setTargetAcos({ ...at, before: 20, after: 101 })).rejects.toMatchObject({ code: "23514" });
+    expect(await store.setTargetAcos({ ...at, before: 20, after: null })).toBe(true);
+    const logged = (await store.listChanges({ workspaceId, accountId: "a1" })).filter(({ field }) => field === "target_acos");
+    expect(logged.map(({ before, after, status }) => [before, after, status])).toEqual(expect.arrayContaining([[null, 20, "applied"], [20, null, "applied"]]));
+    const applied = await store.listApplied({ workspaceId, accountId: "a1" });
+    expect(applied.length).toBeGreaterThan(0);
+    expect(applied.every(({ field, finishedAt }) => finishedAt && field !== "target_acos")).toBe(true);
+  });
   it("starts the limit once and logs who changed it", async () => {
     await store.startLimit({ workspaceId, limitCents: 1500 });
     await store.startLimit({ workspaceId, limitCents: 9900 });

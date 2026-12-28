@@ -7,7 +7,7 @@ const OPEN = ["ready", "sending", "accepted", "unknown"];
 function check({ data, error }) { if (error) throw error; return data; }
 // A keyword without its own bid uses its ad group's default bid.
 const DEFAULT_BID = "default";
-const NUMBERS = ["budget", "limit", "bid", "default_bid", "new_target", "placement", "max_bid", "max_budget", "max_increase"];
+const NUMBERS = ["budget", "limit", "bid", "default_bid", "new_target", "placement", "max_bid", "max_budget", "max_increase", "target_acos"];
 // A keyword that is not there yet has NONE before.
 const toValue = (field, value) => (value === DEFAULT_BID && field !== "name" ? null : NUMBERS.includes(field) && value !== "NONE" ? Number(value) : value);
 const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
@@ -87,6 +87,27 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async setStopped({ workspaceId, userId, isStopped }) {
       const [row] = check(await connections().update({ sending_stopped: isStopped }).eq("workspace_id", workspaceId).eq("sending_stopped", !isStopped).select("advertiser_account_id"));
       if (row) await logSetting({ workspaceId, userId, accountId: row.advertiser_account_id, field: "sending", before: isStopped ? "ON" : "OFF", after: isStopped ? "OFF" : "ON" });
+    },
+    /** The ACOS the dashboard draws a line at. It limits nothing. */
+    async getTargetAcos({ workspaceId }) {
+      return check(await connections().select("target_acos_percent").eq("workspace_id", workspaceId).maybeSingle())?.target_acos_percent ?? null;
+    },
+    /** False when someone else changed the target in the meantime. */
+    async setTargetAcos({ workspaceId, userId, accountId, before, after }) {
+      const saving = connections().update({ target_acos_percent: after }).eq("workspace_id", workspaceId);
+      const [row] = check(await (before === null ? saving.is("target_acos_percent", null) : saving.eq("target_acos_percent", before)).select("workspace_id"));
+      if (row) await logSetting({ workspaceId, userId, accountId, field: "target_acos", before, after });
+      return Boolean(row);
+    },
+    /** Every ad change that is on Amazon, oldest first, without settings of this app. */
+    async listApplied({ workspaceId, accountId }) {
+      const found = [];
+      // The database gives at most 1,000 rows at a time.
+      for (let from = 0; ; from += 1000) {
+        const rows = check(await table().select("id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, finished_at").eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).eq("status", "applied").neq("field", "limit").not("finished_at", "is", null).order("finished_at").order("id").range(from, from + 999));
+        found.push(...rows.map((row) => { const { campaignId, campaign, itemId, item, field, before, after, finishedAt } = toChange(row); return { campaignId, campaign, itemId, item, field, before, after, finishedAt }; }));
+        if (rows.length < 1000) return found;
+      }
     },
     async listChanges({ workspaceId, accountId }) {
       const recent = () => table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).order("created_at", { ascending: false });

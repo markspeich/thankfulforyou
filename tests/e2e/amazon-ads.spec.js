@@ -1,4 +1,5 @@
 import { expect, test } from "playwright/test";
+import { summarizeDashboard } from "../../api/_lib/amazon-ads-dashboard.js";
 
 const metrics = (spendCents, salesCents, orders, clicks, impressions) => ({ spendCents, salesCents, orders, clicks, impressions });
 const period = (days, startDate) => ({
@@ -60,6 +61,19 @@ const facts = async (scope, name) => {
   await scope.getByRole("table", { name }).waitFor();
   return scope.getByRole("table", { name }).getByRole("row").evaluateAll((rows) => rows.map((row) => [...row.cells].map((cell) => cell.textContent).join(": ")));
 };
+/** Fifteen weeks of sample results for two campaigns, ending on a Wednesday. */
+function dashboardData(values = {}) {
+  const [firstDay, lastDay] = ["2026-09-24", "2027-01-06"];
+  const rows = [];
+  const orders = [];
+  for (let day = firstDay; day <= lastDay; day = adDay(day, 1)) {
+    rows.push({ day, campaignId: "1", campaign: "Nurse <reels>", spendCents: 100, salesCents: 250, orders: 1, clicks: 2 }, { day, campaignId: "2", campaign: "Dental", spendCents: 50, salesCents: 0, orders: 0, clicks: 1 });
+    orders.push({ day, subtotalCents: 1000 });
+  }
+  const change = (finishedAt, field, before, after, item = "") => ({ campaign: "Dental <old>", campaignId: "2", itemId: item ? "k1" : null, item, field, before, after, finishedAt });
+  const changes = [change("2026-12-28T16:00:00Z", "bid", 88, 80, "badge holder, Phrase match"), change("2027-01-05T18:00:00Z", "budget", 500, 200)];
+  return { ...summarizeDashboard({ rows, firstDay, lastDay, orders, changes }), target: { percent: null, canSet: true }, updatedAt: "2027-01-07T14:45:00Z", problem: null, salesReadUntil: null, ...values };
+}
 /** Opens another page of the section from the menu. */
 const go = (page, name) => page.getByRole("group", { name: "Amazon Ads", exact: true }).getByRole("button", { name }).click();
 const dismiss = (page) => page.getByRole("button", { name: "Done" }).click();
@@ -97,8 +111,8 @@ test("opens from its own menu section and lists the setup steps before Amazon ap
 
 test("shows spend, sales, and search terms", async ({ page }, testInfo) => {
   await openApp(page, "/amazon-ads", connected());
-  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
-  await expect(page.locator(".ads-tiles")).toContainText("26.8%");
+  await expect(page.locator(".ads-all-row")).toContainText("$64.20");
+  await expect(page.locator(".ads-all-row")).toContainText("26.8%");
   await page.getByRole("button", { name: "Done" }).click();
   await page.screenshot({ path: testInfo.outputPath("results.png") });
   await go(page, "Search terms");
@@ -419,7 +433,7 @@ test("refresh shows a working dialog, then waits for Amazon", async ({ page }) =
   release();
   await expect(page.getByText("Amazon is preparing your report.")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
+  await expect(page.locator(".ads-all-row")).toContainText("$64.20");
   expect(posts).toEqual([{ action: "refresh" }]);
 });
 
@@ -437,7 +451,7 @@ test("the round arrow reads the page again and keeps the picked campaign", async
   isLater = true;
   await button.click();
   await expect(button).toBeDisabled();
-  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
+  await expect(page.locator(".ads-all-row")).toContainText("$64.20");
   await page.screenshot({ path: testInfo.outputPath("reload.png") });
   await expect.poll(() => Boolean(release)).toBe(true);
   release();
@@ -454,7 +468,7 @@ test("a failed refresh explains why and keeps the results", async ({ page }) => 
   await expect(page.getByRole("dialog")).toContainText("Amazon Ads did not respond.");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
+  await expect(page.locator(".ads-all-row")).toContainText("$64.20");
 });
 
 test("connects through Amazon, reports a failed return, and lets the operator choose an account", async ({ page }) => {
@@ -468,14 +482,14 @@ test("connects through Amazon, reports a failed return, and lets the operator ch
   const second = await page.context().newPage();
   const posts = await openApp(second, "/amazon-ads", connected({ state: "choose_account", account: null, accounts: [{ id: "a1", name: "Shop" }, { id: "a2", name: "Other" }], periods: null }), { selectAccount: (route) => route.fulfill({ json: connected() }) });
   await second.getByRole("button", { name: "Other" }).click();
-  await expect(second.locator(".ads-tiles")).toBeVisible();
+  await expect(second.locator(".ads-all-row")).toBeVisible();
   expect(posts).toEqual([{ action: "selectAccount", accountId: "a2" }]);
 });
 
 test("a short window scrolls the menu instead of stretching the page", async ({ page }) => {
   await page.setViewportSize({ width: 1300, height: 640 });
   await openApp(page, "/amazon-ads", connected());
-  await expect(page.locator(".ads-tiles")).toBeVisible();
+  await expect(page.locator(".ads-all-row")).toBeVisible();
   expect(await page.locator("#amazonAdsWorkspace").evaluate((node) => node.getBoundingClientRect().bottom)).toBeLessThanOrEqual(640);
   await page.locator("#productionBatchLogoutButton").scrollIntoViewIfNeeded();
   await expect(page.locator("#productionBatchLogoutButton")).toBeInViewport();
@@ -658,7 +672,7 @@ test("results stay when budgets cannot be read, and phones fit", async ({ page }
   await openApp(page, "/amazon-ads", connected(), { controls: (route) => (works ? route.fulfill({ json: { controls: controls({ changes: [change()] }) } }) : route.fulfill({ status: 502, json: { error: "Amazon Ads did not respond." } })) });
   await dismiss(page);
   await expect(page.getByText("ads can't be changed right now")).toBeVisible();
-  await expect(page.locator(".ads-tiles")).toContainText("$64.20");
+  await expect(page.locator(".ads-all-row")).toContainText("$64.20");
   await expect(page.getByRole("button", { name: /^Pause/ })).toHaveCount(0);
   works = true;
   await page.getByRole("button", { name: "Try again" }).click();
@@ -1000,4 +1014,75 @@ test("fits sales by listing on a phone", async ({ page }, testInfo) => {
   await expect(page.locator("[data-sales-chart]")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.locator(".ads-weeks").screenshot({ path: testInfo.outputPath("sales-phone.png") });
+});
+
+test("the dashboard shows the figures, the charts, and the changes behind a marker", async ({ page }, testInfo) => {
+  await openApp(page, "/amazon-ads", connected({ periods: null }), { dashboard: (route) => route.fulfill({ json: { dashboard: dashboardData() } }) });
+  await dismiss(page);
+  await go(page, "Ads dashboard");
+  await expect(page).toHaveURL(/\/amazon-ads\/dashboard$/);
+  await expect(page.getByRole("heading", { name: "Ads dashboard", level: 1 })).toBeVisible();
+  const tiles = page.locator(".ads-dash-tiles > div");
+  await expect(tiles).toHaveText([/ACOS60\.0%Same as before/, /Ad spend\$45\.00Same as before, \$45\.0090 clicks, \$0\.50 each/, /Ad sales\$75\.00.*30 orders, was 30/, /Total Amazon sales\$300\.00.*15\.0% of this/]);
+  await expect(page.getByText("Dec 31 to Jan 6 are still being counted")).toBeVisible();
+  const table = page.getByRole("table", { name: "Results by campaign" });
+  await expect(table.getByRole("row", { name: /Dental/ })).toContainText("No sales");
+  await expect(table.getByRole("row", { name: /Nurse <reels>/ })).toContainText("40.0%");
+  const chart = page.locator('[data-plot="acos"]');
+  await expect(chart.locator("[data-series]")).toHaveCount(3);
+  await page.getByRole("button", { name: /^Dental/ }).click();
+  await expect(chart.locator("[data-series]")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /^Dental/ })).toBeFocused();
+  await page.getByRole("button", { name: "1 ad change, Dec 28" }).click();
+  await expect(page.locator("[data-changes]")).toContainText("Dental <old>. Bid, badge holder, Phrase match: $0.88 to $0.80");
+  await chart.locator("svg").hover();
+  await expect(chart.locator("[data-tip]")).toContainText("28 days ending");
+  await page.screenshot({ path: testInfo.outputPath("dashboard.png") });
+  await page.getByRole("button", { name: "Before Claude's changes" }).click();
+  await expect(page.getByText("20 days are in both periods.")).toBeVisible();
+  await page.getByRole("button", { name: "Last 90 days" }).click();
+  await expect(page.getByText("amounts are compared per day")).toBeVisible();
+  await page.getByRole("button", { name: "Compare with the period before" }).click();
+  await expect(page.getByText("Ad results are saved from Sep 24, 2026, so there is no earlier period")).toBeVisible();
+  await page.getByText("Show the numbers behind the charts").click();
+  await expect(page.getByRole("table", { name: "Weeks" }).getByRole("row")).toHaveCount(14);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath("dashboard-phone.png"), fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("the ACOS target is checked, saved, and drawn, and a failure keeps what was typed", async ({ page }) => {
+  let isFailing = true;
+  const posts = await openApp(page, "/amazon-ads/dashboard", connected(), {
+    dashboard: (route) => route.fulfill({ json: { dashboard: dashboardData() } }),
+    setTargetAcos: (route, body) => (isFailing ? route.fulfill({ status: 409, json: { error: "The target was changed by someone else. Reload the page." } }) : route.fulfill({ json: { target: { percent: body.percent, canSet: true } } })),
+  });
+  await dismiss(page);
+  const input = page.getByLabel("Target ACOS, in percent");
+  const save = page.getByRole("button", { name: "Save target" });
+  await input.fill("140");
+  await save.click();
+  await expect(page.getByRole("alert").filter({ hasText: "from 1 to 100" })).toBeVisible();
+  await expect(input).toBeFocused();
+  await input.fill("20%");
+  await save.click();
+  await expect(page.getByText("changed by someone else")).toBeVisible();
+  await dismiss(page);
+  await expect(input).toHaveValue("20%");
+  isFailing = false;
+  await save.click();
+  await expect(page.locator(".ads-dash-target-line")).toHaveCount(1);
+  await expect(input).toHaveValue("20");
+  await expect(input).toBeFocused();
+  expect(posts.filter(({ action }) => action === "setTargetAcos")).toEqual([{ action: "setTargetAcos", percent: 20, current: null }, { action: "setTargetAcos", percent: 20, current: null }]);
+});
+
+test("the dashboard says why it could not be read, and what is not there yet", async ({ page }) => {
+  let answer = { status: 500, json: { error: "Unable to load Amazon Ads. Try again." } };
+  await openApp(page, "/amazon-ads/dashboard", connected(), { dashboard: (route) => route.fulfill(answer) });
+  await dismiss(page);
+  await expect(page.getByText("The dashboard could not be read.")).toBeVisible();
+  answer = { json: { dashboard: { firstDay: null, target: { percent: null, canSet: false }, updatedAt: null, problem: null } } };
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("No ad results are saved yet.")).toBeVisible();
 });

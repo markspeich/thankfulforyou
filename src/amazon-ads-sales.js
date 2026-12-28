@@ -9,6 +9,8 @@ const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currenc
 const count = (value) => value.toLocaleString("en-US");
 const plural = (value, word) => `${count(value)} ${word}${value === 1 ? "" : "s"}`;
 const addDays = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+/** Weeks run from Monday to Sunday, like on the dashboard, so the newest one is the last that is over. */
+const lastSunday = (day) => addDays(day, -new Date(`${day}T00:00:00Z`).getUTCDay());
 const formatDay = (day, options = {}) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC", ...options });
 
 /** Ad cost as a share of all sales, not only of ad sales (which is ACOS). */
@@ -60,7 +62,7 @@ export function createAmazonAdsSales({ view, request, onAuthenticationError }) {
 
   async function loadWeeks(key) {
     const requestEpoch = epoch;
-    const to = period.to;
+    const to = lastSunday(period.to);
     if (weekly?.key !== key) weekly = null;
     render();
     const firstDay = addDays(to, 1 - WEEKS * 7);

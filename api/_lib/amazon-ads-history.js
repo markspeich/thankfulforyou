@@ -147,12 +147,12 @@ export function createAmazonAdsHistory({ readAccount, client, store = createAmaz
         try { await advance(kind, { workspaceId, account, pass }); } catch (error) { onError(error); }
       }
     },
-    /** Every saved result per advertised product, by day or added up, and how far back these results go. */
-    async readProducts({ workspaceId, accountId, from, to, totals }) {
+    /** Every saved result of a kind, by day or added up, and how far back these results go. */
+    async readAll({ workspaceId, accountId, kind, from, to, totals = false }) {
       const rows = [];
-      const job = await store.getJob({ workspaceId, accountId, kind: "products" });
+      const job = await store.getJob({ workspaceId, accountId, kind });
       for (;;) {
-        const page = await store.readDays({ workspaceId, accountId, kind: "products", from, to, campaignId: null, adGroupId: null, totals, offset: rows.length, limit: MAX_ROWS });
+        const page = await store.readDays({ workspaceId, accountId, kind, from, to, campaignId: null, adGroupId: null, totals, offset: rows.length, limit: MAX_ROWS });
         rows.push(...page.rows);
         if (!page.rows.length || rows.length >= page.count) return { rows, firstDay: page.firstDay, lastDay: page.lastDay, reachesBackTo: job.reachesBackTo, updatedAt: job.recentAt, problem: job.lastError };
       }

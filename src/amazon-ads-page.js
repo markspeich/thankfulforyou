@@ -1,5 +1,6 @@
 import { fetchAmazonAds, runAmazonAdsAction } from "./amazon-ads-api.js";
 import { createAmazonAdsControls, isBlocked, readNegative } from "./amazon-ads-controls.js";
+import { createAmazonAdsDashboard } from "./amazon-ads-dashboard.js";
 import { createAmazonAdsSales } from "./amazon-ads-sales.js";
 import { AMAZON_ADS_PAGES, readAmazonAdsPage } from "./app-routes.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
@@ -71,11 +72,15 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults, suggestion: (id) => suggestions.get(id) || null });
 
   // Total sales come from the app's own records, so they are read apart from the ad results.
-  const sales = createAmazonAdsSales({
+  const ownRequests = {
     view,
     request: (payload) => send((accessToken) => runAmazonAdsAction({ ...payload, accessToken })),
     onAuthenticationError: (error) => { if (!isAuthenticationError(error)) return false; onAuthenticationRequired(error.message); return true; },
-  });
+  };
+  const sales = createAmazonAdsSales(ownRequests);
+  // Everything on the dashboard is saved in the app, so it works while Amazon does not answer.
+  const dashboard = createAmazonAdsDashboard({ ...ownRequests, run: (...options) => run(...options) });
+  const loadDashboard = () => { if (page === "dashboard" && ["connected", "reconnect_required"].includes(data?.state)) void dashboard.load(); };
   const loadSales = (options) => { if (page === "sales" && data?.state === "connected" && data.periods) void sales.load({ from: period().startDate, to: period().endDate }, options); };
 
   /** The last 30 days for what a change is about, or null when there are no results for it. */
@@ -128,7 +133,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     }
     render();
     scheduleCheck();
-    if (!loadError) loadSales({ fresh: true });
+    if (!loadError) { loadSales({ fresh: true }); loadDashboard(); }
     if (data?.state === "connected") await loadControls();
   }
 
@@ -350,9 +355,10 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       const [budget, action] = canChange ? controls.cells(row.id) : ["", ""];
       return `<tr role="row" data-campaign-row="${escapeHtml(row.id)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-pick aria-pressed="false">${escapeHtml(row.name)}</button><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${budget}${metricCells(row)}${action}</tr>`;
     }).join("");
+    const total = `<tr role="row" class="ads-all-row"><th scope="row" role="rowheader"><span class="catalog-title">All campaigns</span></th>${canChange ? '<td role="cell"></td>' : ""}${metricCells(period().totals)}${canChange ? '<td role="cell"></td>' : ""}</tr>`;
     const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
     const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Change, pause, or restart</span></th>' : "";
-    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see its keywords and bids below. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
+    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see its keywords and bids below. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, total + rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
   }
 
   function periodBar() {
@@ -360,10 +366,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     return `<div class="ads-period"><div class="catalog-filters" role="group" aria-label="Period">${data.periods.map((entry) => `<button type="button" data-days="${entry.days}" aria-pressed="${entry.days === days}">Last ${entry.days} days</button>`).join("")}</div><p class="catalog-note">${formatDay(startDate)} to ${formatDay(endDate)}. Amazon can still adjust recent days.</p></div>`;
   }
   function campaignsPage() {
-    const { totals } = period();
-    const tiles = [["Ad spend", money(totals.spendCents)], ["Ad sales", money(totals.salesCents)], ["ACOS", acos(totals) || "None", "Spend as a share of ad sales"], ["Orders", count(totals.orders)], ["Clicks", count(totals.clicks), totals.clicks ? `${money(totals.spendCents / totals.clicks)} per click` : ""]];
-    return `<dl class="ads-tiles">${tiles.map(([name, value, note]) => `<div class="catalog-card"><dt>${name}</dt><dd>${value}</dd>${note ? `<dd class="catalog-muted">${note}</dd>` : ""}</div>`).join("")}</dl>
-      ${campaignCard(controls.rows(period().campaigns))}
+    return `${campaignCard(controls.rows(period().campaigns))}
       ${controls.hasControls() ? '<section class="catalog-card"><h2 class="ads-heading">Keywords and bids</h2><div class="ads-picked" data-picked></div><div class="ads-bids" data-bids></div></section>' : ""}`;
   }
   function searchTermsPage() {
@@ -378,6 +381,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   const RESULT_PAGES = { "": campaignsPage, "search-terms": searchTermsPage, sales: salesPage };
   /** What a page shows once an ads account is connected. */
   function results() {
+    if (page === "dashboard") return '<div class="ads-dashboard" data-dashboard></div>';
     if (page === "changes") return data.state === "connected" ? `${controls.waiting()}${controls.limit({ hasButtons: true })}${controls.log()}` : "";
     if (data.periods) return `${periodBar()}${RESULT_PAGES[page]()}`;
     return data.state === "connected" && !data.pending ? '<p class="catalog-empty">No results yet. Use Refresh to ask Amazon for the last 30 days.</p>' : "";
@@ -385,6 +389,8 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
 
   function render() {
     const connected = data?.state === "connected";
+    // The change log and the dashboard do not use the report that Refresh asks for.
+    const usesReport = !["changes", "dashboard"].includes(page);
     const isReport = ["", "search-terms"].includes(page);
     const status = !connected || !isReport ? "" : data.fetchedAt ? ` Updated ${escapeHtml(formatTime(data.fetchedAt))}.` : "";
     const body = !data ? (loadError ? '<button type="button" class="catalog-button ads-retry" data-action="reload">Try again</button>' : '<p class="catalog-empty" role="status">Loading Amazon Ads...</p>')
@@ -393,15 +399,16 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
           : data.state === "choose_account" ? accountCard()
             : `${data.state === "reconnect_required" ? connectCard("Connect Amazon Ads again", "Amazon stopped accepting the saved sign-in. Earlier results stay here.") : ""}${results()}`;
     const canChange = ["", "changes"].includes(page);
-    const problems = [connectionProblem, loadError || (connected ? data.error : "")].filter(Boolean);
+    const problems = [connectionProblem, loadError || (connected && page !== "dashboard" ? data.error : "")].filter(Boolean);
     const isNameFocused = view.querySelector("h1") === document.activeElement && view.contains(document.activeElement);
     view.innerHTML = `<header class="catalog-header"><div><div class="catalog-heading"><h1 tabindex="-1">${AMAZON_ADS_PAGES[page]}</h1><button type="button" class="orders-refresh-button" data-action="reload" aria-label="Refresh the page" title="Refresh the page: campaigns, bids, and changes as they are now" aria-busy="${reloading}"${reloading || !data ? " disabled" : ""}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg></button></div><p>Amazon Ads${data?.account ? ` for ${escapeHtml(data.account.name)}` : ""}.${canChange ? " Nothing is sent to Amazon until a change is confirmed." : ""}${status}</p></div>
-      ${connected && page !== "changes" ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" title="Ask Amazon for new results for the last 30 days" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
+      ${connected && usesReport ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" title="Ask Amazon for new results for the last 30 days" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
       ${isOutdated ? '<div class="catalog-notices ads-outdated" role="status"><p>The app was updated after you opened this page. Reload the page before you confirm changes.</p><button type="button" class="catalog-button" data-action="reload-app">Reload the page</button></div>' : ""}
       ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
-      ${connected && data.pending && page !== "changes" ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected && canChange ? controls.notices() : ""}${connected && page !== "changes" ? controls.waitingNotice() : ""}${body}`;
+      ${connected && data.pending && usesReport ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected && canChange ? controls.notices() : ""}${connected && page !== "changes" ? controls.waitingNotice() : ""}${body}`;
     if (isNameFocused) view.querySelector("h1").focus({ preventScroll: true });
     onWaiting(active && connected ? controls.waitingCount() : 0);
+    if (page === "dashboard") { dashboard.render(); return; }
     if (!data?.periods || !["connected", "reconnect_required"].includes(data.state)) return;
     if (page === "") renderPicked();
     if (page === "search-terms") renderTerms();
@@ -456,13 +463,14 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       if (isSwitch) controls.clearMessage();
       if (isSwitch || !isLoading) render();
       if (isSwitch) view.scrollTop = 0;
-      if (isLoading) { if (isSwitch) loadSales(); return; }
+      if (isLoading) { if (isSwitch) { loadSales(); loadDashboard(); } return; }
       if (!isSwitch || !data) { await load(); return; }
       loadSales();
+      loadDashboard();
       // Someone may have prepared a change since the section was opened.
       if (page === "changes" && data.state === "connected") await loadControls();
     },
     close() { active = false; onWaiting(0); connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); render(); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); render(); },
   };
 }

@@ -27,7 +27,7 @@ describe("app route helpers", () => {
 
   it("keeps old Amazon Ads links on Campaigns and opens the other pages by address", () => {
     const page = (path) => readAmazonAdsPage(readAppRouteFromPathname(path).itemId);
-    expect(["/amazon-ads", "/amazon-ads/changes", "/amazon-ads/search-terms", "/amazon-ads/sales", "/amazon-ads/constructor"].map(page)).toEqual(["", "changes", "search-terms", "sales", ""]);
+    expect(["/amazon-ads", "/amazon-ads/changes", "/amazon-ads/search-terms", "/amazon-ads/sales", "/amazon-ads/dashboard", "/amazon-ads/constructor"].map(page)).toEqual(["", "changes", "search-terms", "sales", "dashboard", ""]);
     expect(buildAppPath("amazonAds", "")).toBe("/amazon-ads");
   });
 
