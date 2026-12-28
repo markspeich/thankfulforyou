@@ -6,7 +6,8 @@ const mark = { id: "mark", name: "Mark", kind: "person", canApprove: true, handl
 const assistant = { id: "assistant", name: "Assistant", kind: "claude", canApprove: false, handlesType: null };
 const developer = { id: "developer", name: "Developer", kind: "claude", canApprove: false, handlesType: "app_change" };
 const designer = { id: "designer", name: "Graphic Designer", kind: "claude", canApprove: false, handlesType: "new_design" };
-const people = [mark, assistant, developer, designer];
+const marketing = { id: "marketing", name: "Marketing", kind: "claude", canApprove: false, handlesType: "marketing" };
+const people = [mark, assistant, developer, designer, marketing];
 const by = (...ids) => ids.map((personId) => ({ personId, kind: "change", text: "x" }));
 const item = (values = {}) => ({ id: "1", ownerId: "developer", status: "new", events: [], ...values });
 const change = (values = {}) => ({ workspaceId: "w", me: mark, ownerBefore: "developer", item: item(), ...values });
@@ -83,6 +84,14 @@ describe("sending To-Do alerts", () => {
     const [url, options] = fetchImpl.mock.calls[0];
     expect(url).toBe("https://api.anthropic.com/v1/claude_code/routines/trig_01VHrTwvWXJXi6pdapVFiKX2/fire");
     expect(options.headers.Authorization).toBe("Bearer designer-token");
+  });
+  it("starts Marketing's own task with its own token", async () => {
+    const { alert, fetchImpl, pass } = setup({ env: { TODO_ALERT_TOKEN_MARKETING: "marketing-token" } });
+    alert(change({ item: item({ ownerId: "marketing" }) }));
+    await pass(ALERT_WAIT_MS);
+    const [url, options] = fetchImpl.mock.calls[0];
+    expect(url).toBe("https://api.anthropic.com/v1/claude_code/routines/trig_01V3zzxGuh5MRrvQr2MkfHWT/fire");
+    expect(options.headers.Authorization).toBe("Bearer marketing-token");
   });
   it("does nothing without that Claude's token", async () => {
     const { alert, fetchImpl, waiting } = setup();

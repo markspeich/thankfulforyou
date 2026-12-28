@@ -10,6 +10,7 @@ const TASKS = {
   Developer: { task: "trig_0146YGmnYPKNdPkoZWBfCX37", token: "TODO_ALERT_TOKEN_DEVELOPER" },
   Assistant: { task: "trig_01HviXabVKEoDFktup2irALn", token: "TODO_ALERT_TOKEN_ASSISTANT" },
   "Graphic Designer": { task: "trig_01VHrTwvWXJXi6pdapVFiKX2", token: "TODO_ALERT_TOKEN_GRAPHIC_DESIGNER" },
+  Marketing: { task: "trig_01V3zzxGuh5MRrvQr2MkfHWT", token: "TODO_ALERT_TOKEN_MARKETING" },
 };
 // Edits made within this time of the first one share its alert.
 export const ALERT_WAIT_MS = 60_000;
