@@ -180,6 +180,30 @@ test("picked campaigns filter the search terms, on both pages", async ({ page },
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test("every campaign is a filter, also without search terms", async ({ page }, testInfo) => {
+  const view = connected();
+  // Gone from Amazon's list: one still has search terms, the other has none.
+  view.periods = view.periods.map((entry) => ({
+    ...entry,
+    campaigns: [...entry.campaigns, { id: "8", name: "Archived with terms", adType: "SPONSORED_PRODUCTS", ...metrics(100, 0, 0, 1, 10) }, { id: "9", name: "Archived without", adType: "SPONSORED_PRODUCTS", ...metrics(0, 0, 0, 0, 5) }],
+    searchTerms: [...entry.searchTerms.filter(({ campaignId }) => entry.days === 30 || campaignId !== "1"), { term: "old words", campaignId: "8", campaign: "Archived with terms", adGroup: "Main", ...metrics(100, 0, 0, 1, 10) }],
+  }));
+  view.periods = view.periods.map((entry) => ({ ...entry, searchTermCount: entry.searchTerms.length }));
+  await openApp(page, "/amazon-ads/search-terms", view);
+  await dismiss(page);
+  const filters = page.getByRole("group", { name: "Campaigns", exact: true }).getByRole("button");
+  await expect(filters).toHaveText(["All campaigns", "Nurse badge reels", "Teacher badge reels", "Archived with terms", "Dental <old> No search terms yet"]);
+  await page.screenshot({ path: testInfo.outputPath("all-filters.png") });
+  await filters.nth(4).click();
+  await expect(page.getByText("Dental <old> has no search terms for these days. It is paused, so its ads don't show.")).toBeVisible();
+  await page.getByRole("button", { name: "Last 7 days" }).click();
+  await expect(filters.nth(1)).toHaveText("Nurse badge reels None in these days");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("#workspaceNav")).not.toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("all-filters-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("the menu opens each page, and other pages say what waits", async ({ page }, testInfo) => {
   let reads = 0;
   const sales = [];
@@ -529,7 +553,8 @@ test("pauses a campaign after a review, and offers to change it back", async ({ 
   await expect(page.getByRole("button", { name: "Restart Teacher badge reels" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("after.png"), fullPage: true });
   await go(page, "Ad changes");
-  await page.locator("[data-ads-log]").scrollIntoViewIfNeeded();
+  // Opening the page reads the changes again, which can replace the log while it scrolls.
+  await expect(() => page.locator("[data-ads-log]").scrollIntoViewIfNeeded({ timeout: 1000 })).toPass();
   await page.screenshot({ path: testInfo.outputPath("log.png") });
   await page.getByRole("button", { name: "Change back" }).click();
   expect(posts.at(-1)).toEqual({ action: "prepareChange", campaignId: "2", field: "state", value: "ENABLED" });

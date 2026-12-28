@@ -338,12 +338,27 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     renderBids(campaigns);
   }
 
+  const hasTerms = (id, { searchTerms } = period()) => searchTerms.some(({ campaignId }) => campaignId === id);
+  /** Why a campaign has no search terms here, or "" when it has some. */
+  function termNote(id) {
+    if (hasTerms(id)) return "";
+    if (period().searchTermCount > period().searchTerms.length) return "None in this list";
+    return data.periods.some((entry) => hasTerms(id, entry)) ? "None in these days" : "No search terms yet";
+  }
+  function noTermsText() {
+    if (!period().searchTerms.length) return "Amazon reported no search terms for these days.";
+    const campaigns = picked();
+    if (search.trim() || noOrders || !campaigns.length || campaigns.some(({ id }) => hasTerms(id))) return "No search terms match.";
+    if (campaigns.length > 1) return "These campaigns have no search terms for these days.";
+    return `${escapeHtml(campaigns[0].name)} has no search terms for these days.${controls.find(campaigns[0].id)?.state === "PAUSED" ? " It is paused, so its ads don't show." : ""}`;
+  }
+
   function renderTerms() {
     const { searchTerms, searchTermCount } = period();
     const terms = filterSearchTerms(searchTerms.map((term) => ({ ...term, campaign: controls.find(term.campaignId)?.name || term.campaign })), { search, noOrders, campaigns: picked() });
     view.querySelector("[data-terms]").innerHTML = terms.length ? table("Search terms", '<th scope="col" role="columnheader">Search term</th><th scope="col" role="columnheader">Campaign</th>',
       terms.map((term) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(term.term)}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(term.campaign)}<span class="catalog-sku">${escapeHtml(term.adGroup)}</span></span></td>${metricCells(term)}</tr>`).join(""))
-      : `<p class="catalog-empty">${searchTerms.length ? "No search terms match." : "Amazon reported no search terms for these days."}</p>`;
+      : `<p class="catalog-empty">${noTermsText()}</p>`;
     view.querySelector("[data-count]").textContent = `Showing ${count(terms.length)} of ${count(searchTermCount)} search terms${searchTermCount > searchTerms.length ? `. Only the ${count(searchTerms.length)} with the most spend are listed.` : ""}`;
     view.querySelector("[data-no-orders]").setAttribute("aria-pressed", String(noOrders));
     for (const button of view.querySelectorAll("[data-term-campaign]")) button.setAttribute("aria-pressed", String(button.dataset.termCampaign ? pickedCampaigns.has(button.dataset.termCampaign) : !picked().length));
@@ -370,11 +385,11 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       ${controls.hasControls() ? '<section class="catalog-card"><h2 class="ads-heading">Keywords and bids</h2><div class="ads-picked" data-picked></div><div class="ads-bids" data-bids></div></section>' : ""}`;
   }
   function searchTermsPage() {
-    const hasTerms = new Set(period().searchTerms.map(({ campaignId }) => campaignId));
-    const campaigns = controls.rows(period().campaigns).filter(({ id }) => hasTerms.has(id) || pickedCampaigns.has(id));
+    // Every campaign Amazon has now, and an archived one only while it has search terms.
+    const campaigns = controls.rows(period().campaigns).filter(({ id }) => controls.find(id) || hasTerms(id) || pickedCampaigns.has(id)).map((campaign) => ({ ...campaign, note: termNote(campaign.id) }));
     return `<section class="catalog-card"><h2 class="ads-heading">What shoppers searched for</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
         <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label><div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div>
-        ${campaigns.length > 1 || picked().length ? `<div class="catalog-filters ads-term-campaigns" role="group" aria-label="Campaigns">${[{ id: "", name: "All campaigns" }, ...campaigns].map(({ id, name }) => `<button type="button" data-term-campaign="${escapeHtml(id)}">${escapeHtml(name)}</button>`).join("")}</div>` : ""}</div>
+        ${campaigns.length > 1 || picked().length ? `<div class="catalog-filters ads-term-campaigns" role="group" aria-label="Campaigns">${[{ id: "", name: "All campaigns" }, ...campaigns].map(({ id, name, note }) => `<button type="button" data-term-campaign="${escapeHtml(id)}">${escapeHtml(name)}${note ? ` <span class="ads-term-note">${note}</span>` : ""}</button>`).join("")}</div>` : ""}</div>
         <div data-terms></div><p class="catalog-count" data-count role="status"></p></section>`;
   }
   const salesPage = () => (data.state === "connected" ? '<section class="catalog-card"><h2 class="ads-heading">All Amazon sales</h2><p class="ads-intro">With and without ads. Click a listing to see it week by week. Sales without ads are an estimate: Amazon credits an ad with everything of yours a shopper buys within 7 days of the click, also other listings.</p><div class="ads-sales" data-sales></div></section>' : "");
