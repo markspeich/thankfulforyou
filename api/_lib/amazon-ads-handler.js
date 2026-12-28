@@ -14,17 +14,21 @@ const CALLBACK_PATH = "/api/amazon-ads-callback";
 const COOKIE = "amazon_ads_oauth";
 const STATE_MAX_AGE_SECONDS = 900;
 
+const lineFrom = ({ campaignId, itemId, field, value, keyword, asin, matchType, adGroupId, placement }) => ({ campaignId, itemId, field, value, keyword, asin, matchType, adGroupId, placement });
+
 // Except for suggestions, each answers with the campaigns, the daily limit, and the change log as they are now.
 const CHANGE_ACTIONS = {
   controls: async (changes, who) => ({ controls: await changes.describe(who) }),
   suggestBids: async (changes, who, { itemIds }) => ({ suggestions: await changes.suggestions({ ...who, itemIds }) }),
-  prepareChange: (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId }) => changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId }),
+  prepareChange: (changes, who, body) => changes.prepare({ ...who, ...lineFrom(body) }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
-  confirmChanges: (changes, who, { ids, confirmed, largeIds }) => changes.confirmMany({ ...who, ids, confirmed, largeIds }),
+  confirmChanges: (changes, who, { ids, confirmed, largeIds, batchId }) => changes.confirmMany({ ...who, ids, confirmed, largeIds, batchId }),
   finishCampaign: (changes, who, { id, confirmed }) => changes.finishCampaign({ ...who, id, confirmed }),
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
   discardChanges: (changes, who, { ids }) => changes.discardMany({ ...who, ids }),
-  setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),
+  undoBatch: (changes, who, { batchId }) => changes.undoBatch({ ...who, batchId }),
+  setLimits: (changes, who, { values, current }) => changes.setLimits({ ...who, values, current }),
+  setSending: (changes, who, { isStopped }) => changes.setSending({ ...who, isStopped }),
 };
 
 // These only read. People and a Claude's key can both use them.
@@ -32,17 +36,19 @@ const READ_ACTIONS = {
   history: async (service, workspaceId, { kind, from, to, campaignId, adGroupId, totals, offset }) => ({ history: await service.readHistory({ workspaceId, kind, from, to, campaignId, adGroupId, totals, offset }) }),
   products: async (service, workspaceId) => ({ products: await service.listProducts({ workspaceId }) }),
   advertised: async (service, workspaceId) => ({ advertised: await service.listAdvertised({ workspaceId }) }),
+  keywordIdeas: async (service, workspaceId, { asins, campaignId, adGroupId }) => ({ keywordIdeas: await service.changes().keywordIdeas({ workspaceId, asins, campaignId, adGroupId }) }),
   // The Listings page's own API also changes listings, so a key gets this lookup instead.
   listings: (service, workspaceId, { sku }, lookup) => (sku === undefined ? lookup().list({ workspaceId }) : lookup().read({ sku })),
 };
 
-// All a Claude's key can do besides reading. Sending a change to Amazon, the daily limit,
+// All a Claude's key can do besides reading. Sending a change to Amazon, the limits, the stop switch,
 // and the connection are not here, so a key can never reach them.
 const onlyChange = ({ changeId, controls }) => ({ change: controls.changes.find(({ id }) => id === changeId) });
 const AGENT_ACTIONS = {
   controls: CHANGE_ACTIONS.controls,
   decisions: async (changes, { workspaceId, agentId }, { since }) => ({ decisions: await changes.decisions({ workspaceId, agentId, since }) }),
-  prepareChange: async (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId, reason }) => onlyChange(await changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId, reason })),
+  prepareChange: async (changes, who, body) => onlyChange(await changes.prepare({ ...who, ...lineFrom(body), reason: body.reason })),
+  prepareChanges: async (changes, who, { changes: list, reason, checkOnly }) => ({ prepared: await changes.prepareMany({ ...who, changes: list, reason, checkOnly }) }),
   prepareCampaign: async (changes, who, { campaign, reason }) => onlyChange(await changes.prepareCampaign({ ...who, campaign, reason })),
   discardChange: async (changes, who, body) => onlyChange(await CHANGE_ACTIONS.discardChange(changes, who, body)),
 };

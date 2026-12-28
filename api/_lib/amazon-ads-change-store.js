@@ -1,28 +1,45 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 
-const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, finished_at, reason, plan";
+const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, finished_at, reason, plan, batch_id";
 const HISTORY_LIMIT = 50;
 const OPEN = ["ready", "sending", "accepted", "unknown"];
 
 function check({ data, error }) { if (error) throw error; return data; }
 // A keyword without its own bid uses its ad group's default bid.
 const DEFAULT_BID = "default";
-const toValue = (field, value) => (["state", "target_state", "negative", "new_campaign"].includes(field) ? value : value === DEFAULT_BID ? null : Number(value));
+const NUMBERS = ["budget", "limit", "bid", "default_bid", "new_target", "placement", "max_bid", "max_budget", "max_increase"];
+// A keyword that is not there yet has NONE before.
+const toValue = (field, value) => (value === DEFAULT_BID ? null : NUMBERS.includes(field) && value !== "NONE" ? Number(value) : value);
 const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
+// Every limit is saved with the field `limit`. The item name says which one, and is empty for the daily limit.
+export const LIMIT_COLUMNS = { limitCents: ["limit", "daily_budget_limit_cents"], maxBidCents: ["max_bid", "max_bid_cents"], maxBudgetCents: ["max_budget", "max_campaign_budget_cents"], maxIncreasePercent: ["max_increase", "max_increase_percent"] };
+const fieldOf = (row) => (row.field === "limit" && row.item_name ? row.item_name : row.field);
 const toChange = (row) => row && ({
-  id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,
-  before: toValue(row.field, row.before_value), after: toValue(row.field, row.after_value), status: row.status, message: row.message,
+  id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.field === "limit" ? "" : row.item_name, field: fieldOf(row),
+  before: toValue(fieldOf(row), row.before_value), after: toValue(fieldOf(row), row.after_value), status: row.status, message: row.message,
   createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at, finishedAt: row.finished_at, reason: row.reason,
-  ...(row.plan ? { plan: row.plan } : {}),
+  ...(row.plan ? { plan: row.plan } : {}), ...(row.batch_id ? { batchId: row.batch_id } : {}),
 });
 
 export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
   const table = () => supabase.from("amazon_ads_changes");
   const suggestions = () => supabase.from("amazon_ads_suggested_bids");
   const connections = () => supabase.from("amazon_ads_connections");
-  const insert = async ({ workspaceId, accountId, campaignId = null, campaign = "", itemId = null, item = "", field, before, after, userId, ...values }) => toChange(check(await table().insert({
+  const toRow = ({ workspaceId, accountId, campaignId = null, campaign = "", itemId = null, item = "", field, before, after, userId, ...values }) => ({
     workspace_id: workspaceId, advertiser_account_id: accountId, campaign_id: campaignId, campaign_name: campaign, item_id: itemId, item_name: item, field, before_value: fromValue(before), after_value: fromValue(after), created_by: userId, created_at: now(), ...values,
-  }).select(COLUMNS).single()));
+  });
+  const insert = async (change) => toChange(check(await table().insert(toRow(change)).select(COLUMNS).single()));
+  /** Gives back who prepared the discarded changes. */
+  async function discardChanges({ workspaceId, ids }) {
+    const createdBy = new Set();
+    // The ids travel in the address, which has a maximum length.
+    for (let from = 0; from < ids.length; from += 100) {
+      const discarded = check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).in("id", ids.slice(from, from + 100)).eq("status", "ready").select("created_by"));
+      for (const row of discarded) createdBy.add(row.created_by);
+    }
+    return [...createdBy];
+  }
+  const logSetting = ({ field, userId, ...values }) => insert({ ...values, field: "limit", item: field === "limit" ? "" : field, userId, status: "applied", confirmed_by: userId, confirmed_at: now(), finished_at: now() });
   return {
     async isConfirmer({ workspaceId, userId }) {
       if (!userId) return false;
@@ -47,18 +64,29 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
       const rows = Object.entries(found).map(([id, { lowCents, cents, highCents }]) => ({ workspace_id: workspaceId, advertiser_account_id: accountId, target_id: id, low_cents: lowCents, suggested_cents: cents, high_cents: highCents, fetched_at: now() }));
       if (rows.length) check(await suggestions().upsert(rows));
     },
-    async getLimit({ workspaceId }) {
-      return check(await connections().select("daily_budget_limit_cents").eq("workspace_id", workspaceId).maybeSingle())?.daily_budget_limit_cents ?? null;
+    /** What only a confirmer sets. Null means there is no such limit. */
+    async getLimits({ workspaceId }) {
+      const row = check(await connections().select([...Object.values(LIMIT_COLUMNS).map(([, column]) => column), "sending_stopped"].join(", ")).eq("workspace_id", workspaceId).maybeSingle());
+      return { ...Object.fromEntries(Object.entries(LIMIT_COLUMNS).map(([name, [, column]]) => [name, row?.[column] ?? null])), isStopped: Boolean(row?.sending_stopped) };
     },
     // Two people opening the page together must not replace a limit someone just chose.
     async startLimit({ workspaceId, limitCents }) {
       check(await connections().update({ daily_budget_limit_cents: limitCents }).eq("workspace_id", workspaceId).is("daily_budget_limit_cents", null));
     },
-    async setLimit({ workspaceId, accountId, userId, before, after }) {
-      const changed = check(await connections().update({ daily_budget_limit_cents: after }).eq("workspace_id", workspaceId).eq("daily_budget_limit_cents", before).select("workspace_id"));
-      if (!changed.length) return false;
-      await insert({ workspaceId, accountId, field: "limit", before, after, userId, status: "applied", confirmed_by: userId, confirmed_at: now(), finished_at: now() });
+    /** Saves the limits in `after` that differ from `before`. False when someone else changed one in the meantime. */
+    async setLimits({ workspaceId, userId, before, after }) {
+      const changed = Object.entries(LIMIT_COLUMNS).filter(([name]) => before[name] !== after[name]);
+      let saving = connections().update(Object.fromEntries(changed.map(([name, [, column]]) => [column, after[name]]))).eq("workspace_id", workspaceId);
+      for (const [name, [, column]] of changed) saving = before[name] === null ? saving.is(column, null) : saving.eq(column, before[name]);
+      const [row] = check(await saving.select("advertiser_account_id"));
+      if (!row) return false;
+      for (const [name, [field]] of changed) await logSetting({ workspaceId, userId, accountId: row.advertiser_account_id, field, before: before[name], after: after[name] });
       return true;
+    },
+    /** Works without Amazon, so sending can always be stopped. */
+    async setStopped({ workspaceId, userId, isStopped }) {
+      const [row] = check(await connections().update({ sending_stopped: isStopped }).eq("workspace_id", workspaceId).eq("sending_stopped", !isStopped).select("advertiser_account_id"));
+      if (row) await logSetting({ workspaceId, userId, accountId: row.advertiser_account_id, field: "sending", before: isStopped ? "ON" : "OFF", after: isStopped ? "OFF" : "ON" });
     },
     async listChanges({ workspaceId, accountId }) {
       const recent = () => table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).order("created_at", { ascending: false });
@@ -88,20 +116,25 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async discardChange({ workspaceId, id, message = null }) {
       return Boolean(check(await table().update({ status: "discarded", message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id")).length);
     },
-    /** Gives back who prepared the discarded changes. */
-    async discardChanges({ workspaceId, ids }) {
-      const createdBy = new Set();
-      // The ids travel in the address, which has a maximum length.
-      for (let from = 0; from < ids.length; from += 100) {
-        const discarded = check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).in("id", ids.slice(from, from + 100)).eq("status", "ready").select("created_by"));
-        for (const row of discarded) createdBy.add(row.created_by);
+    discardChanges,
+    /** Saves many changes for review in the order given, then takes away the waiting ones they replace. Gives back their ids. */
+    async addChanges({ workspaceId, accountId, userId, changes, replacedIds }) {
+      const ids = [];
+      for (let from = 0; from < changes.length; from += 100) {
+        const rows = check(await table().insert(changes.slice(from, from + 100).map((change) => toRow({ workspaceId, accountId, userId, ...change }))).select("id"));
+        ids.push(...rows.map(({ id }) => id));
       }
-      return [...createdBy];
+      await discardChanges({ workspaceId, ids: replacedIds });
+      return ids;
+    },
+    /** The changes that were confirmed together. */
+    async listBatch({ workspaceId, accountId, batchId }) {
+      return check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).eq("batch_id", batchId).order("created_at").order("id").limit(1000)).map(toChange);
     },
     // True only for the one request that may send this change to Amazon.
     // `from` is `failed` to finish a new campaign that is not complete.
-    async claimChange({ workspaceId, id, userId, from = "ready" }) {
-      const { data, error } = await table().update({ status: "sending", confirmed_by: userId, confirmed_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", from).select("id");
+    async claimChange({ workspaceId, id, userId, from = "ready", batchId = null }) {
+      const { data, error } = await table().update({ status: "sending", confirmed_by: userId, confirmed_at: now(), ...(batchId ? { batch_id: batchId } : {}) }).eq("workspace_id", workspaceId).eq("id", id).eq("status", from).select("id");
       if (error?.code === "23505") return false;
       return Boolean(check({ data, error }).length);
     },

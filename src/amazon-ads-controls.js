@@ -8,30 +8,57 @@ const STATUS = {
   ready: ["Waiting for Confirm", "draft"], sending: ["Sending", "draft"], accepted: ["Sent, not showing yet", "draft"], applied: ["On Amazon", "good"],
   failed: ["Not changed", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
 };
-const LABELS = { state: "Status", target_state: "Status", budget: "Daily budget", limit: "Total daily limit", negative: "Negative keyword", new_campaign: "New campaign", bid: "Bid", default_bid: "Default bid" };
+const LABELS = {
+  state: "Status", target_state: "Status", group_state: "Ad group status", product_state: "Product status", placement: "Placement bids", bid_strategy: "Bidding strategy", new_target: "New keyword",
+  budget: "Daily budget", limit: "Total daily limit", max_bid: "Highest bid", max_budget: "Highest campaign budget", max_increase: "Largest increase", sending: "Sending changes", negative: "Negative keyword", new_campaign: "New campaign", bid: "Bid", default_bid: "Default bid",
+};
+const LIMIT_FIELDS = ["limit", "max_bid", "max_budget", "max_increase", "sending"];
+const LIMIT_INPUTS = [
+  { name: "limitCents", label: "All running campaigns together, in dollars a day", least: 100, most: 100_000_000, isRequired: true },
+  { name: "maxBidCents", label: "Highest bid, in dollars for one click", least: 2, most: 100_000 },
+  { name: "maxBudgetCents", label: "Highest budget for one campaign, in dollars a day", least: 100, most: 100_000_000 },
+  { name: "maxIncreasePercent", label: "Largest increase at one time, in percent of the bid or budget", least: 1, most: 1000, isPercent: true },
+];
 // The server sends at most this many in one request.
 const SENT_AT_ONCE = 10;
 const isBid = (field) => ["bid", "default_bid"].includes(field);
 // A keyword without its own bid uses its ad group's default bid.
 const STRATEGIES = { SALES_DOWN_ONLY: "Dynamic bids, down only", SALES_UP_AND_DOWN: "Dynamic bids, up and down", MANUAL: "Fixed bids" };
+const SHORT_STRATEGIES = { SALES_DOWN_ONLY: "Down only", SALES_UP_AND_DOWN: "Up and down", MANUAL: "Fixed bids" };
 const PLACEMENTS = { TOP_OF_SEARCH: "Top of search", REST_OF_SEARCH: "Rest of search", PRODUCT_PAGE: "Product pages" };
 const MATCHES = { BROAD: "Broad match", PHRASE: "Phrase match", EXACT: "Exact match" };
+const TARGETS = { ...MATCHES, PRODUCT: "Product", SIMILAR: "Similar products" };
 const isNewCampaign = ({ field }) => field === "new_campaign";
 // Amazon has the campaign, but not everything that belongs in it.
 const isIncomplete = (change) => isNewCampaign(change) && change.status === "failed" && !change.campaignId.startsWith("new:");
 const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
-const isState = (field) => ["state", "target_state"].includes(field);
-const showValue = (field, value) => (field === "new_campaign" ? (value === "CREATED" ? "Created, paused" : "") : field === "negative" ? (value === "ADDED" ? "Blocked" : "Not blocked") : isState(field) ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "Default bid" : money(value));
+const isState = (field) => ["state", "target_state", "group_state", "product_state"].includes(field);
+// Kept with the campaign on Amazon, like its budget.
+const isBidding = (field) => ["placement", "bid_strategy"].includes(field);
+const isProduct = ({ matchType }) => ["PRODUCT", "SIMILAR"].includes(matchType);
+/** The kind of change, in a word or two. */
+const labelOf = (change) => (["negative", "new_target"].includes(change.field) && isProduct(readNegative(change)) ? (change.field === "negative" ? "Negative product" : "New product target") : LABELS[change.field]);
+function showValue(field, value) {
+  if (field === "new_campaign") return value === "CREATED" ? "Created, paused" : "";
+  if (field === "negative") return value === "ADDED" ? "Blocked" : "Not blocked";
+  if (field === "sending") return value === "ON" ? "Allowed" : "Stopped";
+  if (field === "bid_strategy") return SHORT_STRATEGIES[value] || "Unknown";
+  if (field === "placement") return value ? `${value}% higher` : "No change";
+  if (LIMIT_FIELDS.includes(field) && value === null) return "No limit";
+  if (field === "max_increase") return `${value}%`;
+  if (value === "NONE") return "Not there";
+  return isState(field) ? (value === "ENABLED" ? "Running" : "Paused") : value === null ? "Default bid" : money(value);
+}
 
 /** A negative keyword's place, type, and words, from its id. */
 export function readNegative({ campaignId, itemId }) {
   const [place, matchType, keyword] = itemId.split("|");
   return { adGroupId: place === campaignId ? null : place, matchType, keyword };
 }
-/** Whether a negative keyword blocks a search. Amazon also counts plurals, which is only roughly the same here. */
+/** Whether a negative keyword or product blocks a search. For ads on product pages Amazon reports the product's ASIN as the search. Amazon also counts plurals, which is only roughly the same here. */
 export function isBlocked(term, { matchType, keyword }) {
   const words = (text) => ` ${text.toLowerCase().split(/\s+/).filter(Boolean).map((word) => word.replace(/s$/, "")).join(" ")} `;
-  return matchType === "EXACT" ? words(term) === words(keyword) : words(term).includes(words(keyword));
+  return ["EXACT", "PRODUCT"].includes(matchType) ? words(term) === words(keyword) : words(term).includes(words(keyword));
 }
 
 /** Whole cents from what was typed, or null when it is not an amount. */
@@ -48,16 +75,25 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
 
   const find = (id) => controls?.campaigns.find((campaign) => campaign.id === id);
   const findTarget = (id) => controls?.bids?.targets?.find((target) => target.id === id);
+  const findProduct = (id) => (Array.isArray(controls?.products) ? controls.products.find((product) => product.id === id) : undefined);
+  /** A keyword or product that was added here, while Amazon still lists it. */
+  function findAdded({ campaignId, itemId }) {
+    const { adGroupId, matchType, keyword } = readNegative({ campaignId, itemId });
+    return controls?.bids?.targets?.find((target) => target.adGroupId === adGroupId && target.kind === TARGETS[matchType] && target.name.trim().replace(/\s+/g, " ").toLowerCase() === keyword);
+  }
   const findGroup = (id) => controls?.bids?.adGroups?.find((group) => group.id === id);
   // What Amazon has now, or undefined when it does not list the item any more.
   function currentValue({ field, campaignId, itemId }) {
     // A new campaign is paused instead of taken back.
-    if (field === "new_campaign") return undefined;
+    if (["new_campaign", "new_target"].includes(field)) return undefined;
+    if (field === "group_state") return findGroup(itemId)?.state;
+    if (field === "product_state") return findProduct(itemId)?.state;
     if (field === "bid") return findTarget(itemId)?.bidCents;
     if (field === "default_bid") return findGroup(itemId)?.bidCents;
     if (field === "target_state") return findTarget(itemId)?.state;
     if (field === "negative") return Array.isArray(controls?.negatives) ? (controls.negatives.some((entry) => entry.campaignId === campaignId && entry.id === itemId) ? "ADDED" : "REMOVED") : undefined;
     const campaign = find(campaignId);
+    if (campaign && isBidding(field)) return campaign.ended ? undefined : field === "bid_strategy" ? campaign.bidStrategy : campaign.placementAdjustments.find(({ placement }) => placement === itemId)?.percent ?? 0;
     return campaign && !campaign.ended ? (field === "state" ? campaign.state : campaign.budgetCents) : undefined;
   }
   const take = (result) => { if (result?.controls) { controls = result.controls; failure = ""; } };
@@ -97,6 +133,18 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     if (controls.canConfirm) openReview(result.changeId);
   }
 
+  /** What a change does, for its review. */
+  function effectOf({ field, after, itemId }) {
+    if (field === "negative") return after === "ADDED" ? "Your ads stop showing for these searches. Amazon can take up to 3 days." : "Your ads can show for these searches again. Amazon deletes the negative keyword, and you can add it back here.";
+    if (field === "new_target") return "Your ads can show for this right away, while the campaign and ad group run. You can pause it here.";
+    if (field === "group_state") return after === "PAUSED" ? "Every ad in this ad group stops. The keywords, bids, and results stay, and you can restart it here." : "The ads in this ad group can spend money again right away.";
+    if (field === "product_state") return after === "PAUSED" ? "This product's ad stops in this ad group. You can restart it here." : "This product's ad can spend money again right away.";
+    if (field === "target_state" && after === "PAUSED") return "The bid and results stay, and you can restart it here.";
+    if (field === "placement") return "This raises every bid in the campaign for this placement. It comes on top of the highest bid you allow.";
+    if (field === "bid_strategy") return after === "SALES_UP_AND_DOWN" ? "Amazon can raise bids by up to 100% when a sale looks likely, also above the highest bid you allow." : after === "MANUAL" ? "Amazon uses your exact bids, also when a sale looks unlikely." : "Amazon lowers bids when a sale looks unlikely.";
+    return itemId ? "This changes real ad spending right away." : "This changes real ad spending right away. Amazon averages budgets over the month, so a single day can cost more.";
+  }
+
   function openReview(id) {
     const change = controls.changes.find((entry) => entry.id === id);
     if (!change || change.problem || change.moved) return;
@@ -104,15 +152,15 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const focus = `[data-change="${id}"]`;
     const forItem = Boolean(change.itemId);
     const dialog = openDialog("Send this change to Amazon?", `${facts(change)}${reasonOf(change)}
-      <p>${change.field === "negative" ? (change.after === "ADDED" ? "Your ads stop showing for these searches. Amazon can take up to 3 days." : "Your ads can show for these searches again. Amazon deletes the negative keyword, and you can add it back here.") : change.field === "target_state" && change.after === "PAUSED" ? "The bid and results stay, and you can restart it here." : forItem ? "This changes real ad spending right away." : "This changes real ad spending right away. Amazon averages budgets over the month, so a single day can cost more."}</p>
-      ${change.isLarge ? `<label class="amazon-review-check"><input type="checkbox" data-large-change /> This is more than double the ${isBid(change.field) ? "bid" : "budget"}. The amount is right.</label>` : ""}`, "Confirm and send", focus, async (_, close) => {
+      <p>${effectOf(change)}</p>
+      ${change.isLarge ? `<label class="amazon-review-check"><input type="checkbox" data-large-change /> This is more than double the ${isBid(change.field) ? "bid" : change.field === "placement" ? "bids there now" : "budget"}. The amount is right.</label>` : ""}`, "Confirm and send", focus, async (_, close) => {
       const largeChange = Boolean(tick?.checked);
       close({ focus: false });
       const result = await run({ title: "Sending Change", description: "Reading the current value once more, then sending only this change.", progressLabel: "Sending to Amazon...", failure: "Unable to send the change.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: "confirmChange", id, confirmed: true, largeChange });
       if (!result) return;
       take(result);
       const status = controls.changes.find((entry) => entry.id === id)?.status || result.status;
-      message = status === "applied" ? `Amazon now shows ${forItem ? change.item : change.campaign} with the new ${isState(change.field) || change.field === "negative" ? "status" : "value"}.` : status === "accepted" ? "Amazon accepted the change but does not show it yet. Reload the page in a few minutes to check." : "";
+      message = status === "applied" ? `Amazon now shows ${forItem ? change.item : change.campaign} with the new ${isState(change.field) || ["negative", "new_target"].includes(change.field) ? "status" : "value"}.` : status === "accepted" ? "Amazon accepted the change but does not show it yet. Reload the page in a few minutes to check." : "";
       render();
       if (["failed", "unknown"].includes(status)) showError(new Error(`${status === "unknown" ? "It is not clear whether Amazon got this change. The app checks before anything is sent again." : ""} ${result.message || ""}`.trim()), "Unable to send the change.");
       else if (!result.controls) await reload();
@@ -164,13 +212,19 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   /** The keyword or other target, and the ad group, that a change is about, while Amazon still lists them. */
   function aboutOf({ field, campaignId, itemId, item }) {
     if (field === "negative") {
-      const { adGroupId, keyword } = readNegative({ campaignId, itemId });
-      return { target: { name: keyword, kind: item.slice(item.lastIndexOf(", ") + 2) }, group: adGroupId ? findGroup(adGroupId) : { name: "Whole campaign" } };
+      const { adGroupId, ...words } = readNegative({ campaignId, itemId });
+      return { target: { name: isProduct(words) ? words.keyword.toUpperCase() : words.keyword, kind: item.slice(item.lastIndexOf(", ") + 2) }, group: adGroupId ? findGroup(adGroupId) : { name: "Whole campaign" } };
     }
+    if (field === "new_target") {
+      const { adGroupId, matchType, keyword } = readNegative({ campaignId, itemId });
+      return { target: { name: isProduct({ matchType }) ? keyword.toUpperCase() : keyword, kind: TARGETS[matchType] }, group: findGroup(adGroupId) };
+    }
+    if (field === "product_state") return { target: { name: item, kind: "Advertised product" }, group: findGroup(findProduct(itemId)?.adGroupId) };
+    if (isBidding(field)) return { target: field === "placement" ? { name: item, kind: "Placement" } : null, group: null };
     const target = ["bid", "target_state"].includes(field) ? findTarget(itemId) : null;
     return { target, group: findGroup(target ? target.adGroupId : itemId) };
   }
-  const isKeyword = (target) => !target || target.kind?.startsWith("Negative") || ["Broad match", "Phrase match", "Exact match"].includes(target.kind);
+  const isKeyword = (target) => !target || (target.kind?.startsWith("Negative") && target.kind !== "Negative product") || ["Broad match", "Phrase match", "Exact match"].includes(target.kind);
   const showBid = (change, value) => (value === null ? `${money(change.defaultCents ?? aboutOf(change).group?.bidCents)} (default bid)` : showValue(change.field, value));
   /** Results as [short label, value, full label]. */
   const metrics = (month) => [
@@ -183,13 +237,14 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   function facts(change) {
     const { field, before, after, itemId } = change;
     const { target, group } = aboutOf(change);
-    const noun = isKeyword(target) ? "Keyword" : "Target";
-    const what = isBid(field) ? (field === "bid" ? "bid" : "default bid") : field === "budget" ? "daily budget" : "status";
+    const noun = isKeyword(target) ? "Keyword" : field === "product_state" ? "Product" : field === "placement" ? "Placement" : "Target";
+    const hasKind = target?.kind && !["product_state", "placement"].includes(field);
+    const what = { bid: "bid", new_target: "bid", default_bid: "default bid", budget: "daily budget", placement: "bids", bid_strategy: "bidding strategy" }[field] || "status";
     const month = results(change);
     return `<div class="ads-fact-tables">${factTable("Change", [
       ["Campaign", change.campaign],
       ...(group ? [["Ad group", group.name]] : []),
-      ...(target ? [[noun, target.name], ...(target.kind ? [[`${noun} type`, target.kind]] : [])] : itemId && field !== "default_bid" ? [["Keyword", change.item]] : []),
+      ...(target ? [[noun, target.name], ...(hasKind ? [[`${noun} type`, target.kind]] : [])] : itemId && !["default_bid", "group_state", "bid_strategy"].includes(field) ? [["Keyword", change.item]] : []),
       ...(change.usedBy === undefined ? [] : [["Keywords using it", String(change.usedBy)]]),
       [`Current ${what}`, showBid(change, before)], [`New ${what}`, showBid(change, after), true],
       ...(itemId || change.totalAfter === undefined ? [] : [["All budgets now", `${money(change.totalBefore)} a day`], ["All budgets after", `${money(change.totalAfter)} a day`], ["Your limit", `${money(controls.limitCents)} a day`]]),
@@ -200,8 +255,12 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const total = (list) => adGroups.reduce((sum, group) => sum + group[list].length, 0);
     return [count(adGroups.length, "ad group"), count(total("products"), "product"), count(total("keywords"), "keyword"), ...(total("negatives") ? [count(total("negatives"), "negative keyword")] : [])].join(", ");
   };
-  const canSend = (change) => controls.canConfirm && !change.moved && !change.problem;
-  const waiting = () => (controls?.changes || []).filter((change) => change.status === "ready");
+  const canSend = (change) => controls.canConfirm && !controls.limits?.isStopped && !change.moved && !change.problem;
+  /** What can't be sent comes first, then what needs a closer look, then the rest by campaign. */
+  const waiting = () => {
+    const rank = (change) => (change.problem || change.moved ? 0 : change.isLarge ? 1 : 2);
+    return (controls?.changes || []).filter((change) => change.status === "ready").sort((first, second) => rank(first) - rank(second) || first.campaign.localeCompare(second.campaign));
+  };
   const METRIC_HEADS = metrics({ spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 }).map(([label, , full]) => [label, full]);
   /** One waiting change as a row of the table, with its reason in full below it. */
   function waitingRows(change) {
@@ -209,11 +268,11 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const { target, group } = aboutOf(change);
     const month = results(change);
     const cell = (name, value, { note = "", strong = false, isNum = false } = {}) => `<td role="cell" data-label="${name}"${isNum ? ' class="is-num"' : ""}>${value || note ? `<span>${strong ? `<strong>${escapeHtml(value)}</strong>` : escapeHtml(value)}${note ? `<span class="catalog-sku">${escapeHtml(note)}</span>` : ""}</span>` : ""}</td>`;
-    const about = field === "default_bid" ? "Default bid" : target?.name || (itemId ? change.item : "");
-    const named = escapeHtml([change.campaign, about].filter(Boolean).join(", "));
+    const about = field === "default_bid" ? "Default bid" : ["group_state", "bid_strategy"].includes(field) ? "" : target?.name || (itemId ? change.item : "");
+    const named = escapeHtml([change.campaign, about || labelOf(change)].filter(Boolean).join(", "));
     const [before, after] = isNewCampaign(change) ? [[""], [money(change.plan.budgetCents), "a day, paused"]] : [change.before, change.after].map((value) => (value === null ? [money(change.defaultCents ?? group?.bidCents), "Default bid"] : [showValue(field, value)]));
     const problem = change.moved ? "This changed on Amazon since then. Discard this and make the change again." : change.problem;
-    return `<tr role="row" class="has-note"><th scope="row" role="rowheader">${escapeHtml(change.campaign)}</th>${cell("Ad group", group?.name || "")}${cell("Keyword", about, { note: target?.kind || (change.usedBy === undefined ? "" : `Used by ${change.usedBy}`) })}${cell("Change", field === "default_bid" ? "Bid" : LABELS[field])}
+    return `<tr role="row" class="has-note"><th scope="row" role="rowheader">${escapeHtml(change.campaign)}</th>${cell("Ad group", group?.name || "")}${cell("Keyword", about, { note: target?.kind || (change.usedBy === undefined ? "" : `Used by ${change.usedBy}`) })}${cell("Change", field === "default_bid" ? "Bid" : labelOf(change))}
       ${cell("Now", before[0], { note: before[1], isNum: true })}${cell("New", after[0], { note: [after[1], change.isLarge ? "More than double" : ""].filter(Boolean).join(". "), strong: true, isNum: true })}
       ${(month ? metrics(month) : METRIC_HEADS.map(([label]) => [label, ""])).map(([label, value]) => cell(label, value.replace(/^No .*/, "–"), { isNum: true })).join("")}
       <td role="cell" class="ads-row-actions"><span>${canSend(change) ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${id}" aria-label="Review and confirm: ${named}">Confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${id}" aria-label="Discard: ${named}">Discard</button></span></td></tr>
@@ -222,7 +281,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   function waitingCard(changes) {
     const sendable = changes.filter((change) => canSend(change) && !isNewCampaign(change)).length;
     const heads = [["Campaign"], ["Ad group"], ["Keyword"], ["Change"], ["Now", "", true], ["New", "", true], ...METRIC_HEADS.map(([label, full]) => [label, `${full || label}, last 30 days`, true])];
-    return `<section class="catalog-card amazon-waiting" data-ads-waiting tabindex="-1"><div class="ads-waiting-top"><div><h2>${changes.length === 1 ? "1 change waiting" : `${changes.length} changes waiting`}</h2><p class="catalog-muted">Nothing here has been sent to Amazon. Results are for the last 30 days.${controls.canConfirm ? "" : " Your sign-in can't confirm ad changes, so someone who can has to review them."}</p></div>
+    return `<section class="catalog-card amazon-waiting" data-ads-waiting tabindex="-1"><div class="ads-waiting-top"><div><h2>${changes.length === 1 ? "1 change waiting" : `${changes.length} changes waiting`}</h2><p class="catalog-muted">Nothing here has been sent to Amazon. Results are for the last 30 days.${controls.canConfirm ? "" : " Your sign-in can't confirm ad changes, so someone who can has to review them."}${controls.limits?.isStopped ? " Sending is stopped, so nothing here can be confirmed." : ""}</p></div>
       ${changes.length > 1 ? `<div class="catalog-actions">${sendable > 1 ? `<button type="button" class="catalog-button is-primary" data-ads-action="review-all">Review and confirm all</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard-all">Discard all</button></div>` : ""}</div>
       <div class="catalog-table-wrap"><table class="catalog-table ads-waiting" role="table" aria-label="Changes waiting"><thead role="rowgroup"><tr role="row">${heads.map(([label, title, isNum]) => `<th scope="col" role="columnheader"${isNum ? ' class="is-num"' : ""}${title ? ` title="${title}"` : ""}>${label}</th>`).join("")}<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Confirm or discard</span></th></tr></thead><tbody role="rowgroup">${changes.map(waitingRows).join("")}</tbody></table></div></section>`;
   }
@@ -237,6 +296,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const changes = all.filter((change) => canSend(change) && !isNewCampaign(change)).sort((first, second) => growth(first) - growth(second));
     if (!changes.length) return;
     const large = changes.filter((change) => change.isLarge);
+    const counts = (name, field, value) => counted(name, (change) => change.field === field && change.after === value);
     const direction = (change) => (change.after ?? change.defaultCents ?? 0) - (change.before ?? change.defaultCents ?? 0);
     const counted = (name, test) => [name, changes.filter(test).length];
     const budgets = changes.filter((change) => !change.itemId && change.totalAfter !== undefined);
@@ -248,6 +308,9 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       counted("Campaigns paused", (change) => change.field === "state" && change.after === "PAUSED"), counted("Campaigns restarted", (change) => change.field === "state" && change.after === "ENABLED"),
       counted("Negative keywords added", (change) => change.field === "negative" && change.after === "ADDED"), counted("Negative keywords removed", (change) => change.field === "negative" && change.after === "REMOVED"),
       counted("Keywords paused", (change) => change.field === "target_state" && change.after === "PAUSED"), counted("Keywords restarted", (change) => change.field === "target_state" && change.after === "ENABLED"),
+      counted("Keywords and products added", (change) => change.field === "new_target"),
+      counts("Ad groups paused", "group_state", "PAUSED"), counts("Ad groups restarted", "group_state", "ENABLED"), counts("Products paused", "product_state", "PAUSED"), counts("Products restarted", "product_state", "ENABLED"),
+      counted("Placement bids changed", (change) => change.field === "placement"), counted("Bidding strategies changed", (change) => change.field === "bid_strategy"),
     ].filter(([, number]) => number).map(([label, number]) => [label, String(number)]);
     const noun = changes.length === 1 ? "1 change" : `${changes.length} changes`;
     const dialog = openDialog(`Send ${noun} to Amazon?`, `${factTable("Changes", [...rows, ...(budgets.length ? [["All budgets now", `${money(controls.totalCents)} a day`], ["All budgets after", `${money(total)} a day`], ["Your limit", `${money(controls.limitCents)} a day`]] : [])])}
@@ -264,9 +327,11 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   async function sendAll(ids, largeIds) {
     message = "";
     const answers = [];
+    // Lets everything confirmed here be changed back together.
+    const batchId = crypto.randomUUID();
     for (let from = 0; from < ids.length; from += SENT_AT_ONCE) {
       const part = ids.slice(from, from + SENT_AT_ONCE);
-      const result = await run({ title: "Sending Changes", description: "Reading the current values once more, then sending the changes one by one. Keep this page open.", progressLabel: `Sending ${from + 1} to ${from + part.length} of ${ids.length}...`, failure: "Unable to send the changes. The change log shows which ones Amazon got.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: "confirmChanges", ids: part, confirmed: true, largeIds: largeIds.filter((id) => part.includes(id)) });
+      const result = await run({ title: "Sending Changes", description: "Reading the current values once more, then sending the changes one by one. Keep this page open.", progressLabel: `Sending ${from + 1} to ${from + part.length} of ${ids.length}...`, failure: "Unable to send the changes. The change log shows which ones Amazon got.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: "confirmChanges", ids: part, confirmed: true, batchId, largeIds: largeIds.filter((id) => part.includes(id)) });
       if (!result) return;
       take(result);
       answers.push(...result.results);
@@ -280,7 +345,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const unsent = ids.length - answers.length;
     message = `${good.length} of ${ids.length} changes sent.${showing < good.length ? ` Amazon does not show ${good.length - showing} of them yet. Refresh the page in a few minutes to check.` : ""}`;
     render();
-    if (bad.length || unsent) showError(new Error([bad.length ? `${bad.length === 1 ? "1 change was" : `${bad.length} changes were`} not made, or the result is unknown. ${[...new Set(bad.map((entry) => entry.message).filter(Boolean))].slice(0, 3).join(" ")}` : "", unsent ? `${unsent === 1 ? "1 more was" : `${unsent} more were`} not sent, because Amazon stopped answering. They are still waiting.` : ""].filter(Boolean).join(" ")), "Unable to send every change.");
+    if (bad.length || unsent) showError(new Error([bad.length ? `${bad.length === 1 ? "1 change was" : `${bad.length} changes were`} not made, or the result is unknown. ${[...new Set(bad.map((entry) => entry.message).filter(Boolean))].slice(0, 3).join(" ")}` : "", unsent ? `${unsent === 1 ? "1 more was" : `${unsent} more were`} not sent, because ${controls.limits?.isStopped ? "sending was stopped" : "Amazon stopped answering"}. They are still waiting.` : ""].filter(Boolean).join(" ")), "Unable to send every change.");
     else view.querySelector("[data-ads-log]")?.focus({ preventScroll: true });
   }
   function openDiscardAll() {
@@ -292,19 +357,71 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     });
   }
 
+  async function undoAll(batchId) {
+    message = "";
+    const result = await run({ title: "Preparing Old Values", description: "Reading the current values from Amazon. Nothing is sent until you confirm.", progressLabel: "Preparing...", failure: "Unable to change these back.", focus: "[data-ads-log]" }, { action: "undoBatch", batchId });
+    if (!result) return;
+    take(result);
+    message = `${count(result.saved, "old value")} waiting for your review.`;
+    render();
+    view.querySelector("[data-ads-waiting]")?.focus();
+    const problems = [...new Set(result.results.map(({ problem }) => problem).filter(Boolean))];
+    if (problems.length) showError(new Error(`${count(result.refused, "change")} can't be changed back. ${problems.slice(0, 3).join(" ")}`), "Unable to change everything back.");
+  }
+  function openStop(isStopped) {
+    openDialog(isStopped ? "Stop all ad changes?" : "Allow ad changes again?", `<p>${isStopped ? "Nothing more can be sent to Amazon from this app, by anyone. Your ads keep running as they are. To stop spending, pause the campaigns first." : "Waiting changes can be confirmed again. Nothing is sent by itself."}</p>`, isStopped ? "Stop all changes" : "Allow changes", `[data-ads-action="${isStopped ? "stop" : "allow"}"]`, async (_, close) => {
+      close({ focus: false });
+      const result = await run({ title: isStopped ? "Stopping Changes" : "Allowing Changes", description: "Saving this for everyone. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to save this.", focus: "[data-ads-log]" }, { action: "setSending", isStopped });
+      if (!result) return;
+      take(result);
+      message = "";
+      render();
+      if (!result.controls) await reload();
+      view.querySelector(`[data-ads-action="${isStopped ? "allow" : "stop"}"]`)?.focus({ preventScroll: true });
+    });
+  }
+  function openLimits() {
+    const current = Object.fromEntries(LIMIT_INPUTS.map(({ name }) => [name, controls.limits?.[name] ?? null]));
+    const inputs = LIMIT_INPUTS.map(({ name, label, isPercent }) => `<div class="amazon-edit-field"><label for="ads-${name}">${label}</label><input id="ads-${name}" name="${name}" inputmode="${isPercent ? "numeric" : "decimal"}" autocomplete="off" value="${current[name] === null ? "" : isPercent ? current[name] : (current[name] / 100).toFixed(2)}" aria-describedby="ads-limits-error" /></div>`).join("");
+    const dialog = openDialog("Change your limits", `<p>The app refuses a higher bid or budget above these. Lowering is always allowed, and an empty box means no limit. Placement bids and Amazon's own bidding can still go above your highest bid.</p>${inputs}<p class="catalog-error" id="ads-limits-error" role="alert" hidden></p>`, "Save limits", '[data-ads-action="limit"]', async (_, close) => {
+      const values = {};
+      for (const { name, label, isPercent, least, most, isRequired } of LIMIT_INPUTS) {
+        const input = dialog.querySelector(`[name="${name}"]`);
+        const text = input.value.trim();
+        const value = !text && !isRequired ? null : isPercent ? (/^\d{1,4}\s*%?$/.test(text) ? parseInt(text, 10) : NaN) : centsFrom(text) ?? NaN;
+        if (value !== null && !(value >= least && value <= most)) {
+          const node = dialog.querySelector("#ads-limits-error");
+          node.textContent = `${label.split(",")[0]}: enter ${isPercent ? `${least} to ${most}` : `an amount of at least ${money(least)}`}${isRequired ? "" : ", or leave it empty for no limit"}.`;
+          node.hidden = false;
+          input.focus();
+          return;
+        }
+        values[name] = value;
+      }
+      if (LIMIT_INPUTS.every(({ name }) => values[name] === current[name])) { close(); return; }
+      close({ focus: false });
+      const result = await run({ title: "Saving Limits", description: "Saving your limits. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to save the limits.", focus: '[data-ads-action="limit"]' }, { action: "setLimits", values, current });
+      if (result) { take(result); message = ""; render(); view.querySelector('[data-ads-action="limit"]')?.focus({ preventScroll: true }); }
+    });
+    dialog.querySelector("input").select();
+  }
+
   /** One finished change in the log. The reason and any message from Amazon get a row of their own, in full. */
-  function logRows(change) {
+  const canUndoOne = (change) => change.status === "applied" && !LIMIT_FIELDS.includes(change.field) && (change.field === "new_target" ? findAdded(change)?.state === "ENABLED" : currentValue(change) === change.after);
+  /** `isFirst` is true for the top row of changes that were confirmed together. */
+  function logRows({ change, isFirst }) {
     const { field, status, before, after, confirmedAt, createdAt, confirmedBy, preparedBy, id } = change;
     const [label, tone] = isIncomplete(change) ? ["Not complete", "bad"] : STATUS[status];
     const canFinish = isNewCampaign(change) && status === "failed" && controls.canConfirm;
-    const canUndo = status === "applied" && field !== "limit" && currentValue(change) === after;
+    const canUndo = canUndoOne(change);
+    const canUndoAll = isFirst && controls.canConfirm;
     const { target, group } = aboutOf(change);
     const cell = (name, value, note = "") => `<td role="cell" data-label="${name}">${value || note ? `<span>${escapeHtml(value)}${note ? `<span class="catalog-sku">${escapeHtml(note)}</span>` : ""}</span>` : ""}</td>`;
     const notes = `${reasonOf(change)}${change.message ? `<p class="ads-reason">${escapeHtml(change.message)}</p>` : ""}`;
     return `<tr role="row"${notes ? ' class="has-note"' : ""}><th scope="row" role="rowheader">${formatTime(confirmedAt || createdAt)}${confirmedBy || preparedBy ? `<span class="catalog-sku" title="${escapeHtml(confirmedBy || preparedBy)}">by ${escapeHtml((confirmedBy || preparedBy).split("@")[0])}</span>` : ""}</th>
-      ${cell("Campaign", change.campaign || "All campaigns", group?.name)}${cell("Keyword", target?.name || (field === "default_bid" ? "" : change.item) || "", target?.kind)}${cell("Change", LABELS[field])}${cell("Before", showValue(field, before))}
-      <td role="cell" data-label="After"><strong>${escapeHtml(showValue(field, after))}</strong></td><td role="cell" data-label="Result"><span class="catalog-pill is-${tone}">${field === "limit" ? "Saved" : label}</span></td>
-      <td role="cell" class="ads-row-actions">${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${id}">Change back</button>` : ""}${canFinish ? `<button type="button" class="catalog-button" data-ads-action="finish" data-change="${id}" aria-label="${isIncomplete(change) ? "Finish" : "Try again"}: ${escapeHtml(change.campaign)}">${isIncomplete(change) ? "Finish" : "Try again"}</button>` : ""}</td></tr>${notes ? `<tr role="row" class="ads-note-row"><td role="cell" colspan="8">${notes}</td></tr>` : ""}`;
+      ${cell("Campaign", change.campaign || "All campaigns", group?.name)}${cell("Keyword", target?.name || (["default_bid", "group_state", "bid_strategy"].includes(field) ? "" : change.item) || "", target?.kind)}${cell("Change", labelOf(change))}${cell("Before", showValue(field, before))}
+      <td role="cell" data-label="After"><strong>${escapeHtml(showValue(field, after))}</strong></td><td role="cell" data-label="Result"><span class="catalog-pill is-${tone}">${LIMIT_FIELDS.includes(field) ? "Saved" : label}</span></td>
+      <td role="cell" class="ads-row-actions">${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${id}">${field === "new_target" ? "Pause" : "Change back"}</button>` : ""}${canUndoAll ? `<button type="button" class="catalog-button" data-ads-action="undo-all" data-batch="${change.batchId}" title="Prepare the old values of everything confirmed together with this">Change all back</button>` : ""}${canFinish ? `<button type="button" class="catalog-button" data-ads-action="finish" data-change="${id}" aria-label="${isIncomplete(change) ? "Finish" : "Try again"}: ${escapeHtml(change.campaign)}">${isIncomplete(change) ? "Finish" : "Try again"}</button>` : ""}</td></tr>${notes ? `<tr role="row" class="ads-note-row"><td role="cell" colspan="8">${notes}</td></tr>` : ""}`;
   }
 
   return {
@@ -353,15 +470,24 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     banner() {
       if (failure) return `<div class="catalog-notices" role="alert"><p>Budgets and campaign status could not be read, so ads can't be changed right now. ${escapeHtml(failure)}</p><button type="button" class="catalog-button" data-ads-action="retry">Try again</button></div>`;
       const changes = waiting();
-      return `${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}${changes.length ? waitingCard(changes) : ""}`;
+      const stopped = controls?.limits?.isStopped ? `<div class="catalog-notices" role="alert"><p>Sending ad changes is stopped. Nothing goes to Amazon from this app. Your ads keep running as they are.</p>${controls.canConfirm ? '<button type="button" class="catalog-button" data-ads-action="allow">Allow changes again</button>' : ""}</div>` : "";
+      return `${stopped}${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}${changes.length ? waitingCard(changes) : ""}`;
     },
     limit() {
       if (!controls) return failure ? "" : '<p class="ads-intro" role="status">Reading budgets from Amazon...</p>';
-      return `<div class="ads-limit"><p>Running campaigns can use <strong>${money(controls.totalCents)}</strong> a day.${controls.limitCents ? ` Your limit is <strong>${money(controls.limitCents)}</strong>.` : ""}</p>${controls.canConfirm && controls.limitCents ? '<button type="button" class="catalog-button" data-ads-action="limit">Change limit</button>' : ""}</div>`;
+      const { maxBidCents, maxBudgetCents, maxIncreasePercent, isStopped } = controls.limits || {};
+      const more = [maxBidCents && ["Highest bid", money(maxBidCents)], maxBudgetCents && ["Highest budget for one campaign", money(maxBudgetCents)], maxIncreasePercent && ["Largest increase", `${maxIncreasePercent}%`]].filter(Boolean);
+      return `<div class="ads-limit"><p>Running campaigns can use <strong>${money(controls.totalCents)}</strong> a day.${controls.limitCents ? ` Your limit is <strong>${money(controls.limitCents)}</strong>.` : ""}${more.map(([label, value]) => ` ${label}: <strong>${value}</strong>.`).join("")}</p>${controls.canConfirm && controls.limitCents ? `<div class="catalog-actions"><button type="button" class="catalog-button" data-ads-action="limit">Change limits</button>${isStopped ? "" : '<button type="button" class="catalog-button" data-ads-action="stop">Stop all changes</button>'}</div>` : ""}</div>`;
     },
     log() {
       if (!controls) return "";
-      const changes = controls.changes.filter((change) => change.status !== "ready");
+      const seen = new Set();
+      const undoable = (batchId) => controls.changes.filter((change) => change.batchId === batchId && canUndoOne(change)).length;
+      const changes = controls.changes.filter((change) => change.status !== "ready").map((change) => {
+        const isFirst = Boolean(change.batchId) && !seen.has(change.batchId) && undoable(change.batchId) > 1;
+        seen.add(change.batchId);
+        return { change, isFirst };
+      });
       return `<section class="catalog-card catalog-section" data-ads-log tabindex="-1"><h2>Change log</h2>${changes.length ? `<div class="catalog-table-wrap"><table class="catalog-table ads-log" role="table" aria-label="Change log"><thead role="rowgroup"><tr role="row">${["When", "Campaign", "Keyword", "Change", "Before", "After", "Result"].map((name) => `<th scope="col" role="columnheader">${name}</th>`).join("")}<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Change back</span></th></tr></thead><tbody role="rowgroup">${changes.map(logRows).join("")}</tbody></table></div>` : '<p class="catalog-muted">No ad changes have been made in this app.</p>'}</section>`;
     },
     async onClick(button) {
@@ -390,7 +516,12 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
           label: "Highest price for one click, in dollars", cents: target?.bidCents ?? group.bidCents, ...(isSuggested && suggested ? { start: suggested.cents } : {}), minimum: 2, submitLabel: "Review change", focus, onAmount: (value) => prepare({ campaignId: group.campaignId, itemId, field: action, value, focus }),
         });
       }
-      if (action === "undo") await prepare({ campaignId: change.campaignId, itemId: change.itemId, field: change.field, value: change.before, focus: `[data-change="${changeId}"]` });
+      if (action === "undo") {
+        const added = change.field === "new_target" ? findAdded(change) : null;
+        await prepare({ campaignId: change.campaignId, ...(added ? { itemId: added.id, field: "target_state", value: "PAUSED" } : { itemId: change.itemId, field: change.field, value: change.before }), focus: `[data-change="${changeId}"]` });
+      }
+      if (action === "undo-all") await undoAll(button.dataset.batch);
+      if (action === "stop" || action === "allow") openStop(action === "stop");
       if (action === "review") openReview(changeId);
       if (action === "finish") openNewCampaign(change);
       if (action === "review-all") openReviewAll();
@@ -399,16 +530,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
         const result = await run({ title: "Discarding Change", description: "Removing this change from the waiting list. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to discard the change.", focus: "[data-ads-log]" }, { action: "discardChange", id: changeId });
         if (result) { take(result); message = ""; render(); view.querySelector("[data-ads-log]")?.focus({ preventScroll: true }); }
       }
-      if (action === "limit") {
-        const currentCents = controls.limitCents;
-        openAmount({
-          title: "Change total daily limit", text: "The app refuses a restart or a higher budget that would take all running campaigns above this. It does not limit changes made in Amazon's campaign manager.", label: "Limit per day in dollars", cents: currentCents, submitLabel: "Save limit", focus: '[data-ads-action="limit"]',
-          onAmount: async (limitCents) => {
-            const result = await run({ title: "Saving Limit", description: "Saving your total daily budget limit. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to save the limit.", focus: '[data-ads-action="limit"]' }, { action: "setLimit", limitCents, currentCents });
-            if (result) { take(result); message = ""; render(); view.querySelector('[data-ads-action="limit"]')?.focus({ preventScroll: true }); }
-          },
-        });
-      }
+      if (action === "limit") openLimits();
     },
   };
 }

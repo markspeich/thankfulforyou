@@ -13,8 +13,8 @@ const MAX_PLACEMENT_PERCENT = 900;
 const MIN_BUDGET_CENTS = 100;
 const MIN_BID_CENTS = 2;
 const MAX_BID_CENTS = 100_000;
-const STRATEGIES = ["SALES_DOWN_ONLY", "SALES_UP_AND_DOWN", "MANUAL"];
-const PLACEMENTS = ["TOP_OF_SEARCH", "REST_OF_SEARCH", "PRODUCT_PAGE"];
+export const STRATEGIES = ["SALES_DOWN_ONLY", "SALES_UP_AND_DOWN", "MANUAL"];
+export const PLACEMENTS = ["TOP_OF_SEARCH", "REST_OF_SEARCH", "PRODUCT_PAGE"];
 const KINDS = { BROAD: "broad", PHRASE: "phrase", EXACT: "exact" };
 const MAX_SHOWN_PROBLEMS = 5;
 
@@ -24,6 +24,7 @@ const isObject = (value) => Boolean(value) && typeof value === "object" && !Arra
 const plain = (text) => text.trim().replace(/\s+/g, " ");
 export const sameName = (first, second) => plain(first).toLowerCase() === plain(second).toLowerCase();
 export const newCampaignId = (name) => `new:${plain(name).toLowerCase()}`;
+export const isNewCampaign = ({ field }) => field === "new_campaign";
 export const isMade = (change) => !change.campaignId.startsWith("new:");
 
 function readName(value, what) {

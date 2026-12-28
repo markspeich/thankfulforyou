@@ -28,9 +28,9 @@ const controls = (values = {}) => ({
   bids,
   totalCents: 2000, limitCents: 3000, canConfirm: true, changes: [],
   campaigns: [
-    { id: "1", name: "Nurse badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false },
-    { id: "2", name: "Teacher badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false },
-    { id: "3", name: "Dental <old>", state: "PAUSED", budgetCents: 500, ruleBudgetCents: null, ended: false },
+    { id: "1", name: "Nurse badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false, bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [] },
+    { id: "2", name: "Teacher badge reels", state: "ENABLED", budgetCents: 1000, ruleBudgetCents: null, ended: false, bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [] },
+    { id: "3", name: "Dental <old>", state: "PAUSED", budgetCents: 500, ruleBudgetCents: null, ended: false, bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [] },
   ], ...values,
 });
 const change = (values) => ({ id: "c1", campaignId: "2", campaign: "Teacher badge reels", field: "state", before: "ENABLED", after: "PAUSED", status: "ready", message: null, createdAt: "2026-12-27T18:00:00Z", confirmedAt: null, preparedBy: "mark@example.com", confirmedBy: null, moved: false, totalBefore: 2000, totalAfter: 1000, isLarge: false, ...values });
@@ -424,7 +424,7 @@ test("a budget change checks the amount and asks twice about a large one", async
   expect(posts.at(-1)).toMatchObject({ action: "confirmChange", largeChange: true });
 });
 
-test("someone without permission can prepare but not send, and the limit is saved", async ({ page }) => {
+test("someone without permission can prepare but not send, and limits and the stop switch are saved", async ({ page }, testInfo) => {
   await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ canConfirm: false, changes: [change()] }) } }) });
   await dismiss(page);
   await expect(page.getByText("Your sign-in can't confirm ad changes")).toBeVisible();
@@ -432,13 +432,37 @@ test("someone without permission can prepare but not send, and the limit is save
   await expect(page.getByRole("button", { name: "Change limit" })).toHaveCount(0);
 
   const second = await page.context().newPage();
-  const posts = await openApp(second, "/amazon-ads", connected(), { setLimit: (route) => route.fulfill({ json: { controls: controls({ limitCents: 4000 }) } }) });
+  const limits = { limitCents: 3000, maxBidCents: null, maxBudgetCents: null, maxIncreasePercent: 50, isStopped: false };
+  let shown = limits;
+  const answer = (route) => route.fulfill({ json: { controls: controls({ limitCents: shown.limitCents, limits: shown, changes: [change()] }) } });
+  const posts = await openApp(second, "/amazon-ads", connected(), {
+    controls: answer, setLimits: (route, { values }) => { shown = { ...values, isStopped: false }; return answer(route); }, setSending: (route, { isStopped }) => { shown = { ...shown, isStopped }; return answer(route); },
+  });
   await dismiss(second);
-  await second.getByRole("button", { name: "Change limit" }).click();
-  await second.getByLabel("Limit per day in dollars").fill("40");
-  await second.getByRole("button", { name: "Save limit" }).click();
-  await expect(second.getByText("Your limit is $40.00.")).toBeVisible();
-  expect(posts).toEqual([{ action: "setLimit", limitCents: 4000, currentCents: 3000 }]);
+  await second.getByRole("button", { name: "Change limits" }).click();
+  const dialog = second.getByRole("dialog", { name: "Change your limits" });
+  await dialog.getByLabel("All running campaigns together").fill("40");
+  await dialog.getByLabel("Highest bid").fill("0");
+  await dialog.getByRole("button", { name: "Save limits" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Highest bid: enter an amount of at least $0.02, or leave it empty for no limit.");
+  await dialog.getByLabel("Highest bid").fill("1.50");
+  await dialog.getByLabel("Largest increase").fill("");
+  await second.screenshot({ path: testInfo.outputPath("limits-dialog.png") });
+  await dialog.getByRole("button", { name: "Save limits" }).click();
+  await expect(second.locator(".ads-limit")).toContainText("Your limit is $40.00. Highest bid: $1.50.");
+  const { isStopped, ...current } = limits;
+  expect(posts).toEqual([{ action: "setLimits", values: { limitCents: 4000, maxBidCents: 150, maxBudgetCents: null, maxIncreasePercent: null }, current }]);
+
+  await second.getByRole("button", { name: "Stop all changes" }).click();
+  await second.getByRole("dialog").getByRole("button", { name: "Stop all changes" }).click();
+  await expect(second.getByText("Sending ad changes is stopped.")).toBeVisible();
+  await expect(second.getByRole("button", { name: /^Review and confirm/ })).toHaveCount(0);
+  await expect(second.getByRole("button", { name: "Allow changes again" })).toBeFocused();
+  await second.screenshot({ path: testInfo.outputPath("stopped.png"), fullPage: true });
+  await second.getByRole("button", { name: "Allow changes again" }).click();
+  await second.getByRole("button", { name: "Allow changes", exact: true }).click();
+  await expect(second.getByRole("button", { name: /^Review and confirm/ })).toHaveCount(1);
+  expect(posts.slice(1)).toEqual([{ action: "setSending", isStopped: true }, { action: "setSending", isStopped: false }]);
 });
 
 test("results stay when budgets cannot be read, and phones fit", async ({ page }, testInfo) => {
@@ -516,7 +540,8 @@ test("confirms or discards the whole waiting list at once", async ({ page }, tes
   expect(posts.map(({ ids }) => ids.length)).toEqual([10, 4]);
   expect(posts[0].ids[0]).toBe("down");
   expect(posts[1].ids.at(-1)).toBe("up");
-  expect(posts[1]).toMatchObject({ action: "confirmChanges", confirmed: true, largeIds: ["c11"] });
+  expect(posts[0]).toMatchObject({ action: "confirmChanges", confirmed: true, largeIds: ["c11"], batchId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  expect(posts[1]).toMatchObject({ largeIds: [], batchId: posts[0].batchId });
   await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
 
   sent.clear();
@@ -639,4 +664,56 @@ test("reviews a new campaign in full and finishes one that is not complete", asy
   await expect(log).toContainText("Created, paused");
   await expect(page.getByRole("button", { name: "Change back" })).toHaveCount(0);
   expect(posts).toEqual([{ action: "confirmChange", id: "c1", confirmed: true }, { action: "finishCampaign", id: "c1", confirmed: true }]);
+});
+
+test("shows the newer kinds of changes, and changes a confirmed list back", async ({ page }, testInfo) => {
+  const products = [{ id: "p1", campaignId: "2", adGroupId: "g2", asin: "B012345678", state: "PAUSED" }];
+  const item = (id, values) => change({ id, preparedBy: "Marketing", reason: `Reason for ${id}.`, totalBefore: undefined, totalAfter: undefined, ...values });
+  const kinds = [
+    item("keyword", { field: "new_target", itemId: "g2|PHRASE|teacher gift", item: "teacher gift, Phrase match", before: "NONE", after: null, defaultCents: 50 }),
+    item("product", { field: "product_state", itemId: "p1", item: "Teacher Badge Reel, B012345678", before: "ENABLED", after: "PAUSED" }),
+    item("group", { field: "group_state", itemId: "g2", item: "Main", before: "ENABLED", after: "PAUSED" }),
+    item("placement", { field: "placement", itemId: "TOP_OF_SEARCH", item: "Top of search", before: 0, after: 150, isLarge: true }),
+    item("strategy", { field: "bid_strategy", itemId: "strategy", item: "Bidding strategy", before: "SALES_DOWN_ONLY", after: "MANUAL" }),
+    item("block", { field: "negative", itemId: "g2|PRODUCT|b0aaaaaaaa", item: "B0AAAAAAAA, Negative product", before: "REMOVED", after: "ADDED" }),
+  ];
+  let changes = kinds;
+  const now = () => controls({ changes, products, bids: { ...bids, targets: [...bids.targets, { id: "new", adGroupId: "g2", name: "teacher gift", kind: "Phrase match", state: "ENABLED", bidCents: null }] } });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: now() } }),
+    undoBatch: (route) => { changes = [item("back", { field: "product_state", itemId: "p1", item: "Teacher Badge Reel, B012345678", before: "PAUSED", after: "ENABLED" }), ...changes]; return route.fulfill({ json: { saved: 1, refused: 1, results: [{ index: 0, id: "back" }, { index: 1, problem: "That is above your highest bid." }], controls: now() } }); },
+  });
+  await dismiss(page);
+  const table = page.getByRole("table", { name: "Changes waiting" });
+  // Large ones come first.
+  await expect(table.getByRole("row").nth(1)).toContainText("Top of search");
+  await expect(table).toContainText("Not there");
+  await expect(table).toContainText("Fixed bids");
+  await expect(table.getByRole("row").filter({ hasText: "B0AAAAAAAA" })).toContainText("Negative product");
+  await page.screenshot({ path: testInfo.outputPath("kinds.png"), fullPage: true });
+  await table.getByRole("button", { name: "Review and confirm: Teacher badge reels, teacher gift" }).click();
+  expect(await facts(page.getByRole("dialog"), "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Main", "Keyword: teacher gift", "Keyword type: Phrase match", "Current bid: Not there", "New bid: $0.50 (default bid)"]);
+  await page.getByRole("button", { name: "Not now" }).click();
+  await table.getByRole("button", { name: "Review and confirm: Teacher badge reels, Top of search" }).click();
+  expect(await facts(page.getByRole("dialog"), "Change")).toEqual(["Campaign: Teacher badge reels", "Placement: Top of search", "Current bids: No change", "New bids: 150% higher"]);
+  await expect(page.getByRole("dialog")).toContainText("more than double the bids there now");
+  await page.getByRole("button", { name: "Not now" }).click();
+  await page.getByRole("button", { name: "Review and confirm all" }).click();
+  expect(await facts(page.getByRole("dialog"), "Changes")).toEqual(["Negative keywords added: 1", "Keywords and products added: 1", "Ad groups paused: 1", "Products paused: 1", "Placement bids changed: 1", "Bidding strategies changed: 1"]);
+  await page.screenshot({ path: testInfo.outputPath("kinds-review.png") });
+  await page.getByRole("button", { name: "Not now" }).click();
+
+  changes = kinds.map((entry) => ({ ...entry, status: "applied", batchId: "00000000-0000-4000-8000-000000000001", confirmedAt: "2026-12-27T18:01:00Z", confirmedBy: "mark@example.com" }));
+  await page.getByRole("button", { name: "Refresh the page" }).click();
+  const log = page.getByRole("table", { name: "Change log" });
+  await expect(log.getByRole("button", { name: "Pause", exact: true })).toHaveCount(1);
+  await expect(log.getByRole("button", { name: "Change back" })).toHaveCount(1);
+  await log.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("kinds-log.png") });
+  await log.getByRole("button", { name: "Change all back" }).click();
+  await expect(page.getByText("1 change can't be changed back. That is above your highest bid.")).toBeVisible();
+  await dismiss(page);
+  await expect(page.getByText("1 old value waiting for your review.")).toBeVisible();
+  expect(posts).toEqual([{ action: "undoBatch", batchId: "00000000-0000-4000-8000-000000000001" }]);
 });

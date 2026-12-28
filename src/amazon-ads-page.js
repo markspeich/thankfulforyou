@@ -67,7 +67,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       const blocked = month.searchTerms.filter((term) => term.campaignId === campaignId && (!negative.adGroupId || controls.groupName(negative.adGroupId) === term.adGroup) && isBlocked(term.term, negative));
       return Object.fromEntries(["spendCents", "salesCents", "orders", "clicks", "impressions"].map((name) => [name, blocked.reduce((sum, term) => sum + term[name], 0)]));
     }
-    if (!month || ["default_bid", "new_campaign"].includes(field) || (["bid", "target_state"].includes(field) && !month.targets)) return null;
+    if (!month || ["default_bid", "new_campaign", "new_target", "group_state", "product_state"].includes(field) || (["bid", "target_state"].includes(field) && !month.targets)) return null;
     return (["bid", "target_state"].includes(field) ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 };
   }
 

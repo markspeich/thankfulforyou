@@ -21,6 +21,7 @@ const REPORT_WAITS_MS = [5_000, 15_000];
 const MAX_BUSY_WAIT_MS = 30_000;
 // Amazon allows few suggested bids at a time, and refuses larger requests more often.
 const SUGGESTION_WAITS_MS = [3_000, 6_000, 12_000, 20_000];
+const KEYWORD_IDEAS_TYPE = "application/vnd.spkeywordsrecommendation.v5+json";
 const SUGGESTION_TYPE = "application/vnd.spthemebasedbidrecommendation.v3+json";
 
 export class AmazonAdsError extends Error {
@@ -120,7 +121,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     return {
       id: String(campaign.campaignId), name: safeReason(campaign.name) || "Campaign", state: campaign.state, budgetCents: Math.round(amount.value * 100),
       ruleBudgetCents: Number.isFinite(amount.ruleValue) ? Math.round(amount.ruleValue * 100) : null, ended: Boolean(campaign.endDateTime) && Date.parse(campaign.endDateTime) < Date.now(),
-      ...biddingFrom(campaign.optimizations?.bidSettings),
+      ...biddingFrom(campaign.optimizations?.bidSettings), bidSettings: campaign.optimizations?.bidSettings || {},
     };
   }
 
@@ -171,6 +172,10 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     throw new AmazonAdsError(`There are too many ${{ campaigns: "campaigns", ads: "ads", adGroups: "ad groups" }[key] || "keywords"} to read them here.`);
   }
 
+  /** `PRODUCT` and `SIMILAR` aim at the product with this ASIN, the other types at a keyword. */
+  const targetFor = ({ keyword, matchType }) => (["PRODUCT", "SIMILAR"].includes(matchType)
+    ? { targetType: "PRODUCT", targetDetails: { productTarget: { matchType: matchType === "SIMILAR" ? "PRODUCT_SIMILAR" : "PRODUCT_EXACT", product: { productId: keyword.toUpperCase() }, productIdType: "ASIN" } } }
+    : { targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } } });
   const update = (kind, account, item) => change(`update/${kind}`, account, { [kind]: [item] });
   /** Makes several items of one kind. Gives the new id of each, or why Amazon refused it, in the order given. */
   async function create(kind, name, idName, account, items, atOnce) {
@@ -253,10 +258,23 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
         return { id: String(adId), campaignId: campaignId ? String(campaignId) : null, adGroupId: adGroupId ? String(adGroupId) : null, asin: safeReason(product.resolvedProductId) || safeReason(product.productId) || null, state, delivery: describeDelivery(status) };
       });
     },
-    /** Negative keywords. One of an ad group has its id, one of a whole campaign has null there. */
+    /** Negative keywords and products. One of an ad group has its id, one of a whole campaign has null there. */
     async listNegatives(account) {
       const targets = await listAll("/adsApi/v1/query/targets", "targets", account, { negativeFilter: { include: [true] } });
-      return targets.filter((target) => target.negative && target.targetDetails?.keywordTarget?.keyword).map(({ targetId, adGroupId, campaignId, targetDetails: { keywordTarget } }) => ({ targetId: String(targetId), adGroupId: adGroupId ? String(adGroupId) : null, campaignId: campaignId ? String(campaignId) : null, keyword: keywordTarget.keyword, matchType: keywordTarget.matchType }));
+      return targets.filter(({ negative }) => negative).map(({ targetId, adGroupId, campaignId, targetDetails: { keywordTarget, productTarget } = {} }) => ({
+        targetId: String(targetId), adGroupId: adGroupId ? String(adGroupId) : null, campaignId: campaignId ? String(campaignId) : null,
+        ...(productTarget ? { keyword: productTarget.product?.productId, matchType: "PRODUCT" } : { keyword: keywordTarget?.keyword, matchType: keywordTarget?.matchType }),
+      })).filter(({ keyword }) => keyword);
+    },
+    /** Amazon's keyword ideas for some products or for an ad group, with suggested bids per match type. Reads only. */
+    async suggestKeywords({ accessToken, profileId, asins, campaignId, adGroupId, most }) {
+      const payload = await post("/sp/targets/keywords/recommendations", accessToken, { ...(asins ? { recommendationType: "KEYWORDS_FOR_ASINS", asins } : { recommendationType: "KEYWORDS_FOR_ADGROUP", campaignId, adGroupId }), sortDimension: "DEFAULT", maxRecommendations: String(most), locale: "en_US" }, { ...profileHeader({ profileId }), "Content-Type": KEYWORD_IDEAS_TYPE, Accept: KEYWORD_IDEAS_TYPE }, SUGGESTION_WAITS_MS);
+      const number = (value) => (Number.isFinite(value) ? value : null);
+      return (payload.keywordTargetList || []).filter(({ keyword }) => typeof keyword === "string" && keyword).map(({ keyword, bidInfo, searchTermImpressionRank, searchTermImpressionShare }) => ({
+        keyword: keyword.slice(0, 240), impressionRank: number(searchTermImpressionRank), impressionSharePercent: number(searchTermImpressionShare),
+        // Other themes are for events such as Prime Day. These amounts are in cents already.
+        bids: (bidInfo || []).filter(({ theme }) => !theme || theme === "CONVERSION_OPPORTUNITIES").map(({ matchType, bid, suggestedBid }) => ({ matchType: safeReason(matchType), cents: number(suggestedBid?.rangeMedian) ?? number(bid), lowCents: number(suggestedBid?.rangeStart), highCents: number(suggestedBid?.rangeEnd) })),
+      }));
     },
     /** Amazon's suggested bid for one ad group's targets, by target id, with the range it gives. Reads only. */
     async suggestBids({ accessToken, profileId, campaignId, adGroupId, targets }) {
@@ -281,7 +299,21 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     updateBid: ({ targetId, cents, ...account }) => update("targets", account, { targetId, bid: { bid: cents === null ? null : cents / 100 } }),
     updateTargetState: ({ targetId, state, ...account }) => update("targets", account, { targetId, state }),
     updateDefaultBid: ({ adGroupId, cents, ...account }) => update("adGroups", account, { adGroupId, bid: { defaultBid: cents / 100 } }),
-    addNegative: ({ campaignId, adGroupId, keyword, matchType, ...account }) => change("create/targets", account, { targets: [{ adProduct: "SPONSORED_PRODUCTS", ...(adGroupId ? { adGroupId } : { campaignId }), negative: true, state: "ENABLED", targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } } }] }),
+    updateAdGroupState: ({ adGroupId, state, ...account }) => update("adGroups", account, { adGroupId, state }),
+    updateProductState: ({ adId, state, ...account }) => update("ads", account, { adId, state }),
+    /** Sends the strategy and every adjustment together, so none is lost if Amazon replaces the whole group. */
+    updateBidding: ({ campaignId, bidSettings: { bidStrategy, bidAdjustments = {} }, strategy = bidStrategy, percents = {}, ...account }) => {
+      const { audienceBidAdjustments: audiences = [], creativeBidAdjustments: creatives = [], placementBidAdjustments: placements = [] } = bidAdjustments;
+      const all = { ...Object.fromEntries(placements.map(({ placement, percentage }) => [placement, percentage])), ...percents };
+      return update("campaigns", account, { campaignId, optimizations: { bidSettings: { bidStrategy: strategy, bidAdjustments: {
+        placementBidAdjustments: Object.entries(all).map(([placement, percentage]) => ({ placement, percentage })),
+        ...(audiences.length ? { audienceBidAdjustments: audiences.map(({ audienceId, percentage }) => ({ audienceId, percentage })) } : {}),
+        ...(creatives.length ? { creativeBidAdjustments: creatives.map(({ creativeType, percentage }) => ({ creativeType, percentage })) } : {}),
+      } } } });
+    },
+    /** One keyword or product to aim at in an ad group. Without an amount it uses the ad group's default bid. */
+    addTarget: ({ adGroupId, keyword, matchType, cents, ...account }) => change("create/targets", account, { targets: [{ adProduct: "SPONSORED_PRODUCTS", adGroupId, negative: false, state: "ENABLED", ...targetFor({ keyword, matchType }), ...(cents === null ? {} : { bid: { bid: cents / 100 } }) }] }),
+    addNegative: ({ campaignId, adGroupId, keyword, matchType, ...account }) => change("create/targets", account, { targets: [{ adProduct: "SPONSORED_PRODUCTS", ...(adGroupId ? { adGroupId } : { campaignId }), negative: true, state: "ENABLED", ...targetFor({ keyword, matchType }) }] }),
     /** Amazon has no pause for negatives, so this deletes them. */
     removeNegatives: ({ targetIds, ...account }) => change("delete/targets", account, { targetIds }),
     /** A new campaign is always paused. It has no ad groups yet. */

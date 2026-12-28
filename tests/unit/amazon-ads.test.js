@@ -230,30 +230,36 @@ describe("Amazon Ads changes", () => {
   const adsGroup = (adGroupId, campaignId, defaultBid) => ({ adGroupId, campaignId, name: `Group ${adGroupId}`, state: "ENABLED", bid: { currencyCode: "USD", defaultBid } });
   const adsTarget = (targetId, adGroupId, bid, targetDetails = { keywordTarget: { keyword: `keyword ${targetId}`, matchType: "BROAD" } }) => ({ targetId, adGroupId, state: "ENABLED", negative: false, bid: { currencyCode: "USD", ...(bid ? { bid } : {}) }, targetDetails });
 
-  function changeStore({ limit = null, confirmers = ["mark"] } = {}) {
+  function changeStore({ limit = null, confirmers = ["mark"], limits = {} } = {}) {
+    const settings = { limitCents: limit, maxBidCents: null, maxBudgetCents: null, maxIncreasePercent: null, isStopped: false, ...limits };
     const rows = [];
     const suggestions = {};
     let time = 0;
     return {
-      rows, suggestions, listSuggestions: async () => ({ ...suggestions }), saveSuggestions: async ({ suggestions: found }) => { Object.assign(suggestions, found); }, limit: () => limit,
-      isConfirmer: async ({ userId }) => confirmers.includes(userId), getLimit: async () => limit,
-      startLimit: async ({ limitCents }) => { limit ??= limitCents; },
-      setLimit: async ({ before, after }) => { if (limit !== before) return false; limit = after; return true; },
+      rows, suggestions, listSuggestions: async () => ({ ...suggestions }), saveSuggestions: async ({ suggestions: found }) => { Object.assign(suggestions, found); }, settings,
+      isConfirmer: async ({ userId }) => confirmers.includes(userId), getLimits: async () => ({ ...settings }),
+      startLimit: async ({ limitCents }) => { settings.limitCents ??= limitCents; },
+      setLimits: async ({ before, after }) => { if (Object.keys(before).some((name) => before[name] !== after[name] && settings[name] !== before[name])) return false; Object.assign(settings, after); return true; },
+      setStopped: async ({ isStopped }) => { settings.isStopped = isStopped; },
+      addChanges: async ({ workspaceId, accountId, userId, changes, replacedIds }) => changes.map((change) => { for (const row of rows) if (replacedIds.includes(row.id)) row.status = "discarded"; rows.push({ id: id(rows.length + 1), accountId, status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1).id; }),
+      listBatch: async ({ batchId }) => rows.filter((row) => row.batchId === batchId).map((row) => ({ ...row })),
       listChanges: async () => rows.map((row) => ({ ...row })).reverse(), getChange: async (query) => { const row = rows.find((entry) => entry.id === query.id); return row && { ...row }; },
       addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.itemId === change.itemId && (!change.itemId || row.field === change.field) && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
       discardChanges: async ({ ids }) => { const found = rows.filter((row) => ids.includes(row.id) && row.status === "ready"); for (const row of found) row.status = "discarded"; return [...new Set(found.map(({ createdBy }) => createdBy))]; },
       listDecided: async ({ createdBy }) => rows.filter((row) => row.createdBy === createdBy && row.status !== "ready").map((row) => ({ ...row })),
       setCampaign: async ({ id: changeId, campaignId }) => { rows.find((row) => row.id === changeId).campaignId = campaignId; },
-      claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === (query.from || "ready")); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
+      claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === (query.from || "ready")); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z", ...(query.batchId ? { batchId: query.batchId } : {}) }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
       expireSending: async () => {}, namesFor: async () => new Map([["mark", "mark@example.com"]]),
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
-  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest, alert, listings = [], wait = vi.fn(async () => {}) } = {}) {
+  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], ads = [], ideas, bidsFail = false, suggest, alert, listings = [], wait = vi.fn(async () => {}) } = {}) {
     const updates = [];
     const requests = [];
+    // A slow Amazon accepts new bidding but does not show it yet.
+    const control = { isSlow: false };
     const fetchImpl = async (url, options) => {
       if (url.includes("/auth/o2/token")) return json({ access_token: "access" });
       requests.push({ url, headers: options.headers });
@@ -262,6 +268,8 @@ describe("Amazon Ads changes", () => {
       if (url.endsWith("/query/campaigns")) return json({ campaigns });
       if (bidsFail && url.endsWith("/query/targets")) return json({ message: "Not today" }, 400);
       if (url.endsWith("/query/adGroups")) return json({ adGroups });
+      if (url.endsWith("/query/ads")) return json({ ads });
+      if (url.endsWith("/sp/targets/keywords/recommendations")) return ideas(body, options.headers);
       if (url.endsWith("/query/targets")) return json({ targets: body.nextToken ? targets.slice(1) : targets.slice(0, 1), ...(body.nextToken || targets.length < 2 ? {} : { nextToken: "more" }) });
       if (url.endsWith("/sp/targets/bid/recommendations") && suggest) return suggest(body);
       if (url.endsWith("/create/targets") || url.endsWith("/delete/targets")) {
@@ -276,17 +284,20 @@ describe("Amazon Ads changes", () => {
       if (answer) return answer();
       if (body.targets?.[0].state) { targets.find((entry) => entry.targetId === body.targets[0].targetId).state = body.targets[0].state; return json({ success: [{ index: 0 }], error: [] }, 207); }
       if (body.targets) { const found = targets.find((entry) => entry.targetId === body.targets[0].targetId); found.bid = { currencyCode: "USD", ...(body.targets[0].bid.bid === null ? {} : body.targets[0].bid) }; return json({ success: [{ index: 0 }], error: [] }, 207); }
+      if (body.ads) { Object.assign(ads.find((entry) => entry.adId === body.ads[0].adId), body.ads[0]); return json({ success: [{ index: 0 }], error: [] }, 207); }
+      if (body.adGroups?.[0].state) { adGroups.find((entry) => entry.adGroupId === body.adGroups[0].adGroupId).state = body.adGroups[0].state; return json({ success: [{ index: 0 }], error: [] }, 207); }
       if (body.adGroups) { Object.assign(adGroups.find((entry) => entry.adGroupId === body.adGroups[0].adGroupId).bid, body.adGroups[0].bid); return json({ success: [{ index: 0 }], error: [] }, 207); }
-      const [{ campaignId, state, budgets }] = body.campaigns;
+      const [{ campaignId, state, budgets, optimizations }] = body.campaigns;
       const campaign = campaigns.find((entry) => entry.campaignId === campaignId);
       if (state) campaign.state = state;
+      if (optimizations && !control.isSlow) campaign.optimizations = optimizations;
       if (budgets) campaign.budgets[0].budgetValue.monetaryBudgetValue.monetaryBudget.value = budgets[0].budgetValue.monetaryBudgetValue.monetaryBudget.value;
       return json({ success: [{ index: 0, campaign }], error: [] }, 207);
     };
     const connections = fakeStore({ status: "connected", accounts: accounts || [{ id: "a1", name: "Shop" }], accountId: "a1" });
     connections.saveAccounts = vi.fn(async (values) => { connections.state.connection = { ...connections.state.connection, accounts: values.accounts }; });
     const service = createAmazonAdsService({ env, store: connections, changeStore: store, alert, findListings: async () => listings, now, client: createAmazonAdsClient({ env, fetchImpl, wait }) });
-    return { changes: service.changes(), service, store, updates, requests, campaigns, connections };
+    return { changes: service.changes(), service, store, updates, requests, campaigns, connections, targets, adGroups, control };
   }
   const prepare = (changes, campaignId, field, value, userId = "mark") => changes.prepare({ ...who, userId, campaignId, field, value });
   const send = (changes, changeId, extra = {}) => changes.confirm({ ...who, id: changeId, confirmed: true, ...extra });
@@ -321,7 +332,7 @@ describe("Amazon Ads changes", () => {
     const { changeId, controls } = await prepare(changes, "1", "budget", 800, "assistant");
     expect(controls.canConfirm).toBe(false);
     await expect(send(changes, changeId, { userId: "assistant" })).rejects.toMatchObject({ statusCode: 403 });
-    await expect(changes.setLimit({ ...who, userId: "assistant", limitCents: 9000, currentCents: 1500 })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(changes.setLimits({ ...who, userId: "assistant", values: { limitCents: 9000 }, current: { limitCents: 1500 } })).rejects.toMatchObject({ statusCode: 403 });
     expect(updates).toEqual([]);
   });
   it("refuses a restart or raise above the limit, but always allows a lower total", async () => {
@@ -333,13 +344,13 @@ describe("Amazon Ads changes", () => {
     await send(changes, (await prepare(changes, "1", "budget", 900)).changeId);
     expect(updates).toHaveLength(1);
     // The limit is checked again when the change is sent.
-    await changes.setLimit({ ...who, limitCents: 2000, currentCents: 1200 });
+    await changes.setLimits({ ...who, values: { limitCents: 2000 }, current: { limitCents: 1200 } });
     const { changeId } = await prepare(changes, "1", "budget", 1400);
-    await changes.setLimit({ ...who, limitCents: 1400, currentCents: 2000 });
+    await changes.setLimits({ ...who, values: { limitCents: 1400 }, current: { limitCents: 2000 } });
     await expect(send(changes, changeId)).rejects.toThrow(/above your limit/);
     expect(updates).toHaveLength(1);
     expect(store.rows.at(-1).status).toBe("failed");
-    await expect(changes.setLimit({ ...who, limitCents: 5000, currentCents: 9999 })).rejects.toThrow(/someone else/);
+    await expect(changes.setLimits({ ...who, values: { limitCents: 5000 }, current: { limitCents: 9999 } })).rejects.toThrow(/someone else/);
   });
   it("needs an extra tick for more than double the budget", async () => {
     const { changes, updates } = setupChanges({ store: changeStore({ limit: 100000 }) });
@@ -391,7 +402,7 @@ describe("Amazon Ads changes", () => {
   it("starts the limit from all budgets when everything is paused", async () => {
     const { changes, store } = setupChanges({ campaigns: [adsCampaign("1", 10, "PAUSED"), adsCampaign("2", 5, "PAUSED")] });
     await prepare(changes, "1", "state", "ENABLED");
-    expect(store.limit()).toBe(1500);
+    expect(store.settings.limitCents).toBe(1500);
   });
   it("rejects values that are not a campaign change", async () => {
     const { changes } = setupChanges();
@@ -586,7 +597,7 @@ describe("Amazon Ads changes", () => {
     const { body: { change: saved } } = await post(change);
     expect(saved).toMatchObject({ status: "ready", before: 70, after: 60, reason: "11 clicks, no orders" });
     expect(store.rows[0].createdBy).toBe("marketing");
-    for (const action of ["confirmChange", "confirmChanges", "discardChanges", "setLimit", "refresh", "check", "connect", "selectAccount", "suggestBids", "toString", undefined]) {
+    for (const action of ["confirmChange", "confirmChanges", "discardChanges", "setLimits", "setSending", "undoBatch", "refresh", "check", "connect", "selectAccount", "suggestBids", "toString", undefined]) {
       expect((await post({ action, id: saved.id, confirmed: true, limitCents: 9900, currentCents: 1500, accountId: "a1" })).statusCode).toBe(403);
     }
     expect(updates).toEqual([]);
@@ -608,12 +619,158 @@ describe("Amazon Ads changes", () => {
     expect(updates).toHaveLength(1);
   });
   it("stops a Claude from piling up more changes than a person can review", async () => {
-    const targets = Array.from({ length: 201 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
+    const targets = Array.from({ length: 502 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
     const { changes } = setupChanges({ targets });
     const add = (index, value = 60) => changes.prepare({ workspaceId: "w", userId: null, agentId: "marketing", campaignId: "1", itemId: `k${index}`, field: "bid", value, reason: "Test" });
-    for (let index = 0; index < 200; index += 1) await add(index);
-    await expect(add(200)).rejects.toThrow(/200 of your changes/);
+    const line = (index) => ({ campaignId: "1", itemId: `k${index}`, field: "bid", value: 60 });
+    const { saved, refused, results } = await changes.prepareMany({ workspaceId: "w", userId: null, agentId: "marketing", reason: "Test", changes: Array.from({ length: 500 }, (_, index) => line(index)) });
+    expect([saved, refused, results[499].index]).toEqual([500, 0, 499]);
+    await expect(add(500)).rejects.toThrow(/500 of your changes/);
+    // Replacing one leaves room for nothing new.
+    const more = await changes.prepareMany({ workspaceId: "w", userId: null, agentId: "marketing", reason: "Test", changes: [line(0), line(501)].map((entry) => ({ ...entry, value: 62 })) });
+    expect(more.results).toEqual([{ index: 0, id: expect.any(String) }, { index: 1, problem: expect.stringContaining("500 of your changes") }]);
     await add(0, 65);
+  });
+  const line = (changes, values) => changes.prepare({ ...who, campaignId: "1", ...values });
+  it("adds a keyword or a product to aim at, and says when it is there already", async () => {
+    const { changes, updates, targets } = setupChanges();
+    const words = { field: "new_target", keyword: " Nurse  Gift ", matchType: "PHRASE", adGroupId: "g1" };
+    const { changeId, controls } = await line(changes, { ...words, value: 65 });
+    expect(controls.changes[0]).toMatchObject({ itemId: "g1|PHRASE|nurse gift", item: "nurse gift, Phrase match", before: "NONE", after: 65, defaultCents: 50, moved: false });
+    expect(updates).toEqual([]);
+    const product = await line(changes, { field: "new_target", asin: "b012345678", adGroupId: "g1" });
+    expect(product.controls.changes[0]).toMatchObject({ item: "B012345678, Product", after: null });
+    const { results } = await changes.confirmMany({ ...who, ids: [changeId, product.changeId], confirmed: true });
+    expect(results.map(({ status }) => status)).toEqual(["accepted", "accepted"]);
+    const base = { adProduct: "SPONSORED_PRODUCTS", adGroupId: "g1", negative: false, state: "ENABLED" };
+    expect(updates).toEqual([
+      { targets: [{ ...base, targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword: "nurse gift", matchType: "PHRASE" } }, bid: { bid: 0.65 } }] },
+      { targets: [{ ...base, targetType: "PRODUCT", targetDetails: { productTarget: { matchType: "PRODUCT_EXACT", product: { productId: "B012345678" }, productIdType: "ASIN" } } }] },
+    ]);
+    targets.find(({ targetId }) => targetId === "new2").bid = { currencyCode: "USD", bid: 0.65 };
+    expect((await changes.describe(who)).changes.map(({ status }) => status)).toEqual(["applied", "applied"]);
+    await expect(line(changes, words)).rejects.toThrow(/has it already\./);
+    targets.at(-1).state = "PAUSED";
+    await expect(line(changes, { field: "new_target", asin: "B012345678", adGroupId: "g1" })).rejects.toThrow(/Restart it instead/);
+    for (const [bad, statusCode] of [[{ adGroupId: undefined }, 400], [{ matchType: "NEGATIVE" }, 400], [{ matchType: undefined }, 400], [{ keyword: "" }, 422], [{ value: 1 }, 422], [{ asin: "B0", matchType: "PRODUCT" }, 422], [{ adGroupId: "g9" }, 404]]) await expect(line(changes, { ...words, ...bad })).rejects.toMatchObject({ statusCode });
+  });
+  it("blocks a product and allows it again", async () => {
+    const { changes, updates, store } = setupChanges();
+    const { changeId } = await line(changes, { field: "negative", value: "ADDED", asin: "B012345678", adGroupId: "g1" });
+    await send(changes, changeId);
+    expect(store.rows[0]).toMatchObject({ item: "B012345678, Negative product", status: "applied" });
+    expect(updates[0].targets[0]).toMatchObject({ negative: true, targetType: "PRODUCT", targetDetails: { productTarget: { matchType: "PRODUCT_EXACT", product: { productId: "B012345678" } } } });
+    await send(changes, (await line(changes, { field: "negative", value: "REMOVED", itemId: store.rows[0].itemId })).changeId);
+    expect(updates[1]).toEqual({ targetIds: ["new2"] });
+  });
+  it("pauses an ad group or one advertised product, by its listing's title", async () => {
+    const ads = [{ adId: "p1", adGroupId: "g1", state: "ENABLED", creative: { productCreative: { productCreativeSettings: { advertisedProduct: { productId: "SKU-1", resolvedProductId: "B012345678" } } } } }];
+    const { changes, updates, store } = setupChanges({ ads, listings: [{ asin: "B012345678", title: "Nurse Badge Reel" }] });
+    const product = await line(changes, { field: "product_state", itemId: "p1", value: "PAUSED" });
+    const group = await line(changes, { field: "group_state", itemId: "g1", value: "PAUSED" });
+    expect(group.controls.products[0]).toMatchObject({ id: "p1", campaignId: "1", asin: "B012345678" });
+    await changes.confirmMany({ ...who, ids: [product.changeId, group.changeId], confirmed: true });
+    expect(updates).toEqual([[{ adId: "p1", state: "PAUSED" }], [{ adGroupId: "g1", state: "PAUSED" }]]);
+    expect(store.rows.map(({ item, status }) => [item, status])).toEqual([["Nurse Badge Reel, B012345678", "applied"], ["Group g1", "applied"]]);
+  });
+  it("changes the strategy and placements one after the other without losing any", async () => {
+    const bidSettings = { bidStrategy: "SALES_DOWN_ONLY", bidAdjustments: { placementBidAdjustments: [{ placement: "PRODUCT_PAGE", percentage: 10 }], audienceBidAdjustments: [{ audienceId: "a", percentage: 5, name: "x" }] } };
+    const { changes, updates, control, store } = setupChanges({ campaigns: [{ ...adsCampaign("1", 10), optimizations: { bidSettings } }, adsCampaign("2", 5)] });
+    const top = await line(changes, { field: "placement", placement: "TOP_OF_SEARCH", value: 50 });
+    expect(top.controls.changes[0]).toMatchObject({ itemId: "TOP_OF_SEARCH", item: "Top of search", before: 0, after: 50, isLarge: false });
+    expect(top.controls.campaigns[0]).not.toHaveProperty("bidSettings");
+    const strategy = await line(changes, { field: "bid_strategy", value: "MANUAL" });
+    control.isSlow = true;
+    expect((await changes.confirmMany({ ...who, ids: [top.changeId, strategy.changeId], confirmed: true })).results.map(({ status }) => status)).toEqual(["accepted", "accepted"]);
+    const audienceBidAdjustments = [{ audienceId: "a", percentage: 5 }];
+    const placementBidAdjustments = [{ placement: "PRODUCT_PAGE", percentage: 10 }, { placement: "TOP_OF_SEARCH", percentage: 50 }];
+    expect(updates).toEqual([[{ campaignId: "1", optimizations: { bidSettings: { bidStrategy: "SALES_DOWN_ONLY", bidAdjustments: { placementBidAdjustments, audienceBidAdjustments } } } }], [{ campaignId: "1", optimizations: { bidSettings: { bidStrategy: "MANUAL", bidAdjustments: { placementBidAdjustments, audienceBidAdjustments } } } }]]);
+    // One that is unclear holds up the next one.
+    store.rows[0].status = "unknown";
+    await expect(line(changes, { field: "placement", placement: "REST_OF_SEARCH", value: 20 })).rejects.toThrow(/not clear yet/);
+    store.rows[0].status = "applied";
+    expect((await line(changes, { field: "placement", placement: "REST_OF_SEARCH", value: 150 })).controls.changes[0].isLarge).toBe(true);
+    await expect(line(changes, { campaignId: "2", field: "bid_strategy", value: "MANUAL" })).rejects.toThrow(/Amazon's own rules/);
+    for (const bad of [{ value: 901 }, { value: 1.5 }, { placement: "HOME" }]) await expect(line(changes, { field: "placement", placement: "TOP_OF_SEARCH", value: 5, ...bad })).rejects.toMatchObject({ statusCode: 422 });
+    await expect(line(changes, { field: "bid_strategy", value: "RULE_BASED" })).rejects.toMatchObject({ statusCode: 400 });
+  });
+  it("holds raises to the limits a confirmer sets, and never a lower amount", async () => {
+    const { changes, store } = setupChanges({ store: changeStore({ limit: 100_000 }) });
+    const current = { limitCents: 100_000, maxBidCents: null, maxBudgetCents: null, maxIncreasePercent: null };
+    const values = { limitCents: 100_000, maxBidCents: 60, maxBudgetCents: 1200, maxIncreasePercent: 50 };
+    await expect(changes.setLimits({ ...who, userId: "assistant", values, current })).rejects.toMatchObject({ statusCode: 403 });
+    for (const bad of [{ limitCents: null }, { maxBidCents: 1 }, { maxBudgetCents: 50 }, { maxIncreasePercent: 0 }, { maxIncreasePercent: "9" }]) await expect(changes.setLimits({ ...who, values: { ...values, ...bad }, current })).rejects.toMatchObject({ statusCode: 422 });
+    await expect(changes.setLimits({ ...who, values: current, current })).rejects.toThrow(/already/);
+    const waitingBid = await bid(changes, "k1", 90);
+    expect((await changes.setLimits({ ...who, values, current })).controls).toMatchObject({ limits: { ...values, isStopped: false }, changes: [{ problem: expect.stringContaining("highest bid of $0.60") }] });
+    await expect(changes.setLimits({ ...who, values: { ...values, maxBidCents: 70 }, current })).rejects.toThrow(/someone else/);
+    await expect(send(changes, waitingBid.changeId)).rejects.toThrow(/highest bid/);
+    // Above the highest bid already, but lower than now.
+    await bid(changes, "k1", 65);
+    await expect(line(changes, { field: "new_target", keyword: "a", matchType: "EXACT", adGroupId: "g1", value: 61 })).rejects.toThrow(/highest bid/);
+    await expect(prepare(changes, "1", "budget", 1300)).rejects.toThrow(/highest budget for one campaign of \$12\.00/);
+    await expect(prepare(changes, "2", "budget", 800)).rejects.toThrow(/largest increase of 50%/);
+    await prepare(changes, "2", "budget", 750);
+    await prepare(changes, "3", "budget", 1900);
+    expect(store.rows.filter(({ status }) => status === "ready")).toHaveLength(3);
+  });
+  it("sends nothing while sending is stopped, and leaves the rest waiting", async () => {
+    const { changes, updates, store } = setupChanges({ targets: [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1", 0.7)] });
+    const ids = [(await bid(changes, "k1", 60)).changeId, (await bid(changes, "k2", 60)).changeId];
+    await expect(changes.setSending({ ...who, userId: "assistant", isStopped: true })).rejects.toMatchObject({ statusCode: 403 });
+    expect(await changes.setSending({ ...who, isStopped: true })).toMatchObject({ isStopped: true, controls: { limits: { isStopped: true } } });
+    await expect(send(changes, ids[0])).rejects.toThrow(/stopped in this app/);
+    expect(await changes.confirmMany({ ...who, ids, confirmed: true })).toMatchObject({ results: [], stopped: true });
+    // Preparing still works.
+    await prepare(changes, "1", "budget", 900);
+    expect(updates).toEqual([]);
+    expect(store.rows.map(({ status }) => status)).toEqual(["ready", "ready", "ready"]);
+    await changes.setSending({ ...who, isStopped: false });
+    expect((await changes.confirmMany({ ...who, ids, confirmed: true })).results).toHaveLength(2);
+  });
+  it("prepares many changes at once and changes back what was confirmed together", async () => {
+    const { changes, updates, store, targets, requests } = setupChanges();
+    const agent = { workspaceId: "w", userId: null, agentId: "marketing" };
+    const inputs = [
+      { campaignId: "1", itemId: "k1", field: "bid", value: 60 }, { campaignId: "1", itemId: "k1", field: "bid", value: 55 }, { campaignId: "1", itemId: "gone", field: "bid", value: 55 }, null,
+      { campaignId: "1", field: "budget", value: 900, reason: "Too much" }, { campaignId: "1", field: "new_target", keyword: "nurse gift", matchType: "EXACT", adGroupId: "g1", value: 40 }, { campaignId: "2", field: "budget", value: 99_900 },
+    ];
+    const checked = await changes.prepareMany({ ...agent, reason: "Weekly", changes: inputs, checkOnly: true });
+    expect(checked).toMatchObject({ good: 3, refused: 4 });
+    expect(store.rows).toEqual([]);
+    expect(requests.length).toBeLessThan(15);
+    const { saved, results } = await changes.prepareMany({ ...agent, reason: "Weekly", changes: inputs });
+    expect(saved).toBe(3);
+    expect(results.map(({ problem }) => problem?.slice(0, 20))).toEqual([undefined, "An earlier line in t", "Amazon no longer lis", "Describe each change", undefined, undefined, "This would take your"]);
+    expect(store.rows.map(({ reason }) => reason)).toEqual(["Weekly", "Too much", "Weekly"]);
+    await expect(changes.prepareMany({ ...agent, changes: [] })).rejects.toMatchObject({ statusCode: 400 });
+    expect((await changes.prepareMany({ ...agent, changes: [inputs[0]] })).results[0].problem).toMatch(/reason/);
+
+    const batchId = id(77);
+    await expect(changes.confirmMany({ ...who, ids: [results[0].id], confirmed: true, batchId: "x" })).rejects.toMatchObject({ statusCode: 400 });
+    await changes.confirmMany({ ...who, ids: [results[0].id, results[4].id, results[5].id], confirmed: true, batchId });
+    targets.at(-1).bid = { currencyCode: "USD", bid: 0.4 };
+    await changes.describe(who);
+    expect(store.rows.map(({ status }) => status)).toEqual(["applied", "applied", "applied"]);
+    const sent = updates.length;
+    // What changed again since then is left alone.
+    targets[0].bid.bid = 0.58;
+    const undone = await changes.undoBatch({ ...who, batchId });
+    expect(undone).toMatchObject({ saved: 2, refused: 0 });
+    expect(updates).toHaveLength(sent);
+    expect(store.rows.slice(3).map(({ field, after, status }) => [field, after, status])).toEqual([["budget", 1000, "ready"], ["target_state", "PAUSED", "ready"]]);
+    await expect(changes.undoBatch({ ...who, batchId: id(78) })).rejects.toThrow(/nothing left/);
+    await expect(changes.undoBatch({ ...who, batchId: 5 })).rejects.toMatchObject({ statusCode: 400 });
+  });
+  it("reads Amazon's keyword ideas for listings", async () => {
+    const asked = [];
+    const ideas = (body, headers) => { asked.push([body, headers.Accept]); return json({ keywordTargetList: [{ keyword: "nurse badge reel", searchTermImpressionRank: 3, bidInfo: [{ matchType: "EXACT", theme: "CONVERSION_OPPORTUNITIES", bid: 90, suggestedBid: { rangeStart: 70, rangeMedian: 90, rangeEnd: 120 } }, { matchType: "EXACT", theme: "PRIME_DAY", bid: 300 }] }] }); };
+    const { changes } = setupChanges({ ideas });
+    expect(await changes.keywordIdeas({ workspaceId: "w", asins: ["B012345678"] })).toEqual([{ keyword: "nurse badge reel", impressionRank: 3, impressionSharePercent: null, bids: [{ matchType: "EXACT", cents: 90, lowCents: 70, highCents: 120 }] }]);
+    await changes.keywordIdeas({ workspaceId: "w", campaignId: "1", adGroupId: "g1" });
+    expect(asked[0]).toEqual([{ recommendationType: "KEYWORDS_FOR_ASINS", asins: ["B012345678"], sortDimension: "DEFAULT", maxRecommendations: "100", locale: "en_US" }, "application/vnd.spkeywordsrecommendation.v5+json"]);
+    expect(asked[1][0]).toMatchObject({ recommendationType: "KEYWORDS_FOR_ADGROUP", campaignId: "1", adGroupId: "g1" });
+    for (const bad of [{}, { asins: [] }, { asins: ["x"] }, { campaignId: "1" }]) await expect(changes.keywordIdeas({ workspaceId: "w", ...bad })).rejects.toMatchObject({ statusCode: 400 });
   });
   it("tells the Claude who prepared a change once a person decided on it", async () => {
     const alert = vi.fn();
@@ -864,7 +1021,7 @@ describe("New Amazon Ads campaigns", () => {
     };
     const rows = [];
     const store = {
-      rows, getLimit: async () => 1000, startLimit: async () => {}, isConfirmer: async ({ userId }) => userId === "mark", listSuggestions: async () => ({}), namesFor: async () => new Map(), expireSending: async () => {},
+      rows, getLimits: async () => ({ limitCents: 1000 }), startLimit: async () => {}, isConfirmer: async ({ userId }) => userId === "mark", listSuggestions: async () => ({}), namesFor: async () => new Map(), expireSending: async () => {},
       listChanges: async () => rows.map((row) => ({ ...row })), getChange: async ({ id }) => ({ ...rows.find((row) => row.id === id) }),
       addChange: async ({ userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.status === "ready") row.status = "discarded"; rows.push({ id: `00000000-0000-4000-8000-00000000000${rows.length}`, status: "ready", createdBy: userId, itemId: null, ...change }); return rows.at(-1); },
       setCampaign: async ({ id, campaignId }) => { rows.find((row) => row.id === id).campaignId = campaignId; },

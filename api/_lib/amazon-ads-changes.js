@@ -1,21 +1,22 @@
-// Pausing, restarting, budget, and bid changes for Sponsored Products campaigns and keywords. Any member,
+// Changes to Sponsored Products campaigns and what is in them. Any member,
 // or a Claude with ads access (agentId), prepares a change; only a confirmer sends it. Amazon has no way to check an ads change
 // without making it, so the rules here are the only check before real money is affected.
 import { AmazonAdsError } from "./amazon-ads-client.js";
 import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
-import { createCampaign, isMade, newCampaignId, readCampaignPlan, sameName } from "./amazon-ads-new-campaign.js";
+import { isBid, isBidding, isItem, isSameThing, nameOfBidding, nameOfWords, NONE, nounFor, readLine, readWordsId, refuse, requirePlanWithinLimits, requireWithinLimits, TARGET_KINDS, wordsId } from "./amazon-ads-lines.js";
+import { createCampaign, isMade, isNewCampaign, newCampaignId, readCampaignPlan, sameName, STRATEGIES } from "./amazon-ads-new-campaign.js";
 import { createListingCatalogStore } from "./listing-catalog-store.js";
 
 const SENDING_TIMEOUT_MS = 5 * 60_000;
 const SETTLE_TIMEOUT_MS = 15 * 60_000;
 const MIN_BUDGET_CENTS = 100;
 const MAX_CENTS = 100_000_000;
-const MIN_BID_CENTS = 2;
-const MAX_BID_CENTS = 100_000;
+const MAX_INCREASE_PERCENT = 1000;
 const MAX_SUGGESTIONS = 25;
 const MAX_REASON = 500;
 // More than this can't be reviewed with care.
-const MAX_AGENT_WAITING = 200;
+const MAX_AGENT_WAITING = 500;
+const MAX_PREPARED_AT_ONCE = 500;
 // The page sends a longer list in parts, so it can show how far it is.
 const MAX_CONFIRMED_AT_ONCE = 10;
 const MAX_DISCARDED_AT_ONCE = 500;
@@ -27,27 +28,19 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPEN = ["sending", "accepted", "unknown"];
 export const CONFIRM_DENIED = "Your sign-in can prepare ad changes but not send them. Ask someone who can confirm ad changes to review this one.";
 
-const refuse = (statusCode, message) => new AmazonAdsError(message, { statusCode });
 const money = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
-const isBid = (field) => ["bid", "default_bid"].includes(field);
-// Changes to one keyword, other target, or ad group instead of the whole campaign.
-const isItem = (field) => isBid(field) || ["target_state", "negative"].includes(field);
-const isNewCampaign = ({ field }) => field === "new_campaign";
 const INCOMPLETE = "The campaign is on Amazon, paused, but the app stopped before it was complete.";
 const findShopListings = async (workspaceId) => (await createListingCatalogStore().getSnapshots({ workspaceId })).amazon?.items || [];
-const nounFor = (field) => (isBid(field) ? "bid" : field === "negative" ? "negative keyword" : isItem(field) ? "keyword" : "campaign");
-const VALUES = { state: ["ENABLED", "PAUSED"], target_state: ["ENABLED", "PAUSED"], negative: ["ADDED", "REMOVED"] };
-// The most words Amazon takes in a negative keyword of each type.
-const NEGATIVE_WORDS = { PHRASE: 4, EXACT: 10 };
-const MAX_NEGATIVE_LENGTH = 80;
-const NEGATIVE_KINDS = { PHRASE: "Negative phrase", EXACT: "Negative exact", BROAD: "Negative broad" };
-const plainWords = (text) => text.trim().replace(/\s+/g, " ").toLowerCase();
-// What a negative keyword is stays the same after Amazon deletes it, so taking one off can be changed back.
-const negativeId = ({ campaignId, adGroupId, matchType, keyword }) => `${adGroupId || campaignId}|${matchType}|${plainWords(keyword)}`;
-function readNegativeId(itemId, campaignId) {
-  const [place, matchType, keyword] = itemId.split("|");
-  return { adGroupId: place === campaignId ? null : place, matchType, keyword };
-}
+const MAX_KEYWORD_IDEAS = 100;
+const MAX_IDEA_PRODUCTS = 10;
+const STOPPED = "Sending ad changes is stopped in this app, so nothing was sent. Someone who can confirm ad changes can allow it again.";
+// The limits only a confirmer sets, with the smallest and largest amount of each. Null means no limit.
+const LIMITS = {
+  limitCents: [MIN_BUDGET_CENTS, MAX_CENTS, "Enter a daily limit of at least $1.00."],
+  maxBidCents: [2, 100_000, "Enter a highest bid from $0.02 to $1,000.00, or leave it empty."],
+  maxBudgetCents: [MIN_BUDGET_CENTS, MAX_CENTS, "Enter a highest budget of at least $1.00, or leave it empty."],
+  maxIncreasePercent: [1, MAX_INCREASE_PERCENT, `Enter a largest increase from 1% to ${MAX_INCREASE_PERCENT}%, or leave it empty.`],
+};
 const isOpen = (change) => OPEN.includes(change.status);
 
 /** What a campaign can cost on its daily budget: nothing while paused or ended, and the higher amount while a budget rule applies. */
@@ -78,26 +71,41 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       if (!(error instanceof AmazonAdsError)) throw error;
       return { problem: error.message };
     };
-    const [campaigns, bids, found] = await Promise.all([client.listCampaigns(account), client.listBids(account).catch(orProblem), client.listNegatives(account).catch(orProblem)]);
+    const [campaigns, bids, found, ads] = await Promise.all([client.listCampaigns(account), client.listBids(account).catch(orProblem), client.listNegatives(account).catch(orProblem), client.listProducts(account).catch(orProblem)]);
     // Amazon names only the ad group of a negative that is in one.
     const campaignOf = ({ campaignId, adGroupId }) => (adGroupId ? bids.adGroups?.find(({ id }) => id === adGroupId)?.campaignId : campaignId);
-    const negatives = found.problem || bids.problem ? { problem: found.problem || bids.problem } : found.map((entry) => ({ ...entry, campaignId: campaignOf(entry) })).filter(({ campaignId }) => campaignId).map((entry) => ({ id: negativeId(entry), ...entry }));
-    return { account, campaigns, bids, negatives };
+    const negatives = found.problem || bids.problem ? { problem: found.problem || bids.problem } : found.map((entry) => ({ ...entry, campaignId: campaignOf(entry) })).filter(({ campaignId }) => campaignId).map((entry) => ({ id: wordsId(entry), ...entry }));
+    const products = ads.problem || bids.problem ? { problem: ads.problem || bids.problem } : ads.map((entry) => ({ ...entry, campaignId: campaignOf(entry) })).filter(({ campaignId }) => campaignId);
+    return { account, campaigns, bids, negatives, products };
+  }
+
+  /** Why what a change is about could not be read, or empty. */
+  function unreadable({ bids, negatives, products }, field) {
+    if (!isItem(field) || isBidding(field)) return "";
+    if (field === "negative" && negatives.problem) return `Negative keywords could not be read from Amazon. ${negatives.problem}`;
+    if (field === "product_state" && products.problem) return `The advertised products could not be read from Amazon. ${products.problem}`;
+    return bids.problem ? `Keywords and bids could not be read from Amazon. ${bids.problem}` : "";
   }
 
   /** What a change is about as Amazon has it now, or undefined when Amazon does not list it. */
-  function findItem({ campaigns, bids, negatives }, { campaignId, itemId, field }) {
+  function findItem({ campaigns, bids, negatives, products }, { campaignId, itemId, field }) {
     const campaign = campaigns.find(({ id }) => id === campaignId);
     if (!campaign || !isItem(field)) return campaign && { campaign, value: field === "state" ? campaign.state : campaign.budgetCents };
-    if (field === "negative") {
-      const { adGroupId, matchType, keyword } = readNegativeId(itemId, campaignId);
-      const group = adGroupId && bids.adGroups?.find(({ id }) => id === adGroupId);
-      if (adGroupId && group?.campaignId !== campaignId) return undefined;
-      return { campaign, group, value: negatives.some?.((entry) => entry.campaignId === campaignId && entry.id === itemId) ? "ADDED" : "REMOVED", name: `${keyword}, ${NEGATIVE_KINDS[matchType] || "Negative"}` };
+    if (isBidding(field)) return { campaign, name: nameOfBidding(field, itemId), value: field === "bid_strategy" ? campaign.bidStrategy : campaign.placementAdjustments.find(({ placement }) => placement === itemId)?.percent ?? 0 };
+    const isWords = ["negative", "new_target"].includes(field);
+    const words = isWords ? readWordsId(itemId, campaignId) : null;
+    const target = ["bid", "target_state"].includes(field) ? bids.targets?.find(({ id }) => id === itemId) : null;
+    const product = field === "product_state" ? products.find?.(({ id }) => id === itemId) : null;
+    const groupId = isWords ? words.adGroupId : ["default_bid", "group_state"].includes(field) ? itemId : (target || product)?.adGroupId;
+    const group = bids.adGroups?.find(({ id }) => id === groupId);
+    if (group ? group.campaignId !== campaignId : !(field === "negative" && !groupId)) return undefined;
+    if (field === "negative") return { campaign, group, name: nameOfWords(field, words), value: negatives.some?.((entry) => entry.campaignId === campaignId && entry.id === itemId) ? "ADDED" : "REMOVED" };
+    if (field === "new_target") {
+      const added = bids.targets.find((entry) => entry.adGroupId === group.id && entry.kind === TARGET_KINDS[words.matchType] && wordsId({ ...words, campaignId, keyword: entry.name }) === itemId);
+      return { campaign, group, added, name: nameOfWords(field, words), value: added ? added.bidCents : NONE };
     }
-    const target = field !== "default_bid" ? bids.targets?.find(({ id }) => id === itemId) : null;
-    const group = bids.adGroups?.find(({ id }) => id === (field === "default_bid" ? itemId : target?.adGroupId));
-    if (group?.campaignId !== campaignId) return undefined;
+    if (field === "group_state") return { campaign, group, name: group.name, value: group.state };
+    if (product) return { campaign, group, product, name: product.asin || "Product", value: product.state };
     return { campaign, group, target, value: field === "target_state" ? target.state : (target || group).bidCents, name: target ? [target.name, target.kind].filter(Boolean).join(", ") : `Default bid of ${group.name}` };
   }
 
@@ -115,8 +123,9 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
         continue;
       }
       // Unread bids say nothing about whether Amazon made the change.
-      if (isItem(change.field) && (current.bids.problem || (change.field === "negative" && current.negatives.problem))) continue;
-      const shown = findItem(current, change)?.value === change.after;
+      if (unreadable(current, change.field)) continue;
+      const value = findItem(current, change)?.value;
+      const shown = change.field === "new_target" ? value !== undefined && value !== NONE : value === change.after;
       if (!shown && new Date(change.confirmedAt) > before(SETTLE_TIMEOUT_MS)) continue;
       Object.assign(change, shown ? { status: "applied", message: null } : { status: "failed", message: "Amazon still does not show this change." });
       await store.finishChange({ workspaceId, id: change.id, status: change.status, message: change.message });
@@ -125,31 +134,46 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
   }
 
   /** Refuses a new campaign that could not be made, or never run, as things are now. */
-  function assessNewCampaign({ campaigns }, { plan }, limitCents) {
+  function assessNewCampaign({ campaigns }, { plan }, limits) {
+    const { limitCents } = limits;
     if (campaigns.some(({ name }) => sameName(name, plan.name))) throw refuse(409, `Amazon already has a campaign named "${plan.name}".`);
     if (limitCents && plan.budgetCents > limitCents) throw refuse(422, `A budget of ${money(plan.budgetCents)} a day is above the daily limit of ${money(limitCents)} for all campaigns together.`);
+    requirePlanWithinLimits(plan, limits);
     return { moved: false };
   }
 
   function requireItem(current, change) {
-    if (isItem(change.field) && current.bids.problem) throw refuse(502, `Keywords and bids could not be read from Amazon. ${current.bids.problem}`);
-    if (change.field === "negative" && current.negatives.problem) throw refuse(502, `Negative keywords could not be read from Amazon. ${current.negatives.problem}`);
+    const problem = unreadable(current, change.field);
+    if (problem) throw refuse(502, problem);
     const item = findItem(current, change);
-    if (!item) throw refuse(404, `Amazon no longer lists that ${isItem(change.field) ? "keyword or ad group" : "campaign"}. Reload the page.`);
+    if (!item) throw refuse(404, `Amazon no longer lists that ${isItem(change.field) && !isBidding(change.field) ? "keyword, product, or ad group" : "campaign"}. Reload the page.`);
     return item;
   }
 
   /** Refuses a change that breaks a rule, and says what it does to the daily total. */
-  function assess({ current: { campaigns, bids }, changes, item: { campaign, group, target, value }, itemId, field, after, limitCents }) {
+  function assess({ current: { campaigns, bids }, changes, item: { campaign, group, target, value }, itemId, field, after, limits }) {
+    const { limitCents } = limits;
     if (campaign.ended) throw refuse(409, "This campaign has ended. Change its end date in Amazon's campaign manager first.");
     if (changes.some((change) => change.campaignId === campaign.id && isOpen(change) && (itemId ? change.itemId === itemId && change.field === field : !isItem(change.field)))) throw refuse(409, `Amazon does not show the last change to this ${nounFor(field)} yet. Try again in a few minutes.`);
-    if (["target_state", "negative"].includes(field)) return { isLarge: false };
+    if (isBidding(field)) {
+      if (!STRATEGIES.includes(campaign.bidStrategy)) throw refuse(409, "This campaign bids by Amazon's own rules, or its bidding could not be read. Change it in Amazon's campaign manager.");
+      if (changes.some((change) => change.campaignId === campaign.id && isBidding(change.field) && ["sending", "unknown"].includes(change.status))) throw refuse(409, "It is not clear yet whether Amazon made the last change to this campaign's bidding. Try again in a few minutes.");
+      // The adjustment raises every bid of the campaign for this placement.
+      return { isLarge: field === "placement" && 100 + after > 2 * (100 + value) };
+    }
+    if (field === "new_target") {
+      requireWithinLimits({ field: "bid", before: null, after: after ?? group.bidCents, limits });
+      return { defaultCents: group.bidCents, isLarge: false };
+    }
+    if (!isBid(field) && isItem(field)) return { isLarge: false };
     if (itemId) {
       // Compared with what is bid now, also when that is the ad group's default.
       const bidNow = value ?? group.bidCents;
       const next = after ?? group.bidCents;
+      requireWithinLimits({ field, before: bidNow, after: next, limits });
       return { defaultCents: group.bidCents, isLarge: next > bidNow * 2, ...(target ? {} : { usedBy: bids.targets.filter((entry) => entry.adGroupId === group.id && entry.bidCents === null).length }) };
     }
+    if (field === "budget") requireWithinLimits({ field, before: campaign.budgetCents, after, limits });
     const totalBefore = totalDailyCents(campaigns, changes);
     const totalAfter = totalBefore - dailyCents(campaign) + dailyCents(withChange(campaign, { field, after }));
     if (totalAfter > totalBefore && totalAfter > limitCents) throw refuse(422, `This would take your daily budgets to ${money(totalAfter)}, above your limit of ${money(limitCents)}. Nothing was sent. Lower another budget, pause a campaign, or change the limit.`);
@@ -158,26 +182,26 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
 
   async function describe({ workspaceId, userId }, current) {
     current ||= await read(workspaceId);
-    const { campaigns, bids, negatives, account } = current;
+    const { campaigns, bids, negatives, products, account } = current;
     const changes = await settle({ workspaceId, ...current });
     const totalCents = totalDailyCents(campaigns, changes);
-    let limitCents = await store.getLimit({ workspaceId });
+    let limits = await store.getLimits({ workspaceId });
     // With everything paused, the limit starts at what running them all again would cost.
     const startCents = totalCents || totalDailyCents(campaigns.map((campaign) => (campaign.ended ? campaign : { ...campaign, state: "ENABLED" })));
-    if (!limitCents && startCents) {
+    if (!limits.limitCents && startCents) {
       await store.startLimit({ workspaceId, limitCents: startCents });
-      limitCents = await store.getLimit({ workspaceId });
+      limits = await store.getLimits({ workspaceId });
     }
     const [suggestions, canConfirm, names] = await Promise.all([store.listSuggestions({ workspaceId, accountId: account.accountId, since: before(SUGGESTION_SHOWN_MS).toISOString() }), store.isConfirmer({ workspaceId, userId }), store.namesFor({ workspaceId, ids: changes.flatMap((change) => [change.createdBy, change.confirmedBy]) })]);
     return {
-      campaigns, bids: bids.problem ? bids : { ...bids, suggestions }, negatives: negatives.problem ? negatives : negatives.map(({ targetId, ...entry }) => entry), totalCents, limitCents, canConfirm,
+      campaigns: campaigns.map(({ bidSettings, ...campaign }) => campaign), products, bids: bids.problem ? bids : { ...bids, suggestions }, negatives: negatives.problem ? negatives : negatives.map(({ targetId, ...entry }) => entry), totalCents, limitCents: limits.limitCents, limits, canConfirm,
       changes: changes.map(({ createdBy, confirmedBy, accountId, ...change }) => {
         const view = { ...change, preparedBy: names.get(createdBy) || null, confirmedBy: names.get(confirmedBy) || null };
         if (change.status !== "ready") return view;
         try {
-          if (isNewCampaign(change)) return { ...view, ...assessNewCampaign(current, change, limitCents) };
+          if (isNewCampaign(change)) return { ...view, ...assessNewCampaign(current, change, limits) };
           const item = requireItem(current, change);
-          return { ...view, moved: item.value !== change.before, ...assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limitCents }) };
+          return { ...view, moved: item.value !== change.before, ...assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limits }) };
         } catch (error) {
           if (!(error instanceof AmazonAdsError)) throw error;
           return { ...view, problem: error.message };
@@ -186,8 +210,20 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     };
   }
 
-  function send({ account, negatives }, { field, campaignId, itemId, after }) {
-    if (field === "negative" && after === "ADDED") return client.addNegative({ ...account, campaignId, ...readNegativeId(itemId, campaignId) });
+  function send({ account, campaigns, negatives }, { field, campaignId, itemId, after }, changes) {
+    if (isBidding(field)) {
+      // Amazon may not show the last changes yet, so what it accepted goes along, oldest first.
+      const accepted = changes.filter((change) => change.campaignId === campaignId && isBidding(change.field) && change.status === "accepted").reverse();
+      const all = [...accepted, { field, itemId, after }];
+      return client.updateBidding({
+        ...account, campaignId, bidSettings: campaigns.find(({ id }) => id === campaignId).bidSettings,
+        strategy: all.findLast((change) => change.field === "bid_strategy")?.after, percents: Object.fromEntries(all.filter((change) => change.field === "placement").map((change) => [change.itemId, change.after])),
+      });
+    }
+    if (field === "new_target") return client.addTarget({ ...account, ...readWordsId(itemId, campaignId), cents: after });
+    if (field === "group_state") return client.updateAdGroupState({ ...account, adGroupId: itemId, state: after });
+    if (field === "product_state") return client.updateProductState({ ...account, adId: itemId, state: after });
+    if (field === "negative" && after === "ADDED") return client.addNegative({ ...account, campaignId, ...readWordsId(itemId, campaignId) });
     if (field === "negative") return client.removeNegatives({ ...account, targetIds: negatives.filter((entry) => entry.campaignId === campaignId && entry.id === itemId).map(({ targetId }) => targetId) });
     if (field === "bid") return client.updateBid({ ...account, targetId: itemId, cents: after });
     if (field === "default_bid") return client.updateDefaultBid({ ...account, adGroupId: itemId, cents: after });
@@ -210,15 +246,6 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     return change;
   }
 
-  /** The id of a negative keyword to add, after checking what Amazon would refuse. */
-  function newNegativeId({ campaignId, adGroupId, matchType, keyword }) {
-    if (!Object.hasOwn(NEGATIVE_WORDS, matchType)) throw refuse(400, "Choose PHRASE or EXACT as the `matchType` of the negative keyword.");
-    const words = typeof keyword === "string" ? plainWords(keyword) : "";
-    if (!words || words.length > MAX_NEGATIVE_LENGTH || words.includes("|") || words.split(" ").length > NEGATIVE_WORDS[matchType]) throw refuse(422, `A negative ${matchType.toLowerCase()} keyword needs 1 to ${NEGATIVE_WORDS[matchType]} words in \`keyword\`, with at most ${MAX_NEGATIVE_LENGTH} characters.`);
-    if (adGroupId !== null && (typeof adGroupId !== "string" || !adGroupId || adGroupId.includes("|"))) throw refuse(400, "Give the id of the ad group, or leave `adGroupId` out for the whole campaign.");
-    return negativeId({ campaignId, adGroupId, matchType, keyword: words });
-  }
-
   function requireReason(reason, agentId) {
     if (typeof reason !== "string" || reason.trim().length > MAX_REASON || (agentId && !reason.trim())) throw refuse(400, `Say why in \`reason\`, in at most ${MAX_REASON} characters.`);
   }
@@ -229,13 +256,14 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
   /** Makes a confirmed campaign on Amazon, paused, or finishes one that is not complete. */
   async function sendNewCampaign({ workspaceId, userId, change }) {
     const { id } = change;
+    const limits = await requireSending(workspaceId);
     const current = await read(workspaceId);
     const { account } = current;
     if (change.accountId !== account.accountId) throw refuse(409, "This change is for another ads account. Discard it.");
     const isAgain = change.status === "failed";
     if (isMade(change)) {
       if (!current.campaigns.some((campaign) => campaign.id === change.campaignId)) throw refuse(404, "Amazon no longer lists that campaign. Reload the page.");
-    } else assessNewCampaign(current, change, await store.getLimit({ workspaceId }));
+    } else assessNewCampaign(current, change, limits);
     if (!await store.claimChange({ workspaceId, id, userId, from: isAgain ? "failed" : "ready" })) throw refuse(409, "This change was already sent, or another ad change is being sent. Reload the page.");
     let made = isMade(change);
     let answer;
@@ -251,23 +279,80 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     return { ...answer, isAnswered: true };
   }
 
-  /** Whether a Claude may save one more change, after `same` picked out the waiting one it replaces. */
-  async function requireRoom({ workspaceId, accountId, agentId, same, noun }) {
-    const waiting = (await store.listChanges({ workspaceId, accountId })).filter(({ status }) => status === "ready");
-    const replaced = waiting.find(same);
+  /** The limits as they are now, while sending is allowed. */
+  async function requireSending(workspaceId) {
+    const limits = await store.getLimits({ workspaceId });
+    if (limits.isStopped) throw Object.assign(refuse(409, STOPPED), { isStopped: true });
+    return limits;
+  }
+
+  /** The waiting change that a new one replaces. A Claude replaces only its own, and can have so many waiting. */
+  function findReplaced({ waiting, agentId, line, noun, added = 0 }) {
+    const replaced = waiting.find((change) => isSameThing(change, line));
+    if (!agentId) return replaced;
     if (replaced && replaced.createdBy !== agentId) throw refuse(409, `Someone else's change to this ${noun} is waiting for review. Nothing was saved.`);
-    if (!replaced && waiting.filter(({ createdBy }) => createdBy === agentId).length >= MAX_AGENT_WAITING) throw refuse(409, `${MAX_AGENT_WAITING} of your changes are waiting for review already. Discard some or wait for the review.`);
+    if (!replaced && added + waiting.filter(({ createdBy }) => createdBy === agentId).length >= MAX_AGENT_WAITING) throw refuse(409, `${MAX_AGENT_WAITING} of your changes are waiting for review already. Discard some or wait for the review.`);
+    return replaced;
+  }
+  const listWaiting = async ({ workspaceId, account }) => (await store.listChanges({ workspaceId, accountId: account.accountId })).filter(({ status }) => status === "ready");
+
+  /** Compares one change with what Amazon has now. Gives what is saved for review. */
+  function checkLine({ current, changes, limits, line: { campaignId, itemId, field, value } }) {
+    const item = requireItem(current, { campaignId, itemId, field });
+    if (field === "new_target" && item.added) throw refuse(422, item.added.state === "PAUSED" ? "This ad group has it already, paused. Restart it instead." : "This ad group has it already.");
+    if (field === "negative" && item.value === value) throw refuse(422, value === "ADDED" ? "Amazon already has this negative keyword there." : "Amazon does not list this negative keyword there.");
+    if (item.value === value) throw refuse(422, "Amazon already has this value, so there is nothing to change.");
+    assess({ current, changes, item, itemId, field, after: value, limits });
+    return { campaignId, itemId, field, campaign: item.campaign.name, item: item.name, before: item.value, after: value, asin: item.product?.asin };
+  }
+  /** Adds the listing's title to an advertised product, which Amazon Ads knows only by its ASIN. */
+  async function nameProducts(workspaceId, lines) {
+    if (lines.some(({ asin }) => asin)) {
+      const titles = new Map((await findListings(workspaceId)).map(({ asin, title }) => [asin, title]));
+      for (const line of lines) if (titles.get(line.asin)) line.item = `${titles.get(line.asin).slice(0, 200)}, ${line.asin}`;
+    }
+    return lines.map(({ asin, ...line }) => line);
+  }
+
+  /** Saves the lines that can be, for review. Nothing is sent to Amazon. The answer names each line by its place in the list. */
+  async function saveLines({ workspaceId, userId, agentId, inputs, reason, checkOnly = false, current }) {
+    const { changes, limits } = await describe({ workspaceId, userId }, current);
+    const waiting = await listWaiting({ workspaceId, account: current.account });
+    const lines = [];
+    const replacedIds = [];
+    const results = inputs.map((input, index) => {
+      try {
+        const line = readLine(input);
+        const why = input.reason ?? reason;
+        requireReason(why, agentId);
+        if (lines.some((other) => isSameThing(other, line))) throw refuse(422, "An earlier line in this list changes the same thing.");
+        const checked = checkLine({ current, changes, limits, line });
+        const replaced = findReplaced({ waiting, agentId, line, noun: nounFor(line.field), added: lines.length - replacedIds.length });
+        if (replaced) replacedIds.push(replaced.id);
+        lines.push({ ...checked, reason: why.trim() });
+        return { index };
+      } catch (error) {
+        if (!(error instanceof AmazonAdsError)) throw error;
+        return { index, problem: error.message };
+      }
+    });
+    if (!checkOnly && lines.length) {
+      const ids = await store.addChanges({ workspaceId, accountId: current.account.accountId, userId: agentId || userId, changes: await nameProducts(workspaceId, lines), replacedIds });
+      for (const result of results) if (!result.problem) result.id = ids.shift();
+    }
+    return { [checkOnly ? "good" : "saved"]: lines.length, refused: inputs.length - lines.length, results };
   }
 
   /** Sends one waiting change that was confirmed. `known` is what Amazon showed a moment ago, for sending several in a row. */
-  async function sendWaiting({ workspaceId, userId, id, largeChange, known = null }) {
+  async function sendWaiting({ workspaceId, userId, id, largeChange, known = null, batchId = null }) {
     const change = await getWaiting({ workspaceId, id });
     if (isNewCampaign(change)) {
       if (known) throw refuse(409, `The new campaign "${change.plan.name}" needs its own review.`);
       return sendNewCampaign({ workspaceId, userId, change });
     }
-    // The daily limit needs the budgets as they are now, after any change just sent.
-    const current = known && isItem(change.field) ? known : await read(workspaceId);
+    const limits = await requireSending(workspaceId);
+    // The daily limit needs the budgets as they are now, after any change just sent. So does a campaign's bidding.
+    const current = known && isItem(change.field) && !isBidding(change.field) ? known : await read(workspaceId);
     const { account } = current;
     if (change.accountId !== account.accountId) throw refuse(409, "This change is for another ads account. Discard it.");
     const item = requireItem(current, change);
@@ -278,15 +363,16 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       throw refuse(409, `${message} Make the change again if you still want it.`);
     }
     // Claimed before the limit check, so another change can't be sent between the two.
-    if (!await store.claimChange({ workspaceId, id, userId })) throw refuse(409, "This change was already sent, or another ad change is being sent. Reload the page.");
+    if (!await store.claimChange({ workspaceId, id, userId, batchId })) throw refuse(409, "This change was already sent, or another ad change is being sent. Reload the page.");
     const finish = async (status, message = null) => {
       await store.finishChange({ workspaceId, id, status, message });
       tell({ workspaceId, createdBy: change.createdBy });
     };
+    let changes;
     try {
-      const changes = (await settle({ workspaceId, ...current })).filter((entry) => entry.id !== id);
-      const { isLarge } = assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limitCents: await store.getLimit({ workspaceId }) });
-      if (isLarge && largeChange !== true) throw refuse(422, `This more than doubles the ${isBid(change.field) ? "bid" : "budget"}. Tick the box to confirm that is what you want.`);
+      changes = (await settle({ workspaceId, ...current })).filter((entry) => entry.id !== id);
+      const { isLarge } = assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limits });
+      if (isLarge && largeChange !== true) throw refuse(422, `This more than doubles the ${isBid(change.field) ? "bid" : change.field === "placement" ? "bids for this placement" : "budget"}. Tick the box to confirm that is what you want.`);
     } catch (error) {
       await finish("failed", error instanceof AmazonAdsError ? error.message : "The app could not check this change, so nothing was sent.");
       throw error;
@@ -295,7 +381,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     let message = null;
     let isAnswered = true;
     try {
-      ({ status, message } = await send(current, change));
+      ({ status, message } = await send(current, change, changes));
     } catch (error) {
       isAnswered = false;
       status = error instanceof AmazonAdsError && !error.uncertain ? "failed" : "unknown";
@@ -338,30 +424,44 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       }
       return { saved };
     },
-    /** Saves a change for review. Nothing is sent to Amazon. A negative keyword is named by its id, or by its words, type, and place. */
-    async prepare({ workspaceId, userId, agentId = null, campaignId, itemId = null, field, value, reason = "", keyword = null, matchType = null, adGroupId = null }) {
-      if (field === "negative" && !itemId) itemId = newNegativeId({ campaignId, adGroupId, matchType, keyword });
-      if ((isItem(field) && (typeof itemId !== "string" || !itemId)) || (VALUES[field] ? !VALUES[field].includes(value) : !isBid(field) && field !== "budget")) throw refuse(400, "Choose a change to a campaign.");
-      // Null takes a keyword back to its ad group's default bid.
-      if (isBid(field) && !(field === "bid" && value === null) && !(Number.isInteger(value) && value >= MIN_BID_CENTS && value <= MAX_BID_CENTS)) throw refuse(422, "Enter a bid from $0.02 to $1,000.00.");
-      if (field === "budget" && !(Number.isInteger(value) && value >= MIN_BUDGET_CENTS && value <= MAX_CENTS)) throw refuse(422, "Enter a daily budget of at least $1.00.");
+    /** Amazon's keyword ideas for some products, or for an ad group. Reads only. */
+    async keywordIdeas({ workspaceId, asins, campaignId, adGroupId }) {
+      const isGroup = asins === undefined && [campaignId, adGroupId].every((id) => typeof id === "string" && id);
+      if (!isGroup && !(Array.isArray(asins) && asins.length && asins.length <= MAX_IDEA_PRODUCTS && asins.every((asin) => typeof asin === "string" && /^[0-9A-Z]{10}$/.test(asin)))) throw refuse(400, `Give 1 to ${MAX_IDEA_PRODUCTS} products in \`asins\`, or a \`campaignId\` and an \`adGroupId\`.`);
+      return client.suggestKeywords({ ...await readAccount(workspaceId), ...(isGroup ? { campaignId, adGroupId } : { asins }), most: MAX_KEYWORD_IDEAS });
+    },
+    /** Saves a change for review. Nothing is sent to Amazon. */
+    async prepare({ workspaceId, userId, agentId = null, reason = "", ...input }) {
+      const line = readLine(input);
       requireReason(reason, agentId);
       const current = await read(workspaceId);
-      const { limitCents, ...view } = await describe({ workspaceId, userId }, current);
-      const ids = { campaignId, itemId: isItem(field) ? itemId : null };
-      const item = requireItem(current, { ...ids, field });
-      if (field === "negative") {
-        // An id can come back from the log, so its words are checked like new ones.
-        if (value === "ADDED" && newNegativeId({ campaignId, ...readNegativeId(itemId, campaignId) }) !== itemId) throw refuse(400, "This is not a negative keyword's id.");
-        if (item.value === value) throw refuse(422, value === "ADDED" ? "Amazon already has this negative keyword there." : "Amazon does not list this negative keyword there.");
-      }
-      if (item.value === value) throw refuse(422, "Amazon already has this value, so there is nothing to change.");
-      assess({ current, changes: view.changes, item, itemId: ids.itemId, field, after: value, limitCents });
-      if (agentId) {
-        await requireRoom({ workspaceId, accountId: current.account.accountId, agentId, noun: nounFor(field), same: (change) => change.campaignId === campaignId && change.itemId === ids.itemId && (!ids.itemId || change.field === field) });
-      }
-      const change = await store.addChange({ workspaceId, userId: agentId || userId, reason: reason.trim(), accountId: current.account.accountId, ...ids, campaign: item.campaign.name, item: item.name, field, before: item.value, after: value });
+      const { limits, changes } = await describe({ workspaceId, userId }, current);
+      const checked = checkLine({ current, changes, limits, line });
+      if (agentId) findReplaced({ waiting: await listWaiting({ workspaceId, account: current.account }), agentId, line, noun: nounFor(line.field) });
+      const [named] = await nameProducts(workspaceId, [checked]);
+      const change = await store.addChange({ workspaceId, userId: agentId || userId, reason: reason.trim(), accountId: current.account.accountId, ...named });
       return { changeId: change.id, controls: await describe({ workspaceId, userId }, current) };
+    },
+    /** Saves many changes for review at once. One that breaks a rule does not hold up the others. */
+    async prepareMany({ workspaceId, userId, agentId = null, changes: inputs, reason = "", checkOnly = false }) {
+      if (!Array.isArray(inputs) || !inputs.length || inputs.length > MAX_PREPARED_AT_ONCE) throw refuse(400, `Give 1 to ${MAX_PREPARED_AT_ONCE} changes in \`changes\`.`);
+      return saveLines({ workspaceId, userId, agentId, inputs, reason, checkOnly: checkOnly === true, current: await read(workspaceId) });
+    },
+    /** Prepares the old values of changes that were confirmed together, for review. What changed again since then stays. */
+    async undoBatch({ workspaceId, userId, batchId }) {
+      if (typeof batchId !== "string" || !UUID.test(batchId)) throw refuse(400, "Choose changes that were confirmed together.");
+      const current = await read(workspaceId);
+      const sent = (await store.listBatch({ workspaceId, accountId: current.account.accountId, batchId })).filter(({ status }) => status === "applied");
+      const inputs = sent.flatMap((change) => {
+        const { campaignId, itemId, field, before, after } = change;
+        const item = unreadable(current, field) ? null : findItem(current, change);
+        // A keyword that was added is paused, which keeps its results.
+        if (field === "new_target") return item?.added?.state === "ENABLED" ? [{ campaignId, itemId: item.added.id, field: "target_state", value: "PAUSED" }] : [];
+        return item?.value === after ? [{ campaignId, itemId, field, value: before }] : [];
+      });
+      if (!inputs.length) throw refuse(409, "There is nothing left to change back. These values changed again since then.");
+      const answer = await saveLines({ workspaceId, userId, agentId: null, inputs, reason: "Changes back what was confirmed together.", current });
+      return { ...answer, controls: await describe({ workspaceId, userId }, current) };
     },
     /** Saves a new campaign for review. A new version with the same name replaces the one that is waiting. */
     async prepareCampaign({ workspaceId, userId, agentId = null, campaign, reason = "" }) {
@@ -369,10 +469,10 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       const plan = readCampaignPlan(campaign, await findListings(workspaceId));
       const current = await read(workspaceId);
       const { accountId } = current.account;
-      const { limitCents } = await describe({ workspaceId, userId }, current);
-      assessNewCampaign(current, { plan }, limitCents);
+      const { limits } = await describe({ workspaceId, userId }, current);
+      assessNewCampaign(current, { plan }, limits);
       const campaignId = newCampaignId(plan.name);
-      if (agentId) await requireRoom({ workspaceId, accountId, agentId, noun: "campaign", same: (change) => change.campaignId === campaignId });
+      if (agentId) findReplaced({ waiting: await listWaiting({ workspaceId, account: current.account }), agentId, line: { campaignId, itemId: null }, noun: "campaign" });
       const change = await store.addChange({ workspaceId, userId: agentId || userId, reason: reason.trim(), accountId, campaignId, campaign: plan.name, field: "new_campaign", before: "NONE", after: "CREATED", plan });
       return { changeId: change.id, controls: await describe({ workspaceId, userId }, current) };
     },
@@ -393,22 +493,26 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     },
     /**
      * Sends several confirmed changes, one after the other. One that breaks a rule does not hold up the rest, but
-     * nothing more is sent once Amazon stops answering. `largeIds` are the ones confirmed as more than double.
+     * nothing more is sent once Amazon stops answering or someone stops sending. `largeIds` are the ones confirmed as
+     * more than double. `batchId` is the same for everything confirmed together, so it can be changed back together.
      */
-    async confirmMany({ workspaceId, userId, ids, confirmed, largeIds = [] }) {
+    async confirmMany({ workspaceId, userId, ids, confirmed, largeIds = [], batchId = null }) {
       if (confirmed !== true) throw refuse(400, "Confirm these changes before they are sent to Amazon.");
       requireIds(ids, MAX_CONFIRMED_AT_ONCE);
+      if (batchId !== null && (typeof batchId !== "string" || !UUID.test(batchId))) throw refuse(400, "This list of changes has no valid id.");
       await requireConfirmer({ workspaceId, userId });
       const known = await read(workspaceId);
       const results = [];
       let stopped = false;
       for (const id of ids) {
         try {
-          const { status, message, isAnswered } = await sendWaiting({ workspaceId, userId, id, known, largeChange: Array.isArray(largeIds) && largeIds.includes(id) });
+          const { status, message, isAnswered } = await sendWaiting({ workspaceId, userId, id, known, batchId, largeChange: Array.isArray(largeIds) && largeIds.includes(id) });
           results.push({ id, status, message });
           stopped = !isAnswered || status === "unknown";
         } catch (error) {
           if (!(error instanceof AmazonAdsError)) throw error;
+          // This one and the rest keep waiting.
+          if (error.isStopped) { stopped = true; break; }
           results.push({ id, status: "failed", message: error.message });
           stopped = error.statusCode >= 500;
         }
@@ -443,13 +547,25 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       }
       return { checkedAt, changes: changes.map(({ createdBy, confirmedBy, accountId: account, ...change }) => change) };
     },
-    async setLimit({ workspaceId, userId, limitCents, currentCents }) {
+    /** `values` and `current` hold every limit. `current` is what the page showed, so no newer choice is lost. */
+    async setLimits({ workspaceId, userId, values, current }) {
       await requireConfirmer({ workspaceId, userId });
-      if (!(Number.isInteger(limitCents) && limitCents >= MIN_BUDGET_CENTS && limitCents <= MAX_CENTS)) throw refuse(422, "Enter a daily limit of at least $1.00.");
-      if (limitCents === currentCents) throw refuse(422, "That is already the limit.");
-      const { accountId } = await readAccount(workspaceId);
-      if (!await store.setLimit({ workspaceId, accountId, userId, before: currentCents, after: limitCents })) throw refuse(409, "The limit was changed by someone else. Reload the page.");
+      const read = (given, isNew) => Object.fromEntries(Object.entries(LIMITS).map(([name, [least, most, problem]]) => {
+        const value = given?.[name] ?? null;
+        if (isNew && !(value === null ? name !== "limitCents" : Number.isInteger(value) && value >= least && value <= most)) throw refuse(422, problem);
+        return [name, value];
+      }));
+      const [before, after] = [read(current, false), read(values, true)];
+      if (Object.keys(LIMITS).every((name) => before[name] === after[name])) throw refuse(422, "Those are already the limits.");
+      if (!await store.setLimits({ workspaceId, userId, before, after })) throw refuse(409, "The limits were changed by someone else. Reload the page.");
       return { controls: await describe({ workspaceId, userId }) };
+    },
+    /** Stops or allows sending. It works even while Amazon does not answer. */
+    async setSending({ workspaceId, userId, isStopped }) {
+      await requireConfirmer({ workspaceId, userId });
+      if (typeof isStopped !== "boolean") throw refuse(400, "Choose whether sending is stopped.");
+      await store.setStopped({ workspaceId, userId, isStopped });
+      return { isStopped, controls: await describe({ workspaceId, userId }).catch(() => null) };
     },
   };
 }

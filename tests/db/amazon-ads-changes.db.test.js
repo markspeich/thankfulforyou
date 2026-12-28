@@ -64,6 +64,25 @@ describe("Amazon Ads change persistence", () => {
     expect(await store.discardChanges({ workspaceId, ids })).toEqual([null]);
     expect(await Promise.all([0, 1, 100].map(async (index) => (await store.getChange({ workspaceId, id: ids[index] })).status))).toEqual(["applied", "discarded", "discarded"]);
   });
+  it("saves many changes of every kind, replaces older ones, and finds what was confirmed together", async () => {
+    const old = await add("80", { field: "bid", itemId: "k1", before: 70, after: 60 });
+    const line = (field, itemId, before, after) => ({ campaignId: "80", campaign: "Nurse", field, itemId, item: "x", before, after, reason: "Test" });
+    const changes = [line("bid", "k1", 70, 65), line("new_target", "g|EXACT|a", "NONE", null), line("group_state", "g", "ENABLED", "PAUSED"), line("product_state", "p", "ENABLED", "PAUSED"), line("placement", "TOP_OF_SEARCH", 0, 50), line("bid_strategy", "strategy", "SALES_DOWN_ONLY", "MANUAL"),
+      ...Array.from({ length: 200 }, (_, index) => line("bid", `n${index}`, 70, 60))];
+    const ids = await store.addChanges({ workspaceId, accountId: "a1", userId: null, changes, replacedIds: [old.id] });
+    expect(new Set(ids).size).toBe(206);
+    expect((await store.getChange({ workspaceId, id: old.id })).status).toBe("discarded");
+    const saved = await Promise.all(ids.slice(0, 6).map((id) => store.getChange({ workspaceId, id })));
+    expect(saved.map(({ field, itemId, before, after }) => line(field, itemId, before, after))).toEqual(changes.slice(0, 6));
+    const batchId = randomUUID();
+    for (const id of ids.slice(0, 2)) { await store.claimChange({ workspaceId, id, userId: null, batchId }); await store.finishChange({ workspaceId, id, status: "applied" }); }
+    const batch = await store.listBatch({ workspaceId, accountId: "a1", batchId });
+    expect(batch.map(({ id }) => id).sort()).toEqual(ids.slice(0, 2).sort());
+    expect(batch[0].batchId).toBe(batchId);
+    expect(await store.listBatch({ workspaceId: otherWorkspaceId, accountId: "a1", batchId })).toEqual([]);
+    await expect(add("80", { field: "group_state", before: "ENABLED", after: "PAUSED" })).rejects.toMatchObject({ code: "23514" });
+    await store.discardChanges({ workspaceId, ids });
+  });
   it("lists what was decided about one Claude's changes since a time", async () => {
     const marketing = randomUUID();
     const [first, , third] = [await add("70", { userId: marketing }), await add("71", { userId: marketing }), await add("72", { userId: marketing }), await add("73")];
@@ -115,11 +134,20 @@ describe("Amazon Ads change persistence", () => {
   it("starts the limit once and logs who changed it", async () => {
     await store.startLimit({ workspaceId, limitCents: 1500 });
     await store.startLimit({ workspaceId, limitCents: 9900 });
-    expect(await store.getLimit({ workspaceId })).toBe(1500);
-    expect(await store.setLimit({ workspaceId, accountId: "a1", userId: null, before: 1400, after: 2000 })).toBe(false);
-    expect(await store.setLimit({ workspaceId, accountId: "a1", userId: null, before: 1500, after: 2000 })).toBe(true);
-    expect(await store.getLimit({ workspaceId })).toBe(2000);
-    expect((await store.listChanges({ workspaceId, accountId: "a1" }))[0]).toMatchObject({ field: "limit", campaignId: null, before: 1500, after: 2000, status: "applied" });
+    const before = { limitCents: 1500, maxBidCents: null, maxBudgetCents: null, maxIncreasePercent: null };
+    expect(await store.getLimits({ workspaceId })).toEqual({ ...before, isStopped: false });
+    const after = { ...before, limitCents: 2000, maxBidCents: 150 };
+    const save = (values) => store.setLimits({ workspaceId, userId: null, before, after, ...values });
+    expect(await save({ before: { ...before, limitCents: 1400 } })).toBe(false);
+    expect(await save({ before: { ...before, maxBidCents: 90 } })).toBe(false);
+    expect(await save()).toBe(true);
+    expect(await store.setLimits({ workspaceId, userId: null, before: after, after: { ...after, maxBidCents: null, maxIncreasePercent: 50 } })).toBe(true);
+    expect(await store.getLimits({ workspaceId })).toEqual({ limitCents: 2000, maxBidCents: null, maxBudgetCents: null, maxIncreasePercent: 50, isStopped: false });
+    const logged = async () => (await store.listChanges({ workspaceId, accountId: "a1" })).filter(({ campaignId }) => campaignId === null);
+    expect((await logged()).map(({ field, before: was, after: now, item, status }) => [field, was, now, item, status])).toEqual(expect.arrayContaining([["limit", 1500, 2000, "", "applied"], ["max_bid", null, 150, "", "applied"], ["max_bid", 150, null, "", "applied"], ["max_increase", null, 50, "", "applied"]]));
+    for (const isStopped of [true, true, false]) await store.setStopped({ workspaceId, userId: null, isStopped });
+    expect((await store.getLimits({ workspaceId })).isStopped).toBe(false);
+    expect((await logged()).filter(({ field }) => field === "sending").map(({ after: now }) => now).sort()).toEqual(["OFF", "ON"]);
     expect(await store.listChanges({ workspaceId, accountId: "a2" })).toEqual([]);
   });
   it("finds a Claude by its key and shows its name and reason", async () => {
