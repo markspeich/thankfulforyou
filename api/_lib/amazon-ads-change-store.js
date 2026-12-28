@@ -1,7 +1,8 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 
-const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at";
+const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, reason";
 const HISTORY_LIMIT = 50;
+const OPEN = ["ready", "sending", "accepted", "unknown"];
 
 function check({ data, error }) { if (error) throw error; return data; }
 // A keyword without its own bid uses its ad group's default bid.
@@ -11,7 +12,7 @@ const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 const toChange = (row) => row && ({
   id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,
   before: toValue(row.field, row.before_value), after: toValue(row.field, row.after_value), status: row.status, message: row.message,
-  createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at,
+  createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at, reason: row.reason,
 });
 
 export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
@@ -25,6 +26,11 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async isConfirmer({ workspaceId, userId }) {
       if (!userId) return false;
       return Boolean(check(await supabase.from("amazon_ads_confirmers").select("user_id").eq("workspace_id", workspaceId).eq("user_id", userId).maybeSingle()));
+    },
+    /** The Claude this key belongs to, and whether it may use the ads. Null for an unknown key. */
+    async findAgent({ keyHash }) {
+      const row = check(await supabase.from("todo_people").select("id, workspace_id, can_prepare_ad_changes").eq("key_hash", keyHash).eq("kind", "claude").maybeSingle());
+      return row && { agentId: row.id, workspaceId: row.workspace_id, canPrepare: row.can_prepare_ad_changes };
     },
     /** Suggested bids by target id, as { lowCents, cents, highCents, fetchedAt }. */
     async listSuggestions({ workspaceId, accountId, since }) {
@@ -54,7 +60,10 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
       return true;
     },
     async listChanges({ workspaceId, accountId }) {
-      return check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).order("created_at", { ascending: false }).limit(HISTORY_LIMIT)).map(toChange);
+      const recent = () => table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).order("created_at", { ascending: false });
+      // Changes that still need something always show, however many finished ones are newer.
+      const [open, finished] = await Promise.all([recent().in("status", OPEN), recent().not("status", "in", `(${OPEN.join(",")})`).limit(HISTORY_LIMIT)]);
+      return [...check(open), ...check(finished)].map(toChange).sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
     },
     async getChange({ workspaceId, id }) {
       return toChange(check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("id", id).maybeSingle()));
@@ -81,8 +90,13 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async expireSending({ workspaceId, before }) {
       check(await table().update({ status: "unknown" }).eq("workspace_id", workspaceId).eq("status", "sending").lt("confirmed_at", before));
     },
-    async emailsFor({ userIds }) {
-      return new Map(await Promise.all([...new Set(userIds.filter(Boolean))].map(async (userId) => {
+    /** Who made each change: a person's email address or a Claude's name. */
+    async namesFor({ workspaceId, ids }) {
+      const wanted = [...new Set(ids.filter(Boolean))];
+      const agents = wanted.length ? check(await supabase.from("todo_people").select("id, name").eq("workspace_id", workspaceId).in("id", wanted)) : [];
+      const names = new Map(agents.map(({ id, name }) => [id, name]));
+      return new Map(await Promise.all(wanted.map(async (userId) => {
+        if (names.has(userId)) return [userId, names.get(userId)];
         const { data } = await supabase.auth.admin.getUserById(userId);
         return [userId, data?.user?.email || "Unknown sign-in"];
       })));

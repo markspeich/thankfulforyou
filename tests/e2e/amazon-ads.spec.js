@@ -426,3 +426,14 @@ test("results stay when budgets cannot be read, and phones fit", async ({ page }
   await page.screenshot({ path: testInfo.outputPath("phone-campaigns.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test("shows who prepared a change and why, before it is confirmed", async ({ page }, testInfo) => {
+  const waiting = change({ field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55, defaultCents: 50, preparedBy: "Marketing", reason: "22 clicks and $12.40 spent in 30 days, <no> orders." });
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ changes: [waiting] }) } }) });
+  await dismiss(page);
+  const section = page.locator(".amazon-waiting");
+  await expect(section).toContainText("Marketing: 22 clicks and $12.40 spent in 30 days, <no> orders.");
+  await section.getByRole("button", { name: "Review and confirm" }).click();
+  await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" })).toContainText("Marketing: 22 clicks");
+  await page.screenshot({ path: testInfo.outputPath("agent-change.png") });
+});

@@ -6672,6 +6672,7 @@ img.database-order-row-thumbnail {
 [data-ads-log] .catalog-button { margin-top: 8px; }
 [data-ads-log]:focus { outline: none; }
 .ads-heading { margin: 0; padding: 16px 16px 12px; font-size: 1rem; }
+.catalog-section .ads-reason { margin: 4px 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .ads-intro { margin: -8px 0 0; padding: 0 16px 12px; color: var(--muted); font-size: 0.85rem; }
 
 /* To-Do list */

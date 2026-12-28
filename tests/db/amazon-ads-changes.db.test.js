@@ -81,6 +81,28 @@ describe("Amazon Ads change persistence", () => {
     expect((await store.listChanges({ workspaceId, accountId: "a1" }))[0]).toMatchObject({ field: "limit", campaignId: null, before: 1500, after: 2000, status: "applied" });
     expect(await store.listChanges({ workspaceId, accountId: "a2" })).toEqual([]);
   });
+  it("finds a Claude by its key and shows its name and reason", async () => {
+    const keyHash = "ab".repeat(32);
+    const agent = must(await admin.from("todo_people").insert({ workspace_id: workspaceId, name: "Marketing", kind: "claude", key_hash: keyHash }).select("id").single());
+    expect(await store.findAgent({ keyHash })).toEqual({ agentId: agent.id, workspaceId, canPrepare: false });
+    must(await admin.from("todo_people").update({ can_prepare_ad_changes: true }).eq("id", agent.id));
+    expect(await store.findAgent({ keyHash })).toMatchObject({ canPrepare: true });
+    expect(await store.findAgent({ keyHash: "cd".repeat(32) })).toBeNull();
+    expect((await admin.from("todo_people").insert({ workspace_id: workspaceId, name: "Person", can_prepare_ad_changes: true })).error.code).toBe("23514");
+    const { id } = await add("8", { userId: agent.id, reason: "No orders in 30 days" });
+    expect(await store.getChange({ workspaceId, id })).toMatchObject({ createdBy: agent.id, reason: "No orders in 30 days" });
+    expect((await store.namesFor({ workspaceId, ids: [agent.id, null] })).get(agent.id)).toBe("Marketing");
+    expect((await store.namesFor({ workspaceId: otherWorkspaceId, ids: [agent.id] })).get(agent.id)).toBe("Unknown sign-in");
+  });
+  it("lists a waiting change behind any number of finished ones", async () => {
+    const waiting = await add("9");
+    const finished = Array.from({ length: 60 }, (_, index) => ({ workspace_id: workspaceId, advertiser_account_id: "a1", campaign_id: "10", field: "budget", before_value: "1", after_value: "2", status: "applied", created_at: `2099-01-01T00:00:${String(index).padStart(2, "0")}Z` }));
+    must(await admin.from("amazon_ads_changes").insert(finished));
+    const listed = await store.listChanges({ workspaceId, accountId: "a1" });
+    expect(listed.filter(({ status }) => status === "applied")).toHaveLength(50);
+    expect(listed.map(({ id }) => id)).toContain(waiting.id);
+    must(await admin.from("amazon_ads_changes").delete().eq("campaign_id", "10"));
+  });
   it("starts with nobody allowed to confirm", async () => {
     expect(await store.isConfirmer({ workspaceId, userId: randomUUID() })).toBe(false);
     expect((await admin.from("amazon_ads_confirmers").insert({ workspace_id: workspaceId, user_id: randomUUID() })).error.code).toBe("23503");

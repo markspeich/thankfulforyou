@@ -83,7 +83,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const forItem = Boolean(change.itemId);
     const month = results(change);
     const inReview = (value) => (value === null ? `Default bid, ${money(change.defaultCents)}` : showValue(change.field, value));
-    const dialog = openDialog("Send this change to Amazon?", `<p><strong>${escapeHtml(change.campaign)}</strong>${forItem ? `, ${escapeHtml(change.item)}` : ""}. This changes real ad spending right away.</p>
+    const dialog = openDialog("Send this change to Amazon?", `<p><strong>${escapeHtml(change.campaign)}</strong>${forItem ? `, ${escapeHtml(change.item)}` : ""}. This changes real ad spending right away.</p>${reasonOf(change)}
       <table class="amazon-comparison"><thead><tr><th scope="col">Field</th><th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>
         <tr><th scope="row">${LABELS[change.field]}</th><td data-label="Now">${inReview(change.before)}</td><td data-label="After"><strong>${inReview(change.after)}</strong></td></tr>
         ${forItem ? "" : `<tr><th scope="row">All running budgets, per day</th><td data-label="Now">${money(change.totalBefore)}</td><td data-label="After">${money(change.totalAfter)}</td></tr>`}</tbody></table>
@@ -110,14 +110,15 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     }
   }
 
-  const waitingItem = (change) => `<li><p><strong>${escapeHtml(change.campaign)}</strong>: ${escapeHtml(summary(change))}</p><p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>
+  const reasonOf = ({ reason, preparedBy }) => (reason ? `<p class="ads-reason"><strong>${escapeHtml(preparedBy || "Reason")}:</strong> ${escapeHtml(reason)}</p>` : "");
+  const waitingItem = (change) => `<li><p><strong>${escapeHtml(change.campaign)}</strong>: ${escapeHtml(summary(change))}</p><p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>${reasonOf(change)}
     ${change.moved || change.problem ? `<p class="catalog-error">${escapeHtml(change.moved ? "This changed on Amazon since then. Discard this and make the change again." : change.problem)}</p>` : ""}
     <div class="catalog-actions">${controls.canConfirm && !change.moved && !change.problem ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${change.id}">Review and confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${change.id}">Discard</button></div></li>`;
   const logItem = (change) => {
     const [label, tone] = STATUS[change.status];
     const canUndo = change.status === "applied" && change.field !== "limit" && currentValue(change) === change.after;
     return `<li><p><strong>${escapeHtml(change.campaign || "All campaigns")}</strong>: ${escapeHtml(summary(change))} <span class="catalog-pill is-${tone}">${change.field === "limit" ? "Saved" : label}</span></p>
-      <p class="catalog-muted">${formatTime(change.confirmedAt || change.createdAt)}${change.confirmedBy || change.preparedBy ? ` by ${escapeHtml(change.confirmedBy || change.preparedBy)}` : ""}.${change.message ? ` ${escapeHtml(change.message)}` : ""}</p>
+      <p class="catalog-muted">${formatTime(change.confirmedAt || change.createdAt)}${change.confirmedBy || change.preparedBy ? ` by ${escapeHtml(change.confirmedBy || change.preparedBy)}` : ""}.${change.message ? ` ${escapeHtml(change.message)}` : ""}</p>${reasonOf(change)}
       ${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${change.id}">Change back</button>` : ""}</li>`;
   };
 

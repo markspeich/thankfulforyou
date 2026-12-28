@@ -1,5 +1,5 @@
-// Pausing, restarting, budget, and bid changes for Sponsored Products campaigns and keywords. Any member
-// prepares a change; only a confirmer sends it. Amazon has no way to check an ads change
+// Pausing, restarting, budget, and bid changes for Sponsored Products campaigns and keywords. Any member,
+// or a Claude with ads access (agentId), prepares a change; only a confirmer sends it. Amazon has no way to check an ads change
 // without making it, so the rules here are the only check before real money is affected.
 import { AmazonAdsError } from "./amazon-ads-client.js";
 import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
@@ -11,6 +11,9 @@ const MAX_CENTS = 100_000_000;
 const MIN_BID_CENTS = 2;
 const MAX_BID_CENTS = 100_000;
 const MAX_SUGGESTIONS = 25;
+const MAX_REASON = 500;
+// More than this can't be reviewed with care.
+const MAX_AGENT_WAITING = 50;
 // The hourly job asks for one ad group's suggestions this many at a time, and again after a day.
 const SUGGESTIONS_PER_REQUEST = 100;
 const SUGGESTION_FRESH_MS = 20 * 60 * 60_000;
@@ -113,11 +116,11 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       await store.startLimit({ workspaceId, limitCents: startCents });
       limitCents = await store.getLimit({ workspaceId });
     }
-    const [suggestions, canConfirm, emails] = await Promise.all([store.listSuggestions({ workspaceId, accountId: account.accountId, since: before(SUGGESTION_SHOWN_MS).toISOString() }), store.isConfirmer({ workspaceId, userId }), store.emailsFor({ userIds: changes.flatMap((change) => [change.createdBy, change.confirmedBy]) })]);
+    const [suggestions, canConfirm, names] = await Promise.all([store.listSuggestions({ workspaceId, accountId: account.accountId, since: before(SUGGESTION_SHOWN_MS).toISOString() }), store.isConfirmer({ workspaceId, userId }), store.namesFor({ workspaceId, ids: changes.flatMap((change) => [change.createdBy, change.confirmedBy]) })]);
     return {
       campaigns, bids: bids.problem ? bids : { ...bids, suggestions }, totalCents, limitCents, canConfirm,
       changes: changes.map(({ createdBy, confirmedBy, accountId, ...change }) => {
-        const view = { ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null };
+        const view = { ...change, preparedBy: names.get(createdBy) || null, confirmedBy: names.get(confirmedBy) || null };
         if (change.status !== "ready") return view;
         try {
           const item = requireItem(current, change);
@@ -186,19 +189,26 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       return { saved };
     },
     /** Saves a change for review. Nothing is sent to Amazon. */
-    async prepare({ workspaceId, userId, campaignId, itemId = null, field, value }) {
+    async prepare({ workspaceId, userId, agentId = null, campaignId, itemId = null, field, value, reason = "" }) {
       const isState = ["state", "target_state"].includes(field);
       if ((isItem(field) && (typeof itemId !== "string" || !itemId)) || (isState ? !["ENABLED", "PAUSED"].includes(value) : !isBid(field) && field !== "budget")) throw refuse(400, "Choose a change to a campaign.");
       // Null takes a keyword back to its ad group's default bid.
       if (isBid(field) && !(field === "bid" && value === null) && !(Number.isInteger(value) && value >= MIN_BID_CENTS && value <= MAX_BID_CENTS)) throw refuse(422, "Enter a bid from $0.02 to $1,000.00.");
       if (field === "budget" && !(Number.isInteger(value) && value >= MIN_BUDGET_CENTS && value <= MAX_CENTS)) throw refuse(422, "Enter a daily budget of at least $1.00.");
+      if (typeof reason !== "string" || reason.trim().length > MAX_REASON || (agentId && !reason.trim())) throw refuse(400, `Say why in \`reason\`, in at most ${MAX_REASON} characters.`);
       const current = await read(workspaceId);
       const { limitCents, ...view } = await describe({ workspaceId, userId }, current);
       const ids = { campaignId, itemId: isItem(field) ? itemId : null };
       const item = requireItem(current, { ...ids, field });
       if (item.value === value) throw refuse(422, "Amazon already has this value, so there is nothing to change.");
       assess({ current, changes: view.changes, item, field, after: value, limitCents });
-      const change = await store.addChange({ workspaceId, userId, accountId: current.account.accountId, ...ids, campaign: item.campaign.name, item: item.name, field, before: item.value, after: value });
+      if (agentId) {
+        const waiting = (await store.listChanges({ workspaceId, accountId: current.account.accountId })).filter(({ status }) => status === "ready");
+        const replaced = waiting.find((change) => change.campaignId === campaignId && change.itemId === ids.itemId && (!ids.itemId || change.field === field));
+        if (replaced && replaced.createdBy !== agentId) throw refuse(409, `Someone else's change to this ${nounFor(field)} is waiting for review. Nothing was saved.`);
+        if (!replaced && waiting.filter(({ createdBy }) => createdBy === agentId).length >= MAX_AGENT_WAITING) throw refuse(409, `${MAX_AGENT_WAITING} of your changes are waiting for review already. Discard some or wait for the review.`);
+      }
+      const change = await store.addChange({ workspaceId, userId: agentId || userId, reason: reason.trim(), accountId: current.account.accountId, ...ids, campaign: item.campaign.name, item: item.name, field, before: item.value, after: value });
       return { changeId: change.id, controls: await describe({ workspaceId, userId }, current) };
     },
     async confirm({ workspaceId, userId, id, confirmed, largeChange = false }) {
@@ -236,8 +246,9 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       await finish(status, message);
       return { changeId: id, controls: await describe({ workspaceId, userId }).catch(() => null), status, message };
     },
-    async discard({ workspaceId, userId, id }) {
-      await getWaiting({ workspaceId, id });
+    async discard({ workspaceId, userId, agentId = null, id }) {
+      const { createdBy } = await getWaiting({ workspaceId, id });
+      if (agentId && createdBy !== agentId) throw refuse(403, "You can only discard changes you prepared.");
       await store.discardChange({ workspaceId, id });
       return { changeId: id, controls: await describe({ workspaceId, userId }) };
     },

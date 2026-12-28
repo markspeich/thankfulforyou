@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createAmazonAdsClient } from "../../api/_lib/amazon-ads-client.js";
 import { parseCsv, parseReport, reportFields, reportPeriod, summarizeReport } from "../../api/_lib/amazon-ads-report.js";
 import { createAmazonAdsService } from "../../api/_lib/amazon-ads-service.js";
-import { createAmazonAdsCallbackHandler, createAmazonAdsHandler } from "../../api/_lib/amazon-ads-handler.js";
+import { hashTodoKey } from "../../api/_lib/todo-service.js";
+import { createAmazonAdsAuth, createAmazonAdsCallbackHandler, createAmazonAdsHandler } from "../../api/_lib/amazon-ads-handler.js";
 import { createScheduledAmazonAdsHandler } from "../../api/cron/refresh-amazon-ads.js";
 import { acos, filterSearchTerms } from "../../src/amazon-ads-page.js";
 import { centsFrom } from "../../src/amazon-ads-controls.js";
@@ -240,7 +241,7 @@ describe("Amazon Ads changes", () => {
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
       claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
-      expireSending: async () => {}, emailsFor: async () => new Map([["mark", "mark@example.com"]]),
+      expireSending: async () => {}, namesFor: async () => new Map([["mark", "mark@example.com"]]),
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
@@ -500,6 +501,58 @@ describe("Amazon Ads changes", () => {
     expect(controls.totalCents).toBe(1500);
     await expect(bid(changes, "k1", 90)).rejects.toThrow(/last change to this bid/);
     await bid(changes, "k2", 55);
+  });
+  it("lets a Claude's key prepare changes with a reason, but never send one", async () => {
+    const { service, updates, store } = setupChanges();
+    const agents = { aaa: { agentId: "marketing", workspaceId: "w", canPrepare: true }, bbb: { agentId: "designer", workspaceId: "w", canPrepare: false } };
+    const resolveAuth = createAmazonAdsAuth({
+      store: { findAgent: async ({ keyHash }) => Object.entries(agents).find(([key]) => hashTodoKey(`tfy_todo_${key}`) === keyHash)?.[1] || null },
+      resolveAuth: async () => ({ workspaceId: "w", userId: "mark" }),
+    });
+    const handler = createAmazonAdsHandler({ env, resolveAuth, createService: () => service });
+    const call = async (key, body, method = "POST") => {
+      const res = { setHeader() {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
+      await handler({ method, headers: { host: "app.example", authorization: `Bearer ${key}` }, body }, res);
+      return res;
+    };
+    const post = (body, key = "tfy_todo_aaa") => call(key, body);
+    const change = { action: "prepareChange", campaignId: "1", itemId: "k1", field: "bid", value: 60, reason: " 11 clicks, no orders " };
+
+    expect((await post({ action: "controls" }, "tfy_todo_wrong")).statusCode).toBe(401);
+    expect((await call("tfy_todo_bbb", undefined, "GET")).statusCode).toBe(403);
+    expect((await post(change, "tfy_todo_bbb")).statusCode).toBe(403);
+    expect((await call("tfy_todo_aaa", undefined, "GET")).body.state).toBe("connected");
+    expect((await post({ action: "controls" })).body.controls).toMatchObject({ canConfirm: false, limitCents: 1500 });
+    for (const reason of [undefined, "  ", 5, "x".repeat(501)]) expect((await post({ ...change, reason })).statusCode).toBe(400);
+
+    const { body: { change: saved } } = await post(change);
+    expect(saved).toMatchObject({ status: "ready", before: 70, after: 60, reason: "11 clicks, no orders" });
+    expect(store.rows[0].createdBy).toBe("marketing");
+    for (const action of ["confirmChange", "setLimit", "refresh", "check", "connect", "selectAccount", "suggestBids", "toString", undefined]) {
+      expect((await post({ action, id: saved.id, confirmed: true, limitCents: 9900, currentCents: 1500, accountId: "a1" })).statusCode).toBe(403);
+    }
+    expect(updates).toEqual([]);
+
+    // It replaces and takes back its own changes, not a person's.
+    expect((await post({ ...change, value: 65 })).body.change.after).toBe(65);
+    const { body: { changeId } } = await post({ ...change, value: 80 }, "session");
+    const refused = await post(change);
+    expect(refused).toMatchObject({ statusCode: 409, body: { error: expect.stringContaining("Someone else's") } });
+    expect((await post({ action: "discardChange", id: changeId })).statusCode).toBe(403);
+    const own = (await post({ ...change, itemId: "k2" })).body.change;
+    expect((await post({ action: "discardChange", id: own.id })).body.change.status).toBe("discarded");
+    // A person can confirm what it prepared.
+    const budget = (await post({ action: "prepareChange", campaignId: "1", field: "budget", value: 900, reason: "Spends without sales" })).body.change;
+    expect((await post({ action: "confirmChange", id: budget.id, confirmed: true }, "session")).body.controls.changes[0]).toMatchObject({ id: budget.id, status: "applied" });
+    expect(updates).toHaveLength(1);
+  });
+  it("stops a Claude from piling up more changes than a person can review", async () => {
+    const targets = Array.from({ length: 51 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
+    const { changes } = setupChanges({ targets });
+    const add = (index, value = 60) => changes.prepare({ workspaceId: "w", userId: null, agentId: "marketing", campaignId: "1", itemId: `k${index}`, field: "bid", value, reason: "Test" });
+    for (let index = 0; index < 50; index += 1) await add(index);
+    await expect(add(50)).rejects.toThrow(/50 of your changes/);
+    await add(0, 65);
   });
   it("sends nothing when the bid changed on Amazon after the review", async () => {
     const targets = [adsTarget("k1", "g1", 0.7)];

@@ -3,7 +3,9 @@ import { AmazonAdsError } from "./amazon-ads-client.js";
 import { createAmazonAdsService } from "./amazon-ads-service.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { openEtsyOAuthState, readEtsyTokenEncryptionKey, sealEtsyOAuthState } from "./etsy-token-crypto.js";
-import { resolveProductionBatchAuth } from "./production-batch-auth.js";
+import { readBearerToken, resolveProductionBatchAuth } from "./production-batch-auth.js";
+import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
+import { hashTodoKey, TODO_KEY_PREFIX } from "./todo-service.js";
 
 const CALLBACK_PATH = "/api/amazon-ads-callback";
 const COOKIE = "amazon_ads_oauth";
@@ -18,6 +20,27 @@ const CHANGE_ACTIONS = {
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
   setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),
 };
+
+// All a Claude's key can do besides reading the results. Sending a change to Amazon, the daily limit,
+// and the connection are not here, so a key can never reach them.
+const onlyChange = ({ changeId, controls }) => ({ change: controls.changes.find(({ id }) => id === changeId) });
+const AGENT_ACTIONS = {
+  controls: CHANGE_ACTIONS.controls,
+  prepareChange: async (changes, who, { campaignId, itemId, field, value, reason }) => onlyChange(await changes.prepare({ ...who, campaignId, itemId, field, value, reason })),
+  discardChange: async (changes, who, body) => onlyChange(await CHANGE_ACTIONS.discardChange(changes, who, body)),
+};
+
+/** People sign in as usual. A Claude uses its To-Do key, once it has access to the ads. */
+export function createAmazonAdsAuth({ store = null, resolveAuth = resolveProductionBatchAuth } = {}) {
+  return async (req) => {
+    const token = readBearerToken(req);
+    if (!token?.startsWith(TODO_KEY_PREFIX)) return resolveAuth(req);
+    const agent = await (store || createAmazonAdsChangeStore()).findAgent({ keyHash: hashTodoKey(token) });
+    if (!agent) throw new AmazonAdsError("This key is not valid.", { statusCode: 401 });
+    if (!agent.canPrepare) throw new AmazonAdsError("This key has no access to Amazon Ads.", { statusCode: 403 });
+    return { workspaceId: agent.workspaceId, userId: null, agentId: agent.agentId };
+  };
+}
 
 // Amazon only returns to addresses registered with the app, so a wrong host fails there.
 export function amazonAdsRedirectUri(req, env = process.env) {
@@ -35,17 +58,22 @@ function readBody(req) {
   return body;
 }
 
-export function createAmazonAdsHandler({ env = process.env, resolveAuth = resolveProductionBatchAuth, createService = createAmazonAdsService, readKey = readEtsyTokenEncryptionKey, now = () => Date.now() } = {}) {
+export function createAmazonAdsHandler({ env = process.env, resolveAuth = createAmazonAdsAuth(), createService = createAmazonAdsService, readKey = readEtsyTokenEncryptionKey, now = () => Date.now() } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
       if (!["GET", "POST"].includes(req.method)) { res.setHeader("Allow", "GET, POST"); return res.status(405).json({ error: "Method not allowed." }); }
-      const { workspaceId, userId } = await resolveAuth(req);
+      const { workspaceId, userId, agentId = null } = await resolveAuth(req);
       const service = createService();
       const redirectUri = amazonAdsRedirectUri(req, env);
       const answer = (view) => res.status(200).json({ ...view, ...(view.state === "not_configured" ? { returnUrl: redirectUri } : {}) });
       if (req.method === "GET") return answer(await service.describe({ workspaceId }));
       const body = readBody(req);
+      if (agentId) {
+        const action = Object.hasOwn(AGENT_ACTIONS, body.action) ? AGENT_ACTIONS[body.action] : null;
+        if (!action) throw new AmazonAdsError("This key can only read the ads and prepare or discard its own changes. A person confirms changes in the app.", { statusCode: 403 });
+        return res.status(200).json(await action(service.changes(), { workspaceId, userId, agentId }, body));
+      }
       if (body.action === "refresh") return answer(await service.start({ workspaceId }));
       if (body.action === "check") return answer(await service.collect({ workspaceId }));
       const change = CHANGE_ACTIONS[body.action];
