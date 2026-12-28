@@ -1,4 +1,4 @@
-import { NOT_FOUND_WORKSPACE, readAppRouteFromPathname } from "./app-routes.js";
+import { AMAZON_ADS_PAGES, NOT_FOUND_WORKSPACE, readAmazonAdsPage, readAppRouteFromPathname } from "./app-routes.js";
 
 const APP_ORIGIN = "https://app.thankfulforyou.net";
 const TITLE_LENGTH = 60;
@@ -23,6 +23,7 @@ function appLinkName(url, items) {
   if (workspace === "todo" && /^[1-9]\d{0,8}$/.test(itemId)) return itemName(Number(itemId), items);
   if (workspace === "listings" && itemId.startsWith("amazon:")) return `Amazon listing ${itemId.slice("amazon:".length)}`;
   if (workspace === "listings" && itemId !== "drafts") return "Listing draft";
+  if (workspace === "amazonAds" && readAmazonAdsPage(itemId)) return `Amazon Ads: ${AMAZON_ADS_PAGES[itemId]}`;
   return RECORD_NAMES[workspace] || PAGE_NAMES[workspace] || "";
 }
 /** Leaves out punctuation that ends the sentence. A closing bracket stays when the address opened it. */

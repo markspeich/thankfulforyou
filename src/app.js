@@ -191,6 +191,7 @@ import {
   DEFAULT_WORKSPACE,
   NOT_FOUND_WORKSPACE,
   buildAppPath as buildRoutePath,
+  readAmazonAdsPage,
   readAppRouteFromPathname,
 } from "./app-routes.js";
 import { createAlertsPage } from "./alerts-page.js";
@@ -299,7 +300,7 @@ const alertsWorkspaceButton = document.querySelector("#alertsWorkspaceButton");
 const todoWorkspaceButton = document.querySelector("#todoWorkspaceButton");
 const mobileAlertsButton = document.querySelector("#mobileAlertsButton");
 const listingsWorkspaceButton = document.querySelector("#listingsWorkspaceButton");
-const amazonAdsWorkspaceButton = document.querySelector("#amazonAdsWorkspaceButton");
+const amazonAdsPageButtons = document.querySelectorAll("#workspaceNav [data-ads-page]");
 const printedBatchWorkspaceButton = document.querySelector("#printedBatchWorkspaceButton");
 const productionBatchLogoutButton = document.querySelector("#productionBatchLogoutButton");
 const navCollapseButton = document.querySelector("#navCollapseButton");
@@ -786,6 +787,8 @@ const listingsWorkspaceController = listingsWorkspace ? createListingsPage({
 }) : null;
 const amazonAdsWorkspaceController = amazonAdsWorkspace ? createAmazonAdsPage({
   root: amazonAdsWorkspace,
+  onPage(page) { setActiveWorkspace("amazonAds", { routeItemId: page }); },
+  onWaiting: renderAdChangesIndicator,
   getAccessToken: () => productionBatchAccessToken,
   onAccessToken(token) { productionBatchAccessToken = token; },
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
@@ -921,7 +924,7 @@ function applyRouteSelection(route, options = {}) {
   const workspace = route?.workspace || DEFAULT_WORKSPACE;
   const itemId = route?.itemId || null;
 
-  applyRouteWorkspace({ workspace }, { updateRoute: false, ...(workspace === "listings" ? { routeItemId: itemId } : {}) });
+  applyRouteWorkspace({ workspace }, { updateRoute: false, ...(["listings", "amazonAds"].includes(workspace) ? { routeItemId: itemId } : {}) });
 
   if (workspace === NOT_FOUND_WORKSPACE) {
     renderNotFoundRoute(route);
@@ -1017,8 +1020,9 @@ function applyRouteSelection(route, options = {}) {
   }
 
   if (workspace === "amazonAds") {
-    void amazonAdsWorkspaceController?.open();
-    writeAppRoute({ replace: replaceRoute, workspace, itemId: null });
+    const page = readAmazonAdsPage(itemId);
+    void amazonAdsWorkspaceController?.open(page);
+    writeAppRoute({ replace: replaceRoute || page !== (itemId || ""), workspace, itemId: page });
   }
 
   if (workspace === "printedBatch") {
@@ -13224,6 +13228,7 @@ async function deleteSelectedFixedDesign() {
 function setActiveWorkspace(workspace, options = {}) {
   const { updateRoute = true, replaceRoute = false } = options;
   const hasRouteItemId = Object.prototype.hasOwnProperty.call(options, "routeItemId");
+  const amazonAdsPage = readAmazonAdsPage(hasRouteItemId ? options.routeItemId : readAppRoute().itemId);
   activeWorkspace = ["orders", "databaseOrders", "dashboard", "alerts", "todo", "printedBatch", "presets", "fonts", "fixedDesigns", "sizeGuides", "listings", "amazonAds", NOT_FOUND_WORKSPACE].includes(workspace) ? workspace : DEFAULT_WORKSPACE;
   appShell.dataset.workspace = activeWorkspace;
   ordersWorkspace.hidden = activeWorkspace !== "orders";
@@ -13251,7 +13256,11 @@ function setActiveWorkspace(workspace, options = {}) {
   listingsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "listings");
   alertsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "alerts");
   todoWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "todo");
-  amazonAdsWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "amazonAds");
+  for (const button of amazonAdsPageButtons) {
+    const isActive = activeWorkspace === "amazonAds" && button.dataset.adsPage === amazonAdsPage;
+    button.classList.toggle("is-active", isActive);
+    button.setAttribute("aria-pressed", String(isActive));
+  }
   printedBatchWorkspaceButton?.classList.toggle("is-active", activeWorkspace === "printedBatch");
   printedBatchWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "printedBatch"));
   orderWorkspaceButton.setAttribute("aria-pressed", String(activeWorkspace === "orders"));
@@ -13264,7 +13273,6 @@ function setActiveWorkspace(workspace, options = {}) {
   listingsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "listings"));
   alertsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "alerts"));
   todoWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "todo"));
-  amazonAdsWorkspaceButton?.setAttribute("aria-pressed", String(activeWorkspace === "amazonAds"));
   updateMobileNavCurrentLabel();
   setMobileNavOpen(false);
   if (activeWorkspace === "presets") {
@@ -13303,7 +13311,7 @@ function setActiveWorkspace(workspace, options = {}) {
     else void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
   }
   if (activeWorkspace === "amazonAds" && productionBatchAccessToken) {
-    void amazonAdsWorkspaceController?.open();
+    void amazonAdsWorkspaceController?.open(amazonAdsPage);
   } else {
     amazonAdsWorkspaceController?.close();
   }
@@ -13474,6 +13482,15 @@ function renderTodoIndicator(count) {
     badge.textContent = count > 99 ? "99+" : String(count);
   }
   todoWorkspaceButton?.setAttribute("aria-label", count ? `To-Do, ${count} for you` : "To-Do");
+}
+
+/** Ad changes that wait for a review. The number is only known while an Amazon Ads page is open. */
+function renderAdChangesIndicator(count) {
+  const badge = document.querySelector("[data-ads-badge]");
+  if (!badge) return;
+  badge.hidden = !count;
+  badge.textContent = count > 99 ? "99+" : String(count);
+  badge.closest("button").setAttribute("aria-label", count ? `Ad changes, ${count} waiting` : "Ad changes");
 }
 
 function renderAlertIndicators(count) {
@@ -16475,9 +16492,11 @@ window.setInterval(refreshStaleAlerts, ALERTS_MAX_AGE_MS);
 todoWorkspaceButton?.addEventListener("click", () => {
   setActiveWorkspace("todo", { routeItemId: null });
 });
-amazonAdsWorkspaceButton?.addEventListener("click", () => {
-  setActiveWorkspace("amazonAds", { routeItemId: null });
-});
+for (const button of amazonAdsPageButtons) {
+  button.addEventListener("click", () => {
+    setActiveWorkspace("amazonAds", { routeItemId: button.dataset.adsPage });
+  });
+}
 printedBatchWorkspaceButton?.addEventListener("click", () => {
   setActiveWorkspace("printedBatch", { routeItemId: null });
 });

@@ -3074,7 +3074,7 @@ test("uses a compact top bar and slide-out navigation drawer on mobile viewports
   await expect(mobileClose).toBeFocused();
   await expect(drawer.locator("#navAcrylicHeading")).toBeVisible();
   await expect(drawer.locator("#navPrintedHeading")).toBeVisible();
-  await expect(drawer.locator("#navToolsHeading")).toBeVisible();
+  await expect(drawer.locator("#navAmazonAdsHeading")).toBeVisible();
 
   // Verify the drawer slides fully onscreen and every visible nav item fits within the drawer width without clipping.
   await expect.poll(async () => (await drawer.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0);

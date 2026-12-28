@@ -16,6 +16,14 @@ export const WORKSPACE_ROUTE_SEGMENTS = Object.freeze({
   amazonAds: "amazon-ads",
 });
 
+/** The pages of the Amazon Ads section, by the part of the address after /amazon-ads. */
+export const AMAZON_ADS_PAGES = Object.freeze({ "": "Campaigns", "search-terms": "Search terms", sales: "Sales by listing", changes: "Ad changes" });
+
+/** The name of an Amazon Ads page as its address has it. An address that is not known opens Campaigns. */
+export function readAmazonAdsPage(itemId) {
+  return Object.hasOwn(AMAZON_ADS_PAGES, itemId || "") ? itemId || "" : "";
+}
+
 export const WORKSPACE_BY_ROUTE_SEGMENT = Object.freeze(
   Object.fromEntries(Object.entries(WORKSPACE_ROUTE_SEGMENTS).map(([workspace, segment]) => [segment, workspace])),
 );

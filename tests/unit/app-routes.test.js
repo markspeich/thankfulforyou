@@ -4,6 +4,7 @@ import {
   DEFAULT_WORKSPACE,
   NOT_FOUND_WORKSPACE,
   buildAppPath,
+  readAmazonAdsPage,
   readAppRouteFromPathname,
 } from "../../src/app-routes.js";
 
@@ -22,6 +23,12 @@ describe("app route helpers", () => {
       itemId: null,
       missingPath: null,
     });
+  });
+
+  it("keeps old Amazon Ads links on Campaigns and opens the other pages by address", () => {
+    const page = (path) => readAmazonAdsPage(readAppRouteFromPathname(path).itemId);
+    expect(["/amazon-ads", "/amazon-ads/changes", "/amazon-ads/search-terms", "/amazon-ads/sales", "/amazon-ads/constructor"].map(page)).toEqual(["", "changes", "search-terms", "sales", ""]);
+    expect(buildAppPath("amazonAds", "")).toBe("/amazon-ads");
   });
 
   it("builds a bookmarkable path for fixed designs", () => {

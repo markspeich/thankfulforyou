@@ -304,6 +304,37 @@ select {
   border-radius: 0 7px 7px 0;
 }
 
+.workspace-nav-icon-search::before {
+  left: 2px;
+  top: 2px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.workspace-nav-icon-search::after {
+  left: 11px;
+  top: 12px;
+  width: 6px;
+  height: 2px;
+  background: currentColor;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.workspace-nav-icon-changes::before {
+  inset: 2px 1px 9px;
+  background: currentColor;
+  clip-path: polygon(0 36%, 62% 36%, 62% 0, 100% 50%, 62% 100%, 62% 64%, 0 64%);
+}
+
+.workspace-nav-icon-changes::after {
+  inset: 9px 1px 2px;
+  background: currentColor;
+  clip-path: polygon(100% 36%, 38% 36%, 38% 0, 0 50%, 38% 100%, 38% 64%, 100% 64%);
+}
+
 .workspace-nav-icon-alerts::before {
   inset: 1px 3px 4px;
   background: currentColor;
@@ -6640,6 +6671,10 @@ img.database-order-row-thumbnail {
 .ads-tiles dt { color: var(--muted); font-size: 0.85rem; }
 .ads-tiles dd { margin: 4px 0 0; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ads-tiles dd.catalog-muted { font-size: 0.8rem; font-weight: 400; }
+.ads-view h1:focus, [data-ads-waiting]:focus { outline: none; }
+.ads-waiting-notice { margin: 0; padding: 12px 16px; border-left: 4px solid #007b78; }
+.ads-view :is(.ads-waiting-notice, .ads-limit, .ads-picked) a { color: #006764; font-weight: 700; }
+.ads-term-campaigns { flex: 1 0 100%; }
 .ads-limit { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: -4px; padding: 0 16px 14px; font-size: 0.88rem; }
 .ads-limit p { margin: 0; }
 .ads-view .ads-limit .catalog-actions { margin-top: 0; }

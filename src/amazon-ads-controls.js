@@ -1,4 +1,4 @@
-// Pausing, restarting, budget, and bid changes on the Amazon Ads page: the buttons, the
+// Pausing, restarting, budget, and bid changes on the Amazon Ads pages: the buttons, the
 // review before anything is sent, the daily limit, and the change log.
 
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -90,6 +90,8 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   let failure = "";
   let message = "";
 
+  /** Moves the keyboard to a part of the page. The waiting list and the log are only on Ad changes, so elsewhere it goes to the notice about waiting changes or the page's name. */
+  const focusOn = (selector) => (view.querySelector(selector) || view.querySelector("[data-ads-notice] a") || view.querySelector("h1"))?.focus({ preventScroll: true });
   const find = (id) => controls?.campaigns.find((campaign) => campaign.id === id);
   const findTarget = (id) => controls?.bids?.targets?.find((target) => target.id === id);
   const findProduct = (id) => (Array.isArray(controls?.products) ? controls.products.find((product) => product.id === id) : undefined);
@@ -123,7 +125,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     root.insertAdjacentHTML("beforeend", `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog ads-dialog" aria-labelledby="ads-dialog-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="ads-dialog-title">${escapeHtml(title)}</h2><button type="button" class="listings-error-dialog-close" data-dialog-cancel aria-label="Close">&#215;</button></header>${content}
       <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-dialog-cancel>Not now</button><button type="submit" class="catalog-button is-primary">${submitLabel}</button></div></form></dialog>`);
     const dialog = root.querySelector(".ads-dialog");
-    const close = ({ focus = true } = {}) => { dialog.close(); dialog.remove(); if (focus) view.querySelector(returnFocus)?.focus({ preventScroll: true }); };
+    const close = ({ focus = true } = {}) => { dialog.close(); dialog.remove(); if (focus) focusOn(returnFocus); };
     dialog.querySelectorAll("[data-dialog-cancel]").forEach((button) => button.addEventListener("click", () => close()));
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
     dialog.querySelector("form").addEventListener("submit", (event) => { event.preventDefault(); if (!dialog.querySelector('[type="submit"]').disabled) void onSubmit(dialog, close); });
@@ -385,7 +387,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       return `${name}: ${entry.status === "unknown" ? "it is not clear whether Amazon made it. " : entry.status === "ready" ? "not sent, and still waiting. " : "not made. "}${entry.message || ""}`.trim();
     });
     if (bad.length || unsent) showError(new Error([bad.length ? `${good.length} of ${ids.length} changes were sent. ${shown.join(" ")}${bad.length > shown.length ? ` ${count(bad.length - shown.length, "more change")} had a problem. The change log has the details.` : ""}` : "", unsent ? `${unsent === 1 ? "1 more was" : `${unsent} more were`} not sent, because ${controls.limits?.isStopped ? "sending was stopped" : "Amazon stopped answering"}. They are still waiting.` : ""].filter(Boolean).join(" ")), "Unable to send every change.");
-    else view.querySelector("[data-ads-log]")?.focus({ preventScroll: true });
+    else focusOn("[data-ads-log]");
   }
   /** The name and dates of a campaign. What was changed goes to a review. */
   function openCampaign(campaign) {
@@ -436,7 +438,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     openDialog(`Discard ${ids.length} changes?`, "<p>They leave the waiting list and nothing changes on Amazon. The change log keeps them as discarded.</p>", `Discard all ${ids.length}`, '[data-ads-action="discard-all"]', async (_, close) => {
       close({ focus: false });
       const result = await run({ title: "Discarding Changes", description: "Removing these changes from the waiting list. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to discard the changes.", focus: '[data-ads-action="discard-all"]' }, { action: "discardChanges", ids });
-      if (result) { take(result); message = ""; render(); view.querySelector("[data-ads-log]")?.focus({ preventScroll: true }); }
+      if (result) { take(result); message = ""; render(); focusOn("[data-ads-log]"); }
     });
   }
 
@@ -447,7 +449,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     take(result);
     message = `${count(result.saved, "old value")} waiting for your review.`;
     render();
-    view.querySelector("[data-ads-waiting]")?.focus();
+    focusOn("[data-ads-waiting]");
     const problems = [...new Set(result.results.map(({ problem }) => problem).filter(Boolean))];
     if (problems.length) showError(new Error(`${count(result.refused, "change")} can't be changed back. ${problems.slice(0, 3).join(" ")}`), "Unable to change everything back.");
   }
@@ -460,7 +462,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       message = "";
       render();
       if (!result.controls) await reload();
-      view.querySelector(`[data-ads-action="${isStopped ? "allow" : "stop"}"]`)?.focus({ preventScroll: true });
+      focusOn(`[data-ads-action="${isStopped ? "allow" : "stop"}"]`);
     });
   }
   function openLimits() {
@@ -484,7 +486,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       if (LIMIT_INPUTS.every(({ name }) => values[name] === current[name])) { close(); return; }
       close({ focus: false });
       const result = await run({ title: "Saving Limits", description: "Saving your limits. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to save the limits.", focus: '[data-ads-action="limit"]' }, { action: "setLimits", values, current });
-      if (result) { take(result); message = ""; render(); view.querySelector('[data-ads-action="limit"]')?.focus({ preventScroll: true }); }
+      if (result) { take(result); message = ""; render(); focusOn('[data-ads-action="limit"]'); }
     });
     dialog.querySelector("input").select();
   }
@@ -552,17 +554,35 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
         `<td role="cell" class="ads-row-actions"><span>${edit}<button type="button" class="catalog-button" data-ads-action="state" data-campaign="${escapeHtml(id)}" aria-label="${campaign.state === "ENABLED" ? "Pause" : "Restart"} ${name}">${campaign.state === "ENABLED" ? "Pause" : "Restart"}</button></span></td>`];
     },
     stateLabel(id) { const campaign = find(id); return campaign ? ` · ${campaign.ended ? "Ended" : campaign.state !== "ENABLED" ? "Paused" : campaign.startDate > pacificToday() ? `Starts ${formatDay(campaign.startDate)}` : "Running"}${campaign.endDate && !campaign.ended ? ` · Ends ${formatDay(campaign.endDate)}` : ""}` : ""; },
-    banner() {
+    /** Drops the message about the last change, which does not belong on another page. */
+    clearMessage() { message = ""; },
+    waitingCount: () => waiting().length,
+    /** What to know before changing anything. */
+    notices() {
       if (failure) return `<div class="catalog-notices" role="alert"><p>Budgets and campaign status could not be read, so ads can't be changed right now. ${escapeHtml(failure)}</p><button type="button" class="catalog-button" data-ads-action="retry">Try again</button></div>`;
-      const changes = waiting();
       const stopped = controls?.limits?.isStopped ? `<div class="catalog-notices" role="alert"><p>Sending ad changes is stopped. Nothing goes to Amazon from this app. Your ads keep running as they are.</p>${controls.canConfirm ? '<button type="button" class="catalog-button" data-ads-action="allow">Allow changes again</button>' : ""}</div>` : "";
-      return `${stopped}${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}${changes.length ? waitingCard(changes) : ""}`;
+      return `${stopped}${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}`;
     },
-    limit() {
-      if (!controls) return failure ? "" : '<p class="ads-intro" role="status">Reading budgets from Amazon...</p>';
+    /** The waiting changes, in full. */
+    waiting() {
+      if (!controls) return failure ? "" : '<p class="catalog-empty" role="status">Reading ad changes from Amazon...</p>';
+      const changes = waiting();
+      return changes.length ? waitingCard(changes) : '<section class="catalog-card catalog-section" data-ads-waiting tabindex="-1"><h2>No changes waiting</h2><p class="catalog-muted">Changes that need a review before they go to Amazon show here.</p></section>';
+    },
+    /** One line about the waiting changes, for the other pages. */
+    waitingNotice() {
+      const number = waiting().length;
+      return number ? `<p class="catalog-card ads-waiting-notice" data-ads-notice><strong>${number === 1 ? "1 ad change is waiting." : `${number} ad changes are waiting.`}</strong> <a href="/amazon-ads/changes" data-ads-link="changes">${controls.canConfirm ? "Review" : "See"} ${number === 1 ? "it" : "them"}</a></p>` : "";
+    },
+    /** The daily limit. Its buttons are on Ad changes, and the campaigns only show it. */
+    limit({ hasButtons = false } = {}) {
+      if (!controls) return failure || hasButtons ? "" : '<p class="ads-intro" role="status">Reading budgets from Amazon...</p>';
       const { maxBidCents, maxBudgetCents, maxIncreasePercent, isStopped } = controls.limits || {};
       const more = [maxBidCents && ["Highest bid", money(maxBidCents)], maxBudgetCents && ["Highest budget for one campaign", money(maxBudgetCents)], maxIncreasePercent && ["Largest increase", `${maxIncreasePercent}%`]].filter(Boolean);
-      return `<div class="ads-limit"><p>Running campaigns can use <strong>${money(controls.totalCents)}</strong> a day.${controls.limitCents ? ` Your limit is <strong>${money(controls.limitCents)}</strong>.` : ""}${more.map(([label, value]) => ` ${label}: <strong>${value}</strong>.`).join("")}</p>${controls.canConfirm && controls.limitCents ? `<div class="catalog-actions"><button type="button" class="catalog-button" data-ads-action="limit">Change limits</button>${isStopped ? "" : '<button type="button" class="catalog-button" data-ads-action="stop">Stop all changes</button>'}</div>` : ""}</div>`;
+      const canChange = controls.canConfirm && controls.limitCents;
+      const actions = !canChange ? "" : hasButtons ? `<div class="catalog-actions"><button type="button" class="catalog-button" data-ads-action="limit">Change limits</button>${isStopped ? "" : '<button type="button" class="catalog-button" data-ads-action="stop">Stop all changes</button>'}</div>` : '<a href="/amazon-ads/changes" data-ads-link="changes">Change limits or stop all changes</a>';
+      const text = `<div class="ads-limit"><p>Running campaigns can use <strong>${money(controls.totalCents)}</strong> a day.${controls.limitCents ? ` Your limit is <strong>${money(controls.limitCents)}</strong>.` : ""}${more.map(([label, value]) => ` ${label}: <strong>${value}</strong>.`).join("")}</p>${actions}</div>`;
+      return hasButtons ? `<section class="catalog-card"><h2 class="ads-heading">Limits</h2>${text}</section>` : text;
     },
     log() {
       if (!controls) return "";
@@ -614,7 +634,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       if (action === "discard-all") openDiscardAll();
       if (action === "discard") {
         const result = await run({ title: "Discarding Change", description: "Removing this change from the waiting list. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to discard the change.", focus: "[data-ads-log]" }, { action: "discardChange", id: changeId });
-        if (result) { take(result); message = ""; render(); view.querySelector("[data-ads-log]")?.focus({ preventScroll: true }); }
+        if (result) { take(result); message = ""; render(); focusOn("[data-ads-log]"); }
       }
       if (action === "limit") openLimits();
     },

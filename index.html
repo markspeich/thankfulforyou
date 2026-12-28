@@ -113,6 +113,10 @@
           <span class="workspace-nav-icon workspace-nav-icon-database-orders" aria-hidden="true"></span>
           <span class="workspace-nav-label">Orders</span>
         </button>
+        <button id="listingsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Listings">
+          <span class="workspace-nav-icon workspace-nav-icon-presets" aria-hidden="true"></span>
+          <span class="workspace-nav-label">Listings</span>
+        </button>
         <button id="alertsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Alerts">
           <span class="workspace-nav-icon workspace-nav-icon-alerts" aria-hidden="true"></span>
           <span class="workspace-nav-label">Alerts</span>
@@ -183,15 +187,24 @@
             <span class="workspace-nav-label">3D Printed Batch</span>
           </button>
         </div>
-        <div class="workspace-nav-group" role="group" aria-labelledby="navToolsHeading">
-          <p id="navToolsHeading" class="workspace-nav-heading">Tools</p>
-          <button id="listingsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Listings">
-            <span class="workspace-nav-icon workspace-nav-icon-presets" aria-hidden="true"></span>
-            <span class="workspace-nav-label">Listings</span>
-          </button>
-          <button id="amazonAdsWorkspaceButton" class="workspace-nav-item" type="button" aria-label="Amazon Ads">
+        <div class="workspace-nav-group" role="group" aria-labelledby="navAmazonAdsHeading">
+          <p id="navAmazonAdsHeading" class="workspace-nav-heading">Amazon Ads</p>
+          <button class="workspace-nav-item" type="button" data-ads-page="" aria-label="Campaigns">
             <span class="workspace-nav-icon workspace-nav-icon-ads" aria-hidden="true"></span>
-            <span class="workspace-nav-label">Amazon Ads</span>
+            <span class="workspace-nav-label">Campaigns</span>
+          </button>
+          <button class="workspace-nav-item" type="button" data-ads-page="search-terms" aria-label="Search terms">
+            <span class="workspace-nav-icon workspace-nav-icon-search" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Search terms</span>
+          </button>
+          <button class="workspace-nav-item" type="button" data-ads-page="sales" aria-label="Sales by listing">
+            <span class="workspace-nav-icon workspace-nav-icon-dashboard" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Sales by listing</span>
+          </button>
+          <button class="workspace-nav-item" type="button" data-ads-page="changes" aria-label="Ad changes">
+            <span class="workspace-nav-icon workspace-nav-icon-changes" aria-hidden="true"></span>
+            <span class="workspace-nav-label">Ad changes</span>
+            <span class="alerts-badge" data-ads-badge aria-hidden="true" hidden></span>
           </button>
         </div>
         <div class="workspace-nav-spacer" aria-hidden="true"></div>
