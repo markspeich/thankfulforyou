@@ -101,7 +101,8 @@ export function createAmazonAdsHandler({ env = process.env, resolveAuth = create
       if (body.action === "refresh") return answer(await service.start({ workspaceId }));
       if (body.action === "check") return answer(await service.collect({ workspaceId }));
       const change = CHANGE_ACTIONS[body.action];
-      if (change) return res.status(200).json(await change(service.changes(), { workspaceId, userId }, body));
+      // The page compares versions, because a tab that stays open keeps the code it was opened with.
+      if (change) return res.status(200).json({ ...await change(service.changes(), { workspaceId, userId }, body), appVersion: env.VERCEL_GIT_COMMIT_SHA || null });
       if (body.action === "selectAccount") return answer(await service.selectAccount({ workspaceId, accountId: body.accountId }));
       if (body.action === "connect") {
         if (!service.configured()) throw new AmazonAdsError("Amazon Ads is not set up yet.", { statusCode: 409 });

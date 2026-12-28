@@ -588,7 +588,7 @@ test("says which changes were not made when Amazon stops answering", async ({ pa
   await dismiss(page);
   await page.getByRole("button", { name: "Review and confirm all" }).click();
   await page.getByRole("button", { name: "Confirm and send all 3" }).click();
-  await expect(page.getByRole("dialog")).toContainText("1 change was not made, or the result is unknown. Amazon Ads did not respond. 1 more was not sent");
+  await expect(page.getByRole("dialog")).toContainText("1 of 3 changes were sent. Teacher badge reels, badge holder, Bid: it is not clear whether Amazon made it. Amazon Ads did not respond. 1 more was not sent");
   await page.keyboard.press("Escape");
   await expect(page.getByText("1 of 3 changes sent.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
@@ -716,4 +716,27 @@ test("shows the newer kinds of changes, and changes a confirmed list back", asyn
   await dismiss(page);
   await expect(page.getByText("1 old value waiting for your review.")).toBeVisible();
   expect(posts).toEqual([{ action: "undoBatch", batchId: "00000000-0000-4000-8000-000000000001" }]);
+});
+
+test("says why one change was refused, and asks for a reload after an update", async ({ page }) => {
+  const waiting = [change({ id: "a", field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55 }), change({ id: "b" })];
+  let appVersion = "one";
+  await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: controls({ changes: waiting }), appVersion } }),
+    confirmChanges: (route) => route.fulfill({ json: { results: [{ id: "a", status: "applied" }, { id: "b", status: "failed", message: "Another ad change is being sent." }], stopped: false, appVersion, controls: controls({ changes: [{ ...waiting[0], status: "applied" }, waiting[1]] }) } }),
+  });
+  await dismiss(page);
+  await expect(page.getByText("2 changes waiting")).toBeVisible();
+  await expect(page.getByText("The app was updated")).toHaveCount(0);
+  await page.getByRole("button", { name: "Review and confirm all" }).click();
+  await page.getByRole("button", { name: "Confirm and send all 2" }).click();
+  await expect(page.getByRole("dialog")).toContainText("1 of 2 changes were sent. Teacher badge reels, Status: not sent, and still waiting. Another ad change is being sent.");
+  await dismiss(page);
+  appVersion = "two";
+  await page.getByRole("button", { name: "Refresh the page" }).click();
+  await expect(page.getByText("The app was updated after you opened this page.")).toBeVisible();
+  await page.getByRole("button", { name: "Reload the page" }).click();
+  await dismiss(page);
+  await expect(page.getByText("2 changes waiting")).toBeVisible();
+  await expect(page.getByText("The app was updated")).toHaveCount(0);
 });

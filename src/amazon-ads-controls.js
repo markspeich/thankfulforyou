@@ -338,14 +338,24 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       if (result.stopped) break;
     }
     // The newest reading knows more than the answer to each send.
-    const settled = answers.map((answer) => ({ ...answer, ...(controls.changes.find((entry) => entry.id === answer.id) || {}) }));
+    const settled = answers.map((answer) => {
+      const change = controls.changes.find((entry) => entry.id === answer.id) || {};
+      // A change that was refused before it was sent keeps waiting, so only the answer has the reason.
+      return { ...answer, ...change, message: change.message || answer.message };
+    });
     const good = settled.filter(({ status }) => ["applied", "accepted"].includes(status));
     const showing = settled.filter(({ status }) => status === "applied").length;
     const bad = settled.filter((entry) => !good.includes(entry));
     const unsent = ids.length - answers.length;
     message = `${good.length} of ${ids.length} changes sent.${showing < good.length ? ` Amazon does not show ${good.length - showing} of them yet. Refresh the page in a few minutes to check.` : ""}`;
     render();
-    if (bad.length || unsent) showError(new Error([bad.length ? `${bad.length === 1 ? "1 change was" : `${bad.length} changes were`} not made, or the result is unknown. ${[...new Set(bad.map((entry) => entry.message).filter(Boolean))].slice(0, 3).join(" ")}` : "", unsent ? `${unsent === 1 ? "1 more was" : `${unsent} more were`} not sent, because ${controls.limits?.isStopped ? "sending was stopped" : "Amazon stopped answering"}. They are still waiting.` : ""].filter(Boolean).join(" ")), "Unable to send every change.");
+    // Each one by name, with its own reason.
+    const shown = bad.slice(0, 5).map((entry) => {
+      const { target } = entry.field ? aboutOf(entry) : {};
+      const name = entry.field ? [entry.campaign, target?.name, labelOf(entry)].filter(Boolean).join(", ") : "A change";
+      return `${name}: ${entry.status === "unknown" ? "it is not clear whether Amazon made it. " : entry.status === "ready" ? "not sent, and still waiting. " : "not made. "}${entry.message || ""}`.trim();
+    });
+    if (bad.length || unsent) showError(new Error([bad.length ? `${good.length} of ${ids.length} changes were sent. ${shown.join(" ")}${bad.length > shown.length ? ` ${count(bad.length - shown.length, "more change")} had a problem. The change log has the details.` : ""}` : "", unsent ? `${unsent === 1 ? "1 more was" : `${unsent} more were`} not sent, because ${controls.limits?.isStopped ? "sending was stopped" : "Amazon stopped answering"}. They are still waiting.` : ""].filter(Boolean).join(" ")), "Unable to send every change.");
     else view.querySelector("[data-ads-log]")?.focus({ preventScroll: true });
   }
   function openDiscardAll() {
