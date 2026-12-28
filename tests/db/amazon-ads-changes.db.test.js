@@ -74,6 +74,24 @@ describe("Amazon Ads change persistence", () => {
     expect((await decided("2020-01-01T00:00:00Z")).map(({ id, status }) => [id, status])).toEqual([[first.id, "discarded"], [third.id, "applied"]]);
     expect(await decided("2099-01-01T00:00:00Z")).toEqual([]);
   });
+  it("keeps a new campaign's plan, replaces its waiting version, and lets one that failed go on", async () => {
+    const plan = { name: "Counselor", adGroups: [] };
+    const values = { field: "new_campaign", before: "NONE", after: "CREATED", plan };
+    const old = await add("new:counselor", values);
+    const change = await add("new:counselor", values);
+    expect((await store.getChange({ workspaceId, id: old.id })).status).toBe("discarded");
+    expect(change).toMatchObject({ plan, before: "NONE", after: "CREATED" });
+    const claim = (from) => store.claimChange({ workspaceId, id: change.id, userId: null, ...(from ? { from } : {}) });
+    expect(await claim("failed")).toBe(false);
+    expect(await claim()).toBe(true);
+    await store.setCampaign({ workspaceId, id: change.id, campaignId: "77" });
+    await store.finishChange({ workspaceId, id: change.id, status: "failed", message: "Not complete" });
+    expect(await claim()).toBe(false);
+    expect(await claim("failed")).toBe(true);
+    await store.finishChange({ workspaceId, id: change.id, status: "applied" });
+    expect(await store.getChange({ workspaceId, id: change.id })).toMatchObject({ campaignId: "77", status: "applied", message: null });
+    await expect(add("9", { field: "new_campaign", before: "NONE", after: "CREATED" })).rejects.toMatchObject({ code: "23514" });
+  });
   it("keeps suggested bids and replaces older ones", async () => {
     const who = { workspaceId, accountId: "a1" };
     const many = Object.fromEntries(Array.from({ length: 1001 }, (_, index) => [`k${index}`, { lowCents: 40, cents: 50, highCents: 60 }]));

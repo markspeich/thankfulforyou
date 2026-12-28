@@ -593,3 +593,50 @@ test("lists finished changes in a table with their full reasons", async ({ page 
   await page.screenshot({ path: testInfo.outputPath("log-table-phone.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test("reviews a new campaign in full and finishes one that is not complete", async ({ page }, testInfo) => {
+  const plan = {
+    name: "Counselor Badge Reels", budgetCents: 500, bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [{ placement: "TOP_OF_SEARCH", percent: 20 }],
+    adGroups: [{ name: "Main", defaultBidCents: 50, products: [{ sku: "COUNSELOR-REEL-01", asin: "B0ONE", title: "Personalized School Counselor Badge Reel <retractable>, Custom Name ID Holder Gift" }], keywords: [{ keyword: "counselor badge reel", matchType: "EXACT", bidCents: 80 }, { keyword: "school counselor gifts", matchType: "PHRASE", bidCents: null }], negatives: [{ keyword: "badge buddy", matchType: "PHRASE" }] }],
+  };
+  const base = { id: "c1", field: "new_campaign", campaignId: "new:counselor badge reels", campaign: plan.name, itemId: null, before: "NONE", after: "CREATED", plan, preparedBy: "Marketing", reason: "New listing, now for sale.", totalBefore: undefined, totalAfter: undefined };
+  const waiting = change(base);
+  const others = ["b1", "b2"].map((id) => change({ id, field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55 }));
+  const failed = change({ ...base, status: "failed", campaignId: "77", confirmedAt: "2026-12-28T20:00:00Z", message: "The campaign is on Amazon, paused, but not complete. Product COUNSELOR-REEL-01: Not eligible." });
+  await page.setViewportSize({ width: 1064, height: 1136 });
+  let step = "waiting";
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: controls({ changes: step === "done" ? [{ ...failed, status: "applied", message: null }] : [waiting, ...others] }) } }),
+    confirmChange: (route) => route.fulfill({ json: { changeId: "c1", status: "failed", message: failed.message, controls: controls({ changes: [failed] }) } }),
+    finishCampaign: (route) => { step = "done"; return route.fulfill({ json: { changeId: "c1", status: "applied", message: null, controls: controls({ changes: [{ ...failed, status: "applied", message: null }] }) } }); },
+  });
+  await dismiss(page);
+  const table = page.getByRole("table", { name: "Changes waiting" });
+  await expect(table).toContainText("1 ad group, 1 product, 2 keywords, 1 negative keyword");
+  await expect(table).toContainText("New listing, now for sale.");
+  await page.screenshot({ path: testInfo.outputPath("new-campaign-waiting.png") });
+  await page.getByRole("button", { name: "Review and confirm all" }).click();
+  await expect(page.getByRole("dialog")).toContainText("The new campaign needs a separate review.");
+  await expect(page.getByRole("button", { name: "Confirm and send all 2" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Review and confirm: Counselor Badge Reels" }).click();
+  const review = page.getByRole("dialog");
+  expect(await facts(review, "New campaign")).toEqual(["Campaign: Counselor Badge Reels", "Daily budget: $5.00", "Starts: Paused", "Bidding: Dynamic bids, down only", "Bids for top of search: Up to 20% higher"]);
+  expect(await facts(review, "2 keywords")).toEqual(["Keyword: Type: Bid", "counselor badge reel: Exact match: $0.80", "school counselor gifts: Phrase match: $0.50 (default bid)"]);
+  await expect(review).toContainText("<retractable>");
+  await page.screenshot({ path: testInfo.outputPath("new-campaign-review.png") });
+  await page.getByRole("button", { name: "Confirm and create" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Not eligible.");
+  await page.keyboard.press("Escape");
+  const log = page.getByRole("table", { name: "Change log" });
+  await expect(log).toContainText("Not complete");
+  await page.getByRole("button", { name: "Finish: Counselor Badge Reels" }).click();
+  await expect(page.getByRole("dialog")).toContainText("sends only what Amazon does not have yet");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath("new-campaign-phone.png") });
+  await page.getByRole("button", { name: "Confirm and finish" }).click();
+  await expect(page.getByText("Counselor Badge Reels is on Amazon, paused.")).toBeVisible();
+  await expect(log).toContainText("Created, paused");
+  await expect(page.getByRole("button", { name: "Change back" })).toHaveCount(0);
+  expect(posts).toEqual([{ action: "confirmChange", id: "c1", confirmed: true }, { action: "finishCampaign", id: "c1", confirmed: true }]);
+});

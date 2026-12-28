@@ -21,6 +21,7 @@ const CHANGE_ACTIONS = {
   prepareChange: (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId }) => changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
   confirmChanges: (changes, who, { ids, confirmed, largeIds }) => changes.confirmMany({ ...who, ids, confirmed, largeIds }),
+  finishCampaign: (changes, who, { id, confirmed }) => changes.finishCampaign({ ...who, id, confirmed }),
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
   discardChanges: (changes, who, { ids }) => changes.discardMany({ ...who, ids }),
   setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),
@@ -42,6 +43,7 @@ const AGENT_ACTIONS = {
   controls: CHANGE_ACTIONS.controls,
   decisions: async (changes, { workspaceId, agentId }, { since }) => ({ decisions: await changes.decisions({ workspaceId, agentId, since }) }),
   prepareChange: async (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId, reason }) => onlyChange(await changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId, reason })),
+  prepareCampaign: async (changes, who, { campaign, reason }) => onlyChange(await changes.prepareCampaign({ ...who, campaign, reason })),
   discardChange: async (changes, who, body) => onlyChange(await CHANGE_ACTIONS.discardChange(changes, who, body)),
 };
 

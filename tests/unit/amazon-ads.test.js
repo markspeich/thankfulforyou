@@ -244,13 +244,14 @@ describe("Amazon Ads changes", () => {
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
       discardChanges: async ({ ids }) => { const found = rows.filter((row) => ids.includes(row.id) && row.status === "ready"); for (const row of found) row.status = "discarded"; return [...new Set(found.map(({ createdBy }) => createdBy))]; },
       listDecided: async ({ createdBy }) => rows.filter((row) => row.createdBy === createdBy && row.status !== "ready").map((row) => ({ ...row })),
-      claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
+      setCampaign: async ({ id: changeId, campaignId }) => { rows.find((row) => row.id === changeId).campaignId = campaignId; },
+      claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === (query.from || "ready")); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
       expireSending: async () => {}, namesFor: async () => new Map([["mark", "mark@example.com"]]),
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
-  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest, alert, wait = vi.fn(async () => {}) } = {}) {
+  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest, alert, listings = [], wait = vi.fn(async () => {}) } = {}) {
     const updates = [];
     const requests = [];
     const fetchImpl = async (url, options) => {
@@ -284,7 +285,7 @@ describe("Amazon Ads changes", () => {
     };
     const connections = fakeStore({ status: "connected", accounts: accounts || [{ id: "a1", name: "Shop" }], accountId: "a1" });
     connections.saveAccounts = vi.fn(async (values) => { connections.state.connection = { ...connections.state.connection, accounts: values.accounts }; });
-    const service = createAmazonAdsService({ env, store: connections, changeStore: store, alert, now, client: createAmazonAdsClient({ env, fetchImpl, wait }) });
+    const service = createAmazonAdsService({ env, store: connections, changeStore: store, alert, findListings: async () => listings, now, client: createAmazonAdsClient({ env, fetchImpl, wait }) });
     return { changes: service.changes(), service, store, updates, requests, campaigns, connections };
   }
   const prepare = (changes, campaignId, field, value, userId = "mark") => changes.prepare({ ...who, userId, campaignId, field, value });
@@ -827,5 +828,121 @@ describe("Amazon Ads daily history", () => {
     const account = { accessToken: "t", profileId: "p" };
     expect(await client.listProducts(account)).toEqual([{ id: "5", campaignId: "1", adGroupId: "9", asin: "B0TEST", state: "ENABLED", delivery: "Delivering" }]);
     expect((await client.listCampaigns(account))[0]).toMatchObject({ bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [{ placement: "TOP_OF_SEARCH", percent: 20 }] });
+  });
+});
+
+describe("New Amazon Ads campaigns", () => {
+  const listings = [{ sku: "SKU-1", asin: "B0ONE", title: "Counselor Badge Reel" }, { sku: "PARENT", isVariationParent: true }];
+  const group = { name: "Main", defaultBidCents: 50, skus: ["SKU-1"], keywords: [{ keyword: " Counselor  Badge Reel ", matchType: "EXACT", bidCents: 80 }, { keyword: "counselor gifts", matchType: "PHRASE" }], negatives: [{ keyword: "badge buddy", matchType: "PHRASE" }] };
+  const wanted = (values = {}, groupValues = {}) => ({ name: "Counselor Badge Reels", budgetCents: 500, placementAdjustments: [{ placement: "TOP_OF_SEARCH", percent: 20 }], adGroups: [{ ...group, ...groupValues }], ...values });
+
+  // Keeps what is made like Amazon does. `fail(kind, item)` gives Amazon's reason for refusing one, or throws.
+  function setupCampaigns({ fail = () => null } = {}) {
+    const amazon = { campaigns: [{ campaignId: "1", name: "Nurse", state: "ENABLED", budgets: [{ recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { currencyCode: "USD", value: 10 } } } }] }], adGroups: [], ads: [], targets: [] };
+    const kinds = { campaigns: ["campaign", "campaignId"], adGroups: ["adGroup", "adGroupId"], ads: ["ad", "adId"], targets: ["target", "targetId"] };
+    const created = [];
+    const control = { fail };
+    const fetchImpl = async (url, options) => {
+      if (url.includes("/auth/o2/token")) return json({ access_token: "access" });
+      const [, action, kind] = /\/adsApi\/v1\/(\w+)\/(\w+)$/.exec(url);
+      const body = JSON.parse(options.body);
+      if (action === "query") return json({ [kind]: amazon[kind].filter((entry) => !body.campaignIdFilter || body.campaignIdFilter.include.includes(entry.campaignId)) });
+      const [name, idName] = kinds[kind];
+      const answer = { success: [], error: [] };
+      for (const [index, item] of body[kind].entries()) {
+        const reason = control.fail(kind, item);
+        if (reason) { answer.error.push({ index, errors: [{ message: reason }] }); continue; }
+        const campaignId = item.campaignId || amazon.adGroups.find(({ adGroupId }) => adGroupId === item.adGroupId)?.campaignId;
+        const entry = { ...item, ...(campaignId ? { campaignId } : {}), [idName]: `${kind}-${amazon[kind].length}` };
+        for (const budget of entry.budgets || []) budget.budgetValue.monetaryBudgetValue.monetaryBudget.currencyCode = "USD";
+        if (kind === "adGroups") entry.bid.currencyCode = "USD";
+        amazon[kind].push(entry);
+        created.push([kind, item]);
+        answer.success.push({ index, [name]: entry });
+      }
+      return json(answer, 207);
+    };
+    const rows = [];
+    const store = {
+      rows, getLimit: async () => 1000, startLimit: async () => {}, isConfirmer: async ({ userId }) => userId === "mark", listSuggestions: async () => ({}), namesFor: async () => new Map(), expireSending: async () => {},
+      listChanges: async () => rows.map((row) => ({ ...row })), getChange: async ({ id }) => ({ ...rows.find((row) => row.id === id) }),
+      addChange: async ({ userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.status === "ready") row.status = "discarded"; rows.push({ id: `00000000-0000-4000-8000-00000000000${rows.length}`, status: "ready", createdBy: userId, itemId: null, ...change }); return rows.at(-1); },
+      setCampaign: async ({ id, campaignId }) => { rows.find((row) => row.id === id).campaignId = campaignId; },
+      claimChange: async ({ id, from }) => { const row = rows.find((entry) => entry.id === id && entry.status === from); if (row) Object.assign(row, { status: "sending", confirmedAt: "2026-12-28T20:00:00Z" }); return Boolean(row); },
+      finishChange: async ({ id, status, message = null }) => { Object.assign(rows.find((row) => row.id === id), { status, message }); },
+    };
+    const clock = { now: new Date("2026-12-28T20:00:00.123Z") };
+    const service = createAmazonAdsService({ env, store: fakeStore({ status: "connected", accounts: [{ id: "a1", name: "Shop", profileId: "8" }], accountId: "a1" }), changeStore: store, findListings: async () => listings, now: () => clock.now, client: createAmazonAdsClient({ env, fetchImpl, wait: async () => {} }) });
+    const changes = service.changes();
+    const prepare = (campaign = wanted()) => changes.prepareCampaign({ workspaceId: "w", userId: null, agentId: "marketing", campaign, reason: "New listing" });
+    const who = { workspaceId: "w", userId: "mark", confirmed: true };
+    return { amazon, created, control, store, changes, prepare, who, clock };
+  }
+
+  it("makes the whole campaign paused, only after the confirmation", async () => {
+    const { created, store, changes, prepare, who } = setupCampaigns();
+    const { changeId } = await prepare();
+    expect(created).toEqual([]);
+    expect(store.rows[0]).toMatchObject({ field: "new_campaign", campaignId: "new:counselor badge reels", plan: { bidStrategy: "SALES_DOWN_ONLY", adGroups: [{ products: [{ sku: "SKU-1", asin: "B0ONE", title: "Counselor Badge Reel" }] }] } });
+    await expect(changes.confirm({ ...who, userId: "someone", id: changeId })).rejects.toMatchObject({ statusCode: 403 });
+    expect((await changes.confirmMany({ ...who, ids: [changeId] })).results[0].message).toMatch(/own review/);
+    expect(created).toEqual([]);
+    expect(await changes.confirm({ ...who, id: changeId })).toMatchObject({ status: "applied" });
+    expect(created.map(([kind]) => kind)).toEqual(["campaigns", "adGroups", "ads", "targets", "targets", "targets"]);
+    expect(created[0][1]).toMatchObject({ adProduct: "SPONSORED_PRODUCTS", name: "Counselor Badge Reels", state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", startDateTime: "2026-12-28T20:00:00Z", autoCreationSettings: { autoCreateTargets: false }, optimizations: { bidSettings: { bidStrategy: "SALES_DOWN_ONLY", bidAdjustments: { placementBidAdjustments: [{ placement: "TOP_OF_SEARCH", percentage: 20 }] } } } });
+    expect(created[0][1].budgets[0].budgetValue.monetaryBudgetValue.monetaryBudget.value).toBe(5);
+    expect(created[1][1]).toEqual({ adProduct: "SPONSORED_PRODUCTS", campaignId: "campaigns-1", name: "Main", state: "ENABLED", bid: { defaultBid: 0.5, currencyCode: "USD" } });
+    expect(created[2][1].creative.productCreative.productCreativeSettings.advertisedProduct).toEqual({ productId: "SKU-1", productIdType: "SKU" });
+    expect(created.slice(3).map(([, { negative, bid, targetDetails }]) => [negative, bid?.bid, targetDetails.keywordTarget])).toEqual([[false, 0.8, { keyword: "counselor badge reel", matchType: "EXACT" }], [false, undefined, { keyword: "counselor gifts", matchType: "PHRASE" }], [true, undefined, { keyword: "badge buddy", matchType: "PHRASE" }]]);
+    expect(store.rows[0].campaignId).toBe("campaigns-1");
+    await expect(prepare()).rejects.toThrow(/already has a campaign named/);
+  });
+  it("says what is missing, and finishes without making anything twice", async () => {
+    const { created, control, store, changes, prepare, who } = setupCampaigns({ fail: (kind, item) => (kind === "ads" ? "Product is not eligible" : item.targetDetails?.keywordTarget.matchType === "EXACT" ? "Blocked word" : null) });
+    const { changeId } = await prepare();
+    const first = await changes.confirm({ ...who, id: changeId });
+    expect(first.status).toBe("failed");
+    expect(first.message).toBe('The campaign is on Amazon, paused, but not complete. Product SKU-1: Product is not eligible. "counselor badge reel" (exact): Blocked word.');
+    expect(first.controls.totalCents).toBe(1000);
+    control.fail = () => null;
+    const before = created.length;
+    expect(await changes.finishCampaign({ ...who, id: changeId })).toMatchObject({ status: "applied" });
+    expect(created.slice(before).map(([kind]) => kind)).toEqual(["ads", "targets"]);
+    expect(store.rows).toHaveLength(1);
+    await expect(changes.finishCampaign({ ...who, id: changeId })).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("looks for the campaign when Amazon's answer was lost", async () => {
+    const { amazon, control, created, changes, prepare, who, clock } = setupCampaigns();
+    const { changeId } = await prepare();
+    control.fail = (kind) => { if (kind === "campaigns") throw new Error("network"); };
+    expect(await changes.confirm({ ...who, id: changeId })).toMatchObject({ status: "unknown" });
+    const shown = async () => (await changes.describe(who)).changes[0];
+    expect(await shown()).toMatchObject({ status: "unknown" });
+    amazon.campaigns.push({ ...amazon.campaigns[0], campaignId: "77", name: "Counselor badge reels", state: "PAUSED" });
+    expect(await shown()).toMatchObject({ status: "failed", campaignId: "77" });
+    control.fail = () => null;
+    expect(await changes.finishCampaign({ ...who, id: changeId })).toMatchObject({ status: "applied" });
+    expect(created.map(([kind]) => kind)).not.toContain("campaigns");
+    // One that never shows up can be made again.
+    const other = await prepare(wanted({ name: "Other" }));
+    control.fail = () => { throw new Error("network"); };
+    await changes.confirm({ ...who, id: other.changeId });
+    clock.now = new Date("2026-12-28T20:20:00Z");
+    expect((await changes.describe(who)).changes[1]).toMatchObject({ status: "failed", message: "Amazon does not show this campaign." });
+    control.fail = () => null;
+    expect(await changes.finishCampaign({ ...who, id: other.changeId })).toMatchObject({ status: "applied" });
+  });
+  it("replaces its own waiting version and refuses a plan Amazon or the limit would not take", async () => {
+    const { store, prepare, changes } = setupCampaigns();
+    await prepare();
+    await prepare(wanted({ budgetCents: 600 }));
+    expect(store.rows.map(({ status }) => status)).toEqual(["discarded", "ready"]);
+    for (const [plan, reason] of [
+      [null, /Describe/], [wanted({ name: "" }), /name/], [wanted({ budgetCents: 99 }), /at least \$1/], [wanted({ budgetCents: 1100 }), /above the daily limit/], [wanted({ bidStrategy: "RULE_BASED" }), /bidStrategy/],
+      [wanted({ placementAdjustments: [{ placement: "TOP_OF_SEARCH", percent: 901 }] }), /placement adjustment/], [wanted({ adGroups: [] }), /1 to 5 ad groups/], [wanted({ adGroups: [group, { ...group, name: "main" }] }), /there twice/],
+      [wanted({}, { skus: ["OTHER"] }), /no Amazon listing/], [wanted({}, { skus: ["PARENT"] }), /only groups variations/], [wanted({}, { defaultBidCents: 1 }), /bid from/], [wanted({}, { keywords: [] }), /1 to 200 keywords/],
+      [wanted({}, { keywords: [{ keyword: "a", matchType: "toString" }] }), /matchType/], [wanted({}, { keywords: [group.keywords[0], group.keywords[0]] }), /there twice/], [wanted({}, { negatives: [{ keyword: "one two three four five", matchType: "PHRASE" }] }), /1 to 4 words/],
+    ]) await expect(prepare(plan)).rejects.toThrow(reason);
+    await expect(changes.prepareCampaign({ workspaceId: "w", agentId: "marketing", campaign: wanted() })).rejects.toThrow(/reason/);
   });
 });

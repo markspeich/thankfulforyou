@@ -1,18 +1,19 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 
-const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, finished_at, reason";
+const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, finished_at, reason, plan";
 const HISTORY_LIMIT = 50;
 const OPEN = ["ready", "sending", "accepted", "unknown"];
 
 function check({ data, error }) { if (error) throw error; return data; }
 // A keyword without its own bid uses its ad group's default bid.
 const DEFAULT_BID = "default";
-const toValue = (field, value) => (["state", "target_state", "negative"].includes(field) ? value : value === DEFAULT_BID ? null : Number(value));
+const toValue = (field, value) => (["state", "target_state", "negative", "new_campaign"].includes(field) ? value : value === DEFAULT_BID ? null : Number(value));
 const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 const toChange = (row) => row && ({
   id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,
   before: toValue(row.field, row.before_value), after: toValue(row.field, row.after_value), status: row.status, message: row.message,
   createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at, finishedAt: row.finished_at, reason: row.reason,
+  ...(row.plan ? { plan: row.plan } : {}),
 });
 
 export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
@@ -98,13 +99,18 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
       return [...createdBy];
     },
     // True only for the one request that may send this change to Amazon.
-    async claimChange({ workspaceId, id, userId }) {
-      const { data, error } = await table().update({ status: "sending", confirmed_by: userId, confirmed_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id");
+    // `from` is `failed` to finish a new campaign that is not complete.
+    async claimChange({ workspaceId, id, userId, from = "ready" }) {
+      const { data, error } = await table().update({ status: "sending", confirmed_by: userId, confirmed_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", from).select("id");
       if (error?.code === "23505") return false;
       return Boolean(check({ data, error }).length);
     },
     async finishChange({ workspaceId, id, status, message = null }) {
       check(await table().update({ status, message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).in("status", ["sending", "accepted", "unknown"]));
+    },
+    /** Saves the id Amazon gave a new campaign, so a later try goes on with the same one. */
+    async setCampaign({ workspaceId, id, campaignId }) {
+      check(await table().update({ campaign_id: campaignId }).eq("workspace_id", workspaceId).eq("id", id).eq("field", "new_campaign"));
     },
     // A send that never reported back may or may not have reached Amazon.
     async expireSending({ workspaceId, before }) {

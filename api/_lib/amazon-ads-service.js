@@ -12,7 +12,7 @@ const REPORT_KINDS = ["campaigns", "searchTerms"];
 // Results per keyword are extra: without them, the rest of the page still updates.
 const TARGET_WAIT_MS = 30 * 60 * 1000;
 
-export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, alert, now = () => new Date() } = {}) {
+export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, alert, findListings, now = () => new Date() } = {}) {
   const configured = () => hasAmazonAdsConfig(env);
 
   const toAccount = ({ id, name }) => ({ id, name });
@@ -152,7 +152,7 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       return advertisedProducts({ campaigns, adGroups, ads });
     },
     configured, describe, start, collect,
-    changes: () => createAmazonAdsChangeService({ readAccount, client, alert, now, ...(changeStore ? { store: changeStore } : {}) }),
+    changes: () => createAmazonAdsChangeService({ readAccount, client, alert, findListings, now, ...(changeStore ? { store: changeStore } : {}) }),
     authorizeUrl: ({ redirectUri, state }) => client.buildAuthorizeUrl({ redirectUri, state }),
     async connect({ workspaceId, userId, code, redirectUri }) {
       const { accessToken, refreshToken } = await client.exchangeCode({ code, redirectUri });

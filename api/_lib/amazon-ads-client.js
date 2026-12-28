@@ -1,9 +1,8 @@
 import { gunzipSync } from "node:zlib";
 
 // The Amazon Ads API is separate from the Selling Partner API: it has its own app,
-// sign-in, and host. updateCampaign, updateTargetState, updateBid, and
-// updateDefaultBid are the only calls here that change ads. Creating a
-// report asks Amazon to prepare results; it does not change campaigns, bids, or budgets.
+// sign-in, and host. The calls named update, add, remove, and create change ads, except createReport.
+// Creating a report asks Amazon to prepare results; it does not change campaigns, bids, or budgets.
 const AUTHORIZE_URL = "https://www.amazon.com/ap/oa";
 const TOKEN_URL = "https://api.amazon.com/auth/o2/token";
 const API_URL = "https://advertising-api.amazon.com";
@@ -173,6 +172,16 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
   }
 
   const update = (kind, account, item) => change(`update/${kind}`, account, { [kind]: [item] });
+  /** Makes several items of one kind. Gives the new id of each, or why Amazon refused it, in the order given. */
+  async function create(kind, name, idName, account, items, atOnce) {
+    const made = { ids: [], problems: [] };
+    for (let from = 0; from < items.length; from += atOnce) {
+      const payload = await post(`/adsApi/v1/create/${kind}`, account.accessToken, { [kind]: items.slice(from, from + atOnce).map((item) => ({ adProduct: "SPONSORED_PRODUCTS", ...item })) }, profileHeader(account), BUSY_WAITS_MS);
+      for (const entry of payload.success || []) if (entry?.[name]?.[idName]) made.ids[from + entry.index] = String(entry[name][idName]);
+      for (const entry of payload.error || []) made.problems[from + entry.index] = (entry.errors || []).map((error) => safeReason(error?.message || error?.code)).filter(Boolean).join(" ") || "Amazon gave no reason.";
+    }
+    return made;
+  }
   async function change(path, account, body) {
     const payload = await post(`/adsApi/v1/${path}`, account.accessToken, body, profileHeader(account), BUSY_WAITS_MS);
     if (payload.success?.length) return { status: "accepted", message: null };
@@ -275,6 +284,25 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     addNegative: ({ campaignId, adGroupId, keyword, matchType, ...account }) => change("create/targets", account, { targets: [{ adProduct: "SPONSORED_PRODUCTS", ...(adGroupId ? { adGroupId } : { campaignId }), negative: true, state: "ENABLED", targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } } }] }),
     /** Amazon has no pause for negatives, so this deletes them. */
     removeNegatives: ({ targetIds, ...account }) => change("delete/targets", account, { targetIds }),
+    /** A new campaign is always paused. It has no ad groups yet. */
+    createCampaign: ({ startsAt, name, budgetCents, bidStrategy, placementAdjustments, ...account }) => create("campaigns", "campaign", "campaignId", account, [{
+      name, state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", startDateTime: startsAt.toISOString().replace(/\.\d+Z$/, "Z"), autoCreationSettings: { autoCreateTargets: false },
+      budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }],
+      optimizations: { bidSettings: { bidStrategy, ...(placementAdjustments.length ? { bidAdjustments: { placementBidAdjustments: placementAdjustments.map(({ placement, percent }) => ({ placement, percentage: percent })) } } : {}) } },
+    }], 1),
+    createAdGroups: ({ campaignId, adGroups, ...account }) => create("adGroups", "adGroup", "adGroupId", account, adGroups.map(({ name, defaultBidCents }) => ({ campaignId, name, state: "ENABLED", bid: { defaultBid: defaultBidCents / 100 } })), 10),
+    createProducts: ({ adGroupId, skus, ...account }) => create("ads", "ad", "adId", account, skus.map((sku) => ({ adGroupId, adType: "PRODUCT_AD", state: "ENABLED", creative: { productCreative: { productCreativeSettings: { advertisedProduct: { productId: sku, productIdType: "SKU" } } } } })), 10),
+    createKeywords: ({ adGroupId, keywords, ...account }) => create("targets", "target", "targetId", account, keywords.map(({ keyword, matchType, bidCents = null, isNegative }) => ({ adGroupId, negative: isNegative, state: "ENABLED", targetType: "KEYWORD", targetDetails: { keywordTarget: { keyword, matchType } }, ...(bidCents === null ? {} : { bid: { bid: bidCents / 100 } }) })), 100),
+    /** What a campaign holds now, to add only what is missing. */
+    async readCampaignContent({ campaignId, ...account }) {
+      const own = { campaignIdFilter: { include: [campaignId] } };
+      const [adGroups, ads, targets] = await Promise.all([listAll("/adsApi/v1/query/adGroups", "adGroups", account, own), listAll("/adsApi/v1/query/ads", "ads", account, own), listAll("/adsApi/v1/query/targets", "targets", account, own)]);
+      return {
+        adGroups: adGroups.map((group) => ({ id: String(group.adGroupId), name: String(group.name || "") })),
+        products: ads.map(({ adGroupId, creative }) => { const product = creative?.productCreative?.productCreativeSettings?.advertisedProduct || {}; return { adGroupId: String(adGroupId), ids: [product.productId, product.resolvedProductId].filter(Boolean) }; }),
+        keywords: targets.filter((target) => target.adGroupId && target.targetDetails?.keywordTarget?.keyword).map(({ adGroupId, negative, targetDetails: { keywordTarget } }) => ({ adGroupId: String(adGroupId), isNegative: Boolean(negative), keyword: keywordTarget.keyword, matchType: keywordTarget.matchType })),
+      };
+    },
     async createReport({ accessToken, advertiserAccountId, startDate, endDate, fields }) {
       return (await reportFrom(await post("/adsApi/v1/create/reports", accessToken, {
         accessRequestedAccounts: [{ advertiserAccountId }],
