@@ -1,6 +1,7 @@
 // The kinds of ad changes, and how one is read from a request before Amazon is asked anything.
 import { AmazonAdsError } from "./amazon-ads-client.js";
-import { PLACEMENTS, STRATEGIES } from "./amazon-ads-new-campaign.js";
+import { readDates } from "./amazon-ads-dates.js";
+import { PLACEMENTS, readName, STRATEGIES } from "./amazon-ads-new-campaign.js";
 
 const MIN_BUDGET_CENTS = 100;
 const MAX_CENTS = 100_000_000;
@@ -11,7 +12,7 @@ const MAX_WORDS_LENGTH = 80;
 const ASIN = /^[0-9a-z]{10}$/i;
 const STATES = ["ENABLED", "PAUSED"];
 const VALUES = { state: STATES, target_state: STATES, group_state: STATES, product_state: STATES, negative: ["ADDED", "REMOVED"], bid_strategy: STRATEGIES };
-const NOUNS = { bid: "bid", default_bid: "bid", target_state: "keyword", new_target: "keyword or product target", negative: "negative keyword", group_state: "ad group", product_state: "advertised product", placement: "placement adjustment", bid_strategy: "bidding strategy" };
+const NOUNS = { bid: "bid", default_bid: "bid", target_state: "keyword", new_target: "keyword or product target", negative: "negative keyword", group_state: "ad group", product_state: "advertised product", placement: "placement adjustment", bid_strategy: "bidding strategy", name: "campaign name", dates: "start or end date" };
 const PLACEMENT_NAMES = { TOP_OF_SEARCH: "Top of search", REST_OF_SEARCH: "Rest of search", PRODUCT_PAGE: "Product pages" };
 // The most words Amazon takes in a keyword of each type. PRODUCT and SIMILAR name a product by its ASIN.
 const NEGATIVE_WORDS = { PHRASE: 4, EXACT: 10, PRODUCT: 1 };
@@ -19,8 +20,8 @@ const TARGET_WORDS = { BROAD: 10, PHRASE: 10, EXACT: 10, PRODUCT: 1, SIMILAR: 1 
 const NEGATIVE_KINDS = { PHRASE: "Negative phrase", EXACT: "Negative exact", BROAD: "Negative broad", PRODUCT: "Negative product" };
 /** As the ads client words the kind of a target. */
 export const TARGET_KINDS = { BROAD: "Broad match", PHRASE: "Phrase match", EXACT: "Exact match", PRODUCT: "Product", SIMILAR: "Similar products" };
-// A campaign has only one strategy, so its item has a fixed id.
-const STRATEGY_ITEM = "strategy";
+// A campaign has only one of each of these, so its item has a fixed id.
+const FIXED_ITEMS = { bid_strategy: "strategy", name: "name", dates: "dates" };
 
 export const refuse = (statusCode, message) => new AmazonAdsError(message, { statusCode });
 export const isBid = (field) => ["bid", "default_bid"].includes(field);
@@ -28,6 +29,8 @@ export const isBid = (field) => ["bid", "default_bid"].includes(field);
 export const isItem = (field) => Object.hasOwn(NOUNS, field);
 /** Amazon keeps the strategy and the placement adjustments of a campaign together. */
 export const isBidding = (field) => ["placement", "bid_strategy"].includes(field);
+/** What belongs to the campaign itself, but is reviewed and logged apart from its budget and status. */
+export const isSetting = (field) => isBidding(field) || ["name", "dates"].includes(field);
 export const nounFor = (field) => NOUNS[field] || "campaign";
 export const NONE = "NONE";
 
@@ -41,7 +44,7 @@ export function readWordsId(itemId, campaignId) {
   return { adGroupId: place === campaignId ? null : place, matchType, keyword };
 }
 export const nameOfWords = (field, words) => `${showWords(words)}, ${(field === "negative" ? NEGATIVE_KINDS : TARGET_KINDS)[words.matchType] || "Negative"}`;
-export const nameOfBidding = (field, itemId) => (field === "placement" ? PLACEMENT_NAMES[itemId] : "Bidding strategy");
+export const nameOfSetting = (field, itemId) => (field === "placement" ? PLACEMENT_NAMES[itemId] : { bid_strategy: "Bidding strategy", name: "Name", dates: "Dates" }[field]);
 
 /** The id of words or a product to aim at or to block, after checking what Amazon would refuse. */
 function newWordsId({ field, campaignId, adGroupId, matchType, keyword }) {
@@ -62,7 +65,12 @@ export function readLine(input) {
   const { campaignId, field, keyword = null, asin = null, matchType = asin ? "PRODUCT" : null, adGroupId = null, placement = null } = input;
   let { itemId = null, value } = input;
   if (field === "new_target" && value === undefined) value = null;
-  if (field === "bid_strategy") itemId = STRATEGY_ITEM;
+  if (Object.hasOwn(FIXED_ITEMS, field ?? "")) itemId = FIXED_ITEMS[field];
+  if (field === "name") value = readName(value, "the campaign");
+  if (field === "dates") {
+    value = readDates(value);
+    if (!value) throw refuse(422, "Give the dates as `startDate` and `endDate`, such as 2027-01-31. An `endDate` of null means no end date.");
+  }
   if (field === "placement") itemId ??= placement;
   if (["negative", "new_target"].includes(field)) {
     const words = itemId ? (typeof itemId === "string" ? readWordsId(itemId, campaignId) : {}) : { adGroupId, matchType, keyword: asin ?? keyword };
@@ -74,7 +82,7 @@ export function readLine(input) {
     }
   }
   const isPercent = field === "placement";
-  if ((isItem(field) && (typeof itemId !== "string" || !itemId)) || (VALUES[field] ? !VALUES[field].includes(value) : !isBid(field) && !["budget", "new_target", "placement"].includes(field))) throw refuse(400, "Choose a change to a campaign.");
+  if ((isItem(field) && (typeof itemId !== "string" || !itemId)) || (VALUES[field] ? !VALUES[field].includes(value) : !isBid(field) && !["budget", "new_target", "placement", "name", "dates"].includes(field))) throw refuse(400, "Choose a change to a campaign.");
   // Null takes a keyword back to its ad group's default bid.
   if ((isBid(field) || field === "new_target") && !(field !== "default_bid" && value === null) && !(Number.isInteger(value) && value >= MIN_BID_CENTS && value <= MAX_BID_CENTS)) throw refuse(422, "Enter a bid from $0.02 to $1,000.00.");
   if (field === "budget" && !(Number.isInteger(value) && value >= MIN_BUDGET_CENTS && value <= MAX_CENTS)) throw refuse(422, "Enter a daily budget of at least $1.00.");

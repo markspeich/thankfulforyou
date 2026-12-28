@@ -21,6 +21,7 @@ const CHANGE_ACTIONS = {
   controls: async (changes, who) => ({ controls: await changes.describe(who) }),
   suggestBids: async (changes, who, { itemIds }) => ({ suggestions: await changes.suggestions({ ...who, itemIds }) }),
   prepareChange: (changes, who, body) => changes.prepare({ ...who, ...lineFrom(body) }),
+  prepareChanges: (changes, who, { changes: list }) => changes.prepareTogether({ ...who, changes: list }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
   confirmChanges: (changes, who, { ids, confirmed, largeIds, batchId }) => changes.confirmMany({ ...who, ids, confirmed, largeIds, batchId }),
   finishCampaign: (changes, who, { id, confirmed }) => changes.finishCampaign({ ...who, id, confirmed }),

@@ -67,13 +67,13 @@ describe("Amazon Ads change persistence", () => {
   it("saves many changes of every kind, replaces older ones, and finds what was confirmed together", async () => {
     const old = await add("80", { field: "bid", itemId: "k1", before: 70, after: 60 });
     const line = (field, itemId, before, after) => ({ campaignId: "80", campaign: "Nurse", field, itemId, item: "x", before, after, reason: "Test" });
-    const changes = [line("bid", "k1", 70, 65), line("new_target", "g|EXACT|a", "NONE", null), line("group_state", "g", "ENABLED", "PAUSED"), line("product_state", "p", "ENABLED", "PAUSED"), line("placement", "TOP_OF_SEARCH", 0, 50), line("bid_strategy", "strategy", "SALES_DOWN_ONLY", "MANUAL"),
+    const changes = [line("bid", "k1", 70, 65), line("new_target", "g|EXACT|a", "NONE", null), line("group_state", "g", "ENABLED", "PAUSED"), line("product_state", "p", "ENABLED", "PAUSED"), line("placement", "TOP_OF_SEARCH", 0, 50), line("bid_strategy", "strategy", "SALES_DOWN_ONLY", "MANUAL"), line("name", "name", "Nurse", "default"), line("dates", "dates", "2026-12-01/", "2026-12-01/2027-01-31"),
       ...Array.from({ length: 200 }, (_, index) => line("bid", `n${index}`, 70, 60))];
     const ids = await store.addChanges({ workspaceId, accountId: "a1", userId: null, changes, replacedIds: [old.id] });
-    expect(new Set(ids).size).toBe(206);
+    expect(new Set(ids).size).toBe(208);
     expect((await store.getChange({ workspaceId, id: old.id })).status).toBe("discarded");
-    const saved = await Promise.all(ids.slice(0, 6).map((id) => store.getChange({ workspaceId, id })));
-    expect(saved.map(({ field, itemId, before, after }) => line(field, itemId, before, after))).toEqual(changes.slice(0, 6));
+    const saved = await Promise.all(ids.slice(0, 8).map((id) => store.getChange({ workspaceId, id })));
+    expect(saved.map(({ field, itemId, before, after }) => line(field, itemId, before, after))).toEqual(changes.slice(0, 8));
     const batchId = randomUUID();
     for (const id of ids.slice(0, 2)) { await store.claimChange({ workspaceId, id, userId: null, batchId }); await store.finishChange({ workspaceId, id, status: "applied" }); }
     const batch = await store.listBatch({ workspaceId, accountId: "a1", batchId });

@@ -9,7 +9,7 @@ function check({ data, error }) { if (error) throw error; return data; }
 const DEFAULT_BID = "default";
 const NUMBERS = ["budget", "limit", "bid", "default_bid", "new_target", "placement", "max_bid", "max_budget", "max_increase"];
 // A keyword that is not there yet has NONE before.
-const toValue = (field, value) => (value === DEFAULT_BID ? null : NUMBERS.includes(field) && value !== "NONE" ? Number(value) : value);
+const toValue = (field, value) => (value === DEFAULT_BID && field !== "name" ? null : NUMBERS.includes(field) && value !== "NONE" ? Number(value) : value);
 const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 // Every limit is saved with the field `limit`. The item name says which one, and is empty for the daily limit.
 export const LIMIT_COLUMNS = { limitCents: ["limit", "daily_budget_limit_cents"], maxBidCents: ["max_bid", "max_bid_cents"], maxBudgetCents: ["max_budget", "max_campaign_budget_cents"], maxIncreasePercent: ["max_increase", "max_increase_percent"] };

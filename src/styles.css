@@ -5151,7 +5151,7 @@ img.database-order-row-thumbnail {
 @media (max-width: 620px) { .production-details-grid { grid-template-columns: 1fr; } }
 
 .listings-confirm-dialog .listings-error-dialog-card h2 { color: var(--ink); }
-.listings-confirm-dialog .listings-error-dialog-card > p { color: #34454f; }
+.listings-confirm-dialog .listings-error-dialog-card > p:not(.catalog-error) { color: #34454f; }
 .listings-confirm-dialog .listings-error-dialog-actions { gap: 10px; }
 
 /* Source and destination follow the listing preparation workflow. */
@@ -6462,6 +6462,9 @@ img.database-order-row-thumbnail {
 .amazon-edit-field :is(label, legend) { padding: 0; font-weight: 700; }
 .amazon-edit-field legend { margin-bottom: 6px; }
 .amazon-edit-field :is(input, textarea) { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #b9c4cd; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; line-height: 1.45; resize: vertical; }
+.amazon-edit-field p { margin: 0; }
+.amazon-edit-field p:empty { display: none; }
+.amazon-edit-field input:disabled { background: #eef1f3; }
 .amazon-edit-field .catalog-button { justify-self: start; }
 .amazon-edit-form details > .amazon-edit-field { margin-top: 14px; }
 .catalog-section details summary, .amazon-change summary { color: #006764; cursor: pointer; }
@@ -6755,7 +6758,7 @@ img.database-order-row-thumbnail {
 .ads-waiting .ads-reason { margin: 0; font-size: 0.8rem; line-height: 1.4; }
 .ads-waiting .ads-reason .catalog-muted { font-size: inherit; }
 .ads-waiting .catalog-error { margin: 0 0 4px; font-size: 0.8rem; }
-.ads-waiting .ads-row-actions span { display: inline-flex; gap: 6px; }
+.ads-view .ads-row-actions > span { display: inline-flex; gap: 6px; }
 .ads-waiting .catalog-button { min-height: 30px; padding: 0 10px; font-size: 0.78rem; }
 @media (min-width: 821px) {
   .ads-view .ads-waiting { min-width: 0; font-size: 0.8rem; }

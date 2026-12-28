@@ -290,6 +290,7 @@ describe("Amazon Ads changes", () => {
       const [{ campaignId, state, budgets, optimizations }] = body.campaigns;
       const campaign = campaigns.find((entry) => entry.campaignId === campaignId);
       if (state) campaign.state = state;
+      for (const key of ["name", "startDateTime", "endDateTime"]) if (body.campaigns[0][key]) campaign[key] = body.campaigns[0][key];
       if (optimizations && !control.isSlow) campaign.optimizations = optimizations;
       if (budgets) campaign.budgets[0].budgetValue.monetaryBudgetValue.monetaryBudget.value = budgets[0].budgetValue.monetaryBudgetValue.monetaryBudget.value;
       return json({ success: [{ index: 0, campaign }], error: [] }, 207);
@@ -407,7 +408,7 @@ describe("Amazon Ads changes", () => {
   it("rejects values that are not a campaign change", async () => {
     const { changes } = setupChanges();
     await expect(prepare(changes, "1", "state", "ARCHIVED")).rejects.toThrow(/Choose/);
-    await expect(prepare(changes, "1", "name", "x")).rejects.toThrow(/Choose/);
+    await expect(prepare(changes, "1", "color", "x")).rejects.toThrow(/Choose/);
     for (const value of [99, 10.5, "1000", null]) await expect(prepare(changes, "1", "budget", value)).rejects.toThrow(/at least/);
     await expect(prepare(changes, "1", "budget", 1000)).rejects.toThrow(/already/);
     await expect(prepare(changes, "9", "budget", 900)).rejects.toThrow(/no longer lists/);
@@ -693,6 +694,76 @@ describe("Amazon Ads changes", () => {
     await expect(line(changes, { campaignId: "2", field: "bid_strategy", value: "MANUAL" })).rejects.toThrow(/Amazon's own rules/);
     for (const bad of [{ value: 901 }, { value: 1.5 }, { placement: "HOME" }]) await expect(line(changes, { field: "placement", placement: "TOP_OF_SEARCH", value: 5, ...bad })).rejects.toMatchObject({ statusCode: 422 });
     await expect(line(changes, { field: "bid_strategy", value: "RULE_BASED" })).rejects.toMatchObject({ statusCode: 400 });
+  });
+  it("renames a campaign, but not to a name that is taken", async () => {
+    const { changes, updates, store } = setupChanges({ campaigns: [adsCampaign("1", 10), adsCampaign("2", 5), { ...adsCampaign("3", 5), endDateTime: "2026-01-01T00:00:00Z" }] });
+    const { changeId } = await prepare(changes, "1", "name", "  Nurse   reels ");
+    // A rename waits beside a budget change instead of replacing it.
+    await prepare(changes, "1", "budget", 800);
+    expect(store.rows.map(({ status }) => status)).toEqual(["ready", "ready"]);
+    expect(await send(changes, changeId)).toMatchObject({ controls: { totalCents: 1500, campaigns: [{ name: "Nurse reels" }, {}, {}] } });
+    expect(updates).toEqual([[{ campaignId: "1", name: "Nurse reels" }]]);
+    expect(store.rows[0]).toMatchObject({ status: "applied", itemId: "name", before: "Campaign 1", after: "Nurse reels" });
+    await expect(prepare(changes, "2", "name", "nurse REELS")).rejects.toThrow(/already has a campaign named/);
+    await expect(prepare(changes, "3", "name", "New")).rejects.toThrow(/later end date first/);
+    await expect(prepare(changes, "1", "name", "Nurse reels")).rejects.toThrow(/nothing to change/);
+    for (const bad of ["", " ", "x".repeat(121), "Nurse ❤", null, 5]) await expect(prepare(changes, "1", "name", bad)).rejects.toMatchObject({ statusCode: 422 });
+    await prepare(changes, "1", "name", "NURSE reels");
+  });
+  it("changes dates by the Pacific day, and sends only the one that changes", async () => {
+    // It is already December 28 in UTC, and still the 27th in Pacific time.
+    const now = () => new Date("2026-12-28T06:00:00Z");
+    const campaigns = [{ ...adsCampaign("1", 10), startDateTime: "2026-12-01T08:00:00Z" }, { ...adsCampaign("2", 5), startDateTime: "2027-01-10T08:00:00Z", endDateTime: "2027-01-21T07:59:59Z" }];
+    const { changes, updates, store } = setupChanges({ now, campaigns });
+    expect(await changes.describe(who)).toMatchObject({ campaigns: [{ startDate: "2026-12-01", endDate: null }, { startDate: "2027-01-10", endDate: "2027-01-20" }] });
+    const go = async (campaignId, value) => { await send(changes, (await prepare(changes, campaignId, "dates", value)).changeId); return updates.at(-1)[0]; };
+    expect(await go("1", { endDate: "2026-12-27" })).toEqual({ campaignId: "1", endDateTime: "2026-12-28T07:59:59Z" });
+    expect(store.rows[0]).toMatchObject({ status: "applied", itemId: "dates", before: "2026-12-01/", after: "2026-12-01/2026-12-27" });
+    // The last day in summer time.
+    expect(await go("1", { endDate: "2027-07-04" })).toEqual({ campaignId: "1", endDateTime: "2027-07-05T06:59:59Z" });
+    // Amazon can't take an end date away, so a far one stands for none, also when changing back.
+    expect(await go("1", "2026-12-01/")).toEqual({ campaignId: "1", endDateTime: "2099-12-31T00:00:00Z" });
+    expect((await changes.describe(who)).campaigns[0].endDate).toBeNull();
+    // Both can move past the old end together.
+    expect(await go("2", { startDate: "2027-03-14", endDate: "2027-03-14" })).toEqual({ campaignId: "2", startDateTime: "2027-03-14T08:00:00Z", endDateTime: "2027-03-15T06:59:59Z" });
+    expect(await go("2", { startDate: "2026-12-27" })).toEqual({ campaignId: "2", startDateTime: "2026-12-28T06:00:00Z" });
+    expect(store.rows.every(({ status }) => status === "applied")).toBe(true);
+    await expect(prepare(changes, "1", "dates", { startDate: "2027-01-01" })).rejects.toThrow(/already started/);
+    await expect(prepare(changes, "1", "dates", { endDate: "2026-12-26" })).rejects.toThrow(/end date has passed/);
+    await expect(prepare(changes, "1", "dates", { endDate: null })).rejects.toThrow(/nothing to change/);
+    for (const bad of [{}, null, "soon", "2026-02-30/", { endDate: "2027-02-30" }, { endDate: "2099-01-01" }, { endDate: "" }, []]) await expect(prepare(changes, "1", "dates", bad)).rejects.toMatchObject({ statusCode: 422 });
+  });
+  it("refuses a start in the past or after the end, and settles dates only once Amazon shows them", async () => {
+    const campaigns = [{ ...adsCampaign("1", 10), startDateTime: "2027-01-10T08:00:00Z", endDateTime: "2027-01-21T07:59:59Z" }];
+    const { changes, store } = setupChanges({ campaigns, answer: () => json({ success: [{ index: 0 }], error: [] }, 207) });
+    await expect(prepare(changes, "1", "dates", { startDate: "2026-12-26" })).rejects.toThrow(/start date has passed/);
+    await expect(prepare(changes, "1", "dates", { startDate: "2027-01-21" })).rejects.toThrow(/before the start date/);
+    const { changeId } = await prepare(changes, "1", "dates", { startDate: "2027-01-12" });
+    expect((await send(changes, changeId)).status).toBe("accepted");
+    await expect(prepare(changes, "1", "dates", { startDate: "2027-01-13" })).rejects.toThrow(/does not show the last change/);
+    campaigns[0].startDateTime = "2027-01-12T08:00:00Z";
+    await changes.describe(who);
+    expect(store.rows[0].status).toBe("applied");
+  });
+  it("counts an ended campaign toward the daily limit when its end date moves", async () => {
+    const ended = { ...adsCampaign("2", 5), startDateTime: "2025-12-01T08:00:00Z", endDateTime: "2026-01-01T07:59:59Z" };
+    const { changes, updates } = setupChanges({ store: changeStore({ limit: 1200 }), campaigns: [adsCampaign("1", 10), ended] });
+    await expect(prepare(changes, "2", "dates", { endDate: "2097-02-01" })).rejects.toThrow(/\$15\.00, above your limit of \$12\.00/);
+    await changes.setLimits({ ...who, values: { limitCents: 1500 }, current: { limitCents: 1200 } });
+    const { changeId, controls } = await prepare(changes, "2", "dates", { endDate: "2097-02-01" });
+    expect(controls.changes[0]).toMatchObject({ totalBefore: 1000, totalAfter: 1500 });
+    expect((await send(changes, changeId)).controls.totalCents).toBe(1500);
+    expect(updates).toEqual([[{ campaignId: "2", endDateTime: "2097-02-02T07:59:59Z" }]]);
+  });
+  it("prepares a name and dates together for the page, and changes both back", async () => {
+    const { changes, campaigns } = setupChanges({ campaigns: [{ ...adsCampaign("1", 10), startDateTime: "2026-12-01T08:00:00Z" }] });
+    const answer = await changes.prepareTogether({ ...who, changes: [{ campaignId: "1", field: "name", value: "Nurse" }, { campaignId: "1", field: "dates", value: { endDate: "2097-02-01" } }] });
+    expect(answer).toMatchObject({ saved: 2, refused: 0, controls: { changes: [{ status: "ready" }, { status: "ready" }] } });
+    const batchId = id(900);
+    const { results } = await changes.confirmMany({ ...who, ids: answer.results.map((entry) => entry.id), confirmed: true, batchId });
+    expect(results.map(({ status }) => status)).toEqual(["accepted", "accepted"]);
+    expect(campaigns[0]).toMatchObject({ name: "Nurse", endDateTime: "2097-02-02T07:59:59Z" });
+    expect((await changes.undoBatch({ ...who, batchId })).saved).toBe(2);
   });
   it("holds raises to the limits a confirmer sets, and never a lower amount", async () => {
     const { changes, store } = setupChanges({ store: changeStore({ limit: 100_000 }) });

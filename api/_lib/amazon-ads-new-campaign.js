@@ -28,7 +28,7 @@ export const newCampaignId = (name) => `new:${plain(name).toLowerCase()}`;
 export const isNewCampaign = ({ field }) => field === "new_campaign";
 export const isMade = (change) => !change.campaignId.startsWith("new:");
 
-function readName(value, what) {
+export function readName(value, what) {
   const name = typeof value === "string" ? plain(value) : "";
   if (!name || name.length > MAX_NAME || !/^[\x20-\x7e]+$/.test(name)) throw refuse(`Give ${what} a name of 1 to ${MAX_NAME} plain characters.`);
   return name;

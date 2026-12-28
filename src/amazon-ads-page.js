@@ -318,7 +318,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   function renderTerms() {
     const { searchTerms, searchTermCount } = period();
-    const terms = filterSearchTerms(searchTerms, { search, noOrders, campaigns: picked() });
+    const terms = filterSearchTerms(searchTerms.map((term) => ({ ...term, campaign: controls.find(term.campaignId)?.name || term.campaign })), { search, noOrders, campaigns: picked() });
     view.querySelector("[data-terms]").innerHTML = terms.length ? table("Search terms", '<th scope="col" role="columnheader">Search term</th><th scope="col" role="columnheader">Campaign</th>',
       terms.map((term) => `<tr role="row"><th scope="row" role="rowheader"><span class="catalog-title">${escapeHtml(term.term)}</span></th><td role="cell" data-label="Campaign"><span>${escapeHtml(term.campaign)}<span class="catalog-sku">${escapeHtml(term.adGroup)}</span></span></td>${metricCells(term)}</tr>`).join(""))
       : `<p class="catalog-empty">${searchTerms.length ? "No search terms match." : "Amazon reported no search terms for these days."}</p>`;
@@ -333,7 +333,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       return `<tr role="row" data-campaign-row="${escapeHtml(row.id)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-pick aria-pressed="false">${escapeHtml(row.name)}</button><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${budget}${metricCells(row)}${action}</tr>`;
     }).join("");
     const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
-    const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Pause or restart</span></th>' : "";
+    const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Change, pause, or restart</span></th>' : "";
     return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see its bids and only its search terms. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
   }
 

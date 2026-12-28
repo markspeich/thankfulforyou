@@ -2,8 +2,9 @@
 // or a Claude with ads access (agentId), prepares a change; only a confirmer sends it. Amazon has no way to check an ads change
 // without making it, so the rules here are the only check before real money is affected.
 import { AmazonAdsError } from "./amazon-ads-client.js";
+import { datesProblem, datesText, mergeDates, timesToSend } from "./amazon-ads-dates.js";
 import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
-import { isBid, isBidding, isItem, isSameThing, nameOfBidding, nameOfWords, NONE, nounFor, readLine, readWordsId, refuse, requirePlanWithinLimits, requireWithinLimits, TARGET_KINDS, wordsId } from "./amazon-ads-lines.js";
+import { isBid, isBidding, isItem, isSameThing, isSetting, nameOfSetting, nameOfWords, NONE, nounFor, readLine, readWordsId, refuse, requirePlanWithinLimits, requireWithinLimits, TARGET_KINDS, wordsId } from "./amazon-ads-lines.js";
 import { createCampaign, isMade, isNewCampaign, newCampaignId, readCampaignPlan, sameName, STRATEGIES } from "./amazon-ads-new-campaign.js";
 import { createListingCatalogStore } from "./listing-catalog-store.js";
 
@@ -48,11 +49,12 @@ const dailyCents = ({ state, ended, budgetCents, ruleBudgetCents }) => (state ==
 /** The total to compare with the limit. A change Amazon has not shown yet counts at its higher value. */
 export function totalDailyCents(campaigns, changes = []) {
   return campaigns.reduce((total, campaign) => {
-    const open = changes.filter((change) => change.campaignId === campaign.id && !isItem(change.field) && !isNewCampaign(change) && isOpen(change));
+    const open = changes.filter((change) => change.campaignId === campaign.id && (!isItem(change.field) || change.field === "dates") && !isNewCampaign(change) && isOpen(change));
     return total + Math.max(dailyCents(campaign), dailyCents(open.reduceRight((next, change) => withChange(next, change), campaign)));
   }, 0);
 }
-const withChange = (campaign, { field, after }) => (field === "state" ? { ...campaign, state: after } : { ...campaign, budgetCents: after });
+// New dates are never over already, so an ended campaign can spend again.
+const withChange = (campaign, { field, after }) => ({ ...campaign, ...(field === "state" ? { state: after } : field === "dates" ? { ended: false } : { budgetCents: after }) });
 
 export function createAmazonAdsChangeService({ readAccount, client, store = createAmazonAdsChangeStore(), alert = () => {}, findListings = findShopListings, now = () => new Date() }) {
   const told = new Set();
@@ -81,7 +83,7 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
 
   /** Why what a change is about could not be read, or empty. */
   function unreadable({ bids, negatives, products }, field) {
-    if (!isItem(field) || isBidding(field)) return "";
+    if (!isItem(field) || isSetting(field)) return "";
     if (field === "negative" && negatives.problem) return `Negative keywords could not be read from Amazon. ${negatives.problem}`;
     if (field === "product_state" && products.problem) return `The advertised products could not be read from Amazon. ${products.problem}`;
     return bids.problem ? `Keywords and bids could not be read from Amazon. ${bids.problem}` : "";
@@ -91,7 +93,8 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
   function findItem({ campaigns, bids, negatives, products }, { campaignId, itemId, field }) {
     const campaign = campaigns.find(({ id }) => id === campaignId);
     if (!campaign || !isItem(field)) return campaign && { campaign, value: field === "state" ? campaign.state : campaign.budgetCents };
-    if (isBidding(field)) return { campaign, name: nameOfBidding(field, itemId), value: field === "bid_strategy" ? campaign.bidStrategy : campaign.placementAdjustments.find(({ placement }) => placement === itemId)?.percent ?? 0 };
+    if (field === "name" || field === "dates") return { campaign, name: nameOfSetting(field), value: field === "name" ? campaign.name : datesText(campaign) };
+    if (isBidding(field)) return { campaign, name: nameOfSetting(field, itemId), value: field === "bid_strategy" ? campaign.bidStrategy : campaign.placementAdjustments.find(({ placement }) => placement === itemId)?.percent ?? 0 };
     const isWords = ["negative", "new_target"].includes(field);
     const words = isWords ? readWordsId(itemId, campaignId) : null;
     const target = ["bid", "target_state"].includes(field) ? bids.targets?.find(({ id }) => id === itemId) : null;
@@ -146,15 +149,24 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     const problem = unreadable(current, change.field);
     if (problem) throw refuse(502, problem);
     const item = findItem(current, change);
-    if (!item) throw refuse(404, `Amazon no longer lists that ${isItem(change.field) && !isBidding(change.field) ? "keyword, product, or ad group" : "campaign"}. Reload the page.`);
+    if (!item) throw refuse(404, `Amazon no longer lists that ${isItem(change.field) && !isSetting(change.field) ? "keyword, product, or ad group" : "campaign"}. Reload the page.`);
     return item;
   }
 
   /** Refuses a change that breaks a rule, and says what it does to the daily total. */
   function assess({ current: { campaigns, bids }, changes, item: { campaign, group, target, value }, itemId, field, after, limits }) {
     const { limitCents } = limits;
-    if (campaign.ended) throw refuse(409, "This campaign has ended. Change its end date in Amazon's campaign manager first.");
+    if (campaign.ended && field !== "dates") throw refuse(409, "This campaign has ended. Give it a later end date first.");
     if (changes.some((change) => change.campaignId === campaign.id && isOpen(change) && (itemId ? change.itemId === itemId && change.field === field : !isItem(change.field)))) throw refuse(409, `Amazon does not show the last change to this ${nounFor(field)} yet. Try again in a few minutes.`);
+    if (field === "name") {
+      if (campaigns.some(({ id, name }) => id !== campaign.id && sameName(name, after))) throw refuse(409, `Amazon already has a campaign named "${after}".`);
+      return { isLarge: false };
+    }
+    if (field === "dates") {
+      const problem = datesProblem({ before: value, after, now: now() });
+      if (problem) throw refuse(422, problem);
+      if (!campaign.ended) return { isLarge: false };
+    }
     if (isBidding(field)) {
       if (!STRATEGIES.includes(campaign.bidStrategy)) throw refuse(409, "This campaign bids by Amazon's own rules, or its bidding could not be read. Change it in Amazon's campaign manager.");
       if (changes.some((change) => change.campaignId === campaign.id && isBidding(change.field) && ["sending", "unknown"].includes(change.status))) throw refuse(409, "It is not clear yet whether Amazon made the last change to this campaign's bidding. Try again in a few minutes.");
@@ -165,8 +177,8 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       requireWithinLimits({ field: "bid", before: null, after: after ?? group.bidCents, limits });
       return { defaultCents: group.bidCents, isLarge: false };
     }
-    if (!isBid(field) && isItem(field)) return { isLarge: false };
-    if (itemId) {
+    if (!isBid(field) && isItem(field) && field !== "dates") return { isLarge: false };
+    if (isBid(field)) {
       // Compared with what is bid now, also when that is the ad group's default.
       const bidNow = value ?? group.bidCents;
       const next = after ?? group.bidCents;
@@ -220,6 +232,8 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
         strategy: all.findLast((change) => change.field === "bid_strategy")?.after, percents: Object.fromEntries(all.filter((change) => change.field === "placement").map((change) => [change.itemId, change.after])),
       });
     }
+    if (field === "name") return client.updateCampaign({ ...account, campaignId, name: after });
+    if (field === "dates") return client.updateCampaign({ ...account, campaignId, ...timesToSend({ before: datesText(campaigns.find(({ id }) => id === campaignId)), after, now: now() }) });
     if (field === "new_target") return client.addTarget({ ...account, ...readWordsId(itemId, campaignId), cents: after });
     if (field === "group_state") return client.updateAdGroupState({ ...account, adGroupId: itemId, state: after });
     if (field === "product_state") return client.updateProductState({ ...account, adId: itemId, state: after });
@@ -297,8 +311,9 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
   const listWaiting = async ({ workspaceId, account }) => (await store.listChanges({ workspaceId, accountId: account.accountId })).filter(({ status }) => status === "ready");
 
   /** Compares one change with what Amazon has now. Gives what is saved for review. */
-  function checkLine({ current, changes, limits, line: { campaignId, itemId, field, value } }) {
+  function checkLine({ current, changes, limits, line: { campaignId, itemId, field, value: given } }) {
     const item = requireItem(current, { campaignId, itemId, field });
+    const value = field === "dates" ? mergeDates(item.value, given) : given;
     if (field === "new_target" && current.bids.targets.some(({ adGroupId, isAutomatic }) => isAutomatic && adGroupId === item.group.id)) throw refuse(422, "This is an automatic campaign, where Amazon picks the searches and products. Add it to another campaign.");
     if (field === "new_target" && item.added) throw refuse(422, item.added.state === "PAUSED" ? "This ad group has it already, paused. Restart it instead." : "This ad group has it already.");
     if (field === "negative" && item.value === value) throw refuse(422, value === "ADDED" ? "Amazon already has this negative keyword there." : "Amazon does not list this negative keyword there.");
@@ -352,8 +367,8 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
       return sendNewCampaign({ workspaceId, userId, change });
     }
     const limits = await requireSending(workspaceId);
-    // The daily limit needs the budgets as they are now, after any change just sent. So does a campaign's bidding.
-    const current = known && isItem(change.field) && !isBidding(change.field) ? known : await read(workspaceId);
+    // The daily limit needs the budgets as they are now, after any change just sent. So do a campaign's bidding, name, and dates.
+    const current = known && isItem(change.field) && !isSetting(change.field) ? known : await read(workspaceId);
     const { account } = current;
     if (change.accountId !== account.accountId) throw refuse(409, "This change is for another ads account. Discard it.");
     const item = requireItem(current, change);
@@ -447,6 +462,11 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     async prepareMany({ workspaceId, userId, agentId = null, changes: inputs, reason = "", checkOnly = false }) {
       if (!Array.isArray(inputs) || !inputs.length || inputs.length > MAX_PREPARED_AT_ONCE) throw refuse(400, `Give 1 to ${MAX_PREPARED_AT_ONCE} changes in \`changes\`.`);
       return saveLines({ workspaceId, userId, agentId, inputs, reason, checkOnly: checkOnly === true, current: await read(workspaceId) });
+    },
+    /** The same for the page, which then shows them for review. */
+    async prepareTogether({ workspaceId, userId, changes }) {
+      const answer = await this.prepareMany({ workspaceId, userId, changes });
+      return { ...answer, controls: await describe({ workspaceId, userId }) };
     },
     /** Prepares the old values of changes that were confirmed together, for review. What changed again since then stays. */
     async undoBatch({ workspaceId, userId, batchId }) {

@@ -422,6 +422,69 @@ test("pauses a campaign after a review, and offers to change it back", async ({ 
   expect(posts.at(-1)).toEqual({ action: "prepareChange", campaignId: "2", field: "state", value: "ENABLED" });
 });
 
+test("changes a campaign's name and dates in one review", async ({ page }, testInfo) => {
+  const campaigns = controls().campaigns.map((campaign, index) => ({ ...campaign, ...[{ startDate: "2026-12-01", endDate: null }, { startDate: "2090-01-10", endDate: "2090-02-10" }, { startDate: "2025-01-01", endDate: "2026-01-01", ended: true }][index] }));
+  const setting = (id, field, before, after) => change({ id, field, itemId: field, item: field === "name" ? "Name" : "Dates", before, after, totalBefore: undefined, totalAfter: undefined });
+  const waiting = [setting("n1", "name", "Teacher badge reels", "Teacher <gifts>"), setting("d1", "dates", "2090-01-10/2090-02-10", "2090-01-12/")];
+  let list = [];
+  const now = () => controls({ campaigns: campaigns.map((campaign) => (campaign.id === "2" && list[0]?.status === "applied" ? { ...campaign, name: "Teacher <gifts>", startDate: "2090-01-12", endDate: null } : campaign)), changes: list });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: now() } }),
+    prepareChanges: (route) => { list = waiting; return route.fulfill({ json: { saved: 2, refused: 0, results: [{ index: 0, id: "n1" }, { index: 1, id: "d1" }], controls: now() } }); },
+    prepareChange: (route) => { list = [setting("e1", "dates", "2025-01-01/2026-01-01", "2025-01-01/2090-01-01")]; list[0] = { ...list[0], campaignId: "3", campaign: "Dental <old>", totalBefore: 2000, totalAfter: 2500 }; return route.fulfill({ json: { changeId: "e1", controls: now() } }); },
+    confirmChanges: (route, { ids }) => { list = waiting.map((entry) => ({ ...entry, status: "applied", confirmedAt: "2026-12-27T18:01:00Z", confirmedBy: "mark@example.com" })); return route.fulfill({ json: { results: ids.map((id) => ({ id, status: "accepted", message: null })), stopped: false, controls: now() } }); },
+  });
+  await dismiss(page);
+  const table = page.getByRole("table", { name: "Campaigns" });
+  await expect(table).toContainText("Starts Jan 10, 2090 · Ends Feb 10, 2090");
+  await page.screenshot({ path: testInfo.outputPath("edit-buttons.png") });
+  await page.getByRole("button", { name: "Change name and dates of Nurse badge reels" }).click();
+  await expect(page.getByLabel("Start date")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Change name and dates of Nurse badge reels" })).toBeFocused();
+  await page.getByRole("button", { name: "Change name and dates of Teacher badge reels" }).click();
+  const dialog = page.getByRole("dialog", { name: "Change name and dates" });
+  const review = dialog.getByRole("button", { name: "Review change" });
+  await review.click();
+  await expect(dialog.getByRole("alert")).toHaveText("Nothing is different yet.");
+  await dialog.getByLabel("Campaign name").fill("Teacher <gifts>");
+  await dialog.getByLabel("End date").fill("2090-01-01");
+  await review.click();
+  await expect(dialog.getByRole("alert")).toHaveText("The end date is before the start date.");
+  await page.screenshot({ path: testInfo.outputPath("edit-dialog.png") });
+  await dialog.getByLabel("Start date").fill("2090-01-12");
+  await dialog.getByLabel("End date").fill("");
+  await review.click();
+  expect(posts).toEqual([{ action: "prepareChanges", changes: [{ campaignId: "2", field: "name", value: "Teacher <gifts>" }, { campaignId: "2", field: "dates", value: { startDate: "2090-01-12", endDate: null } }] }]);
+  const both = page.getByRole("dialog", { name: "Send 2 changes to Amazon?" });
+  expect(await facts(both, "Changes")).toEqual(["Campaigns renamed: 1", "Campaign dates changed: 1"]);
+  expect((await facts(both, "Names and dates")).sort()).toEqual(["Teacher badge reels: Jan 10, 2090 to Feb 10, 2090 → Jan 12, 2090, no end date", "Teacher badge reels: Teacher badge reels → Teacher <gifts>"]);
+  await page.screenshot({ path: testInfo.outputPath("edit-review.png") });
+  await both.getByRole("button", { name: "Confirm and send all 2" }).click();
+  await expect(page.getByRole("button", { name: "Pause Teacher <gifts>" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Search terms" })).toContainText("Teacher <gifts>");
+  const log = page.getByRole("table", { name: "Change log" });
+  await expect(log).toContainText("Jan 12, 2090, no end date");
+  await expect(log.getByRole("button", { name: "Change back" })).toHaveCount(2);
+  await log.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("edit-log.png") });
+
+  // One that has ended can only get a later end, which counts toward the daily limit again.
+  await page.getByRole("button", { name: "Change name and dates of Dental <old>" }).click();
+  await expect(dialog.getByLabel("Campaign name")).toBeDisabled();
+  await dialog.getByLabel("End date").fill("2090-01-01");
+  await review.click();
+  expect(posts.at(-1)).toEqual({ action: "prepareChange", campaignId: "3", field: "dates", value: { endDate: "2090-01-01" } });
+  const one = page.getByRole("dialog", { name: "Send this change to Amazon?" });
+  expect(await facts(one, "Change")).toEqual(["Campaign: Dental <old>", "Current dates: Jan 1, 2025 to Jan 1, 2026", "New dates: Jan 1, 2025 to Jan 1, 2090", "All budgets now: $20.00 a day", "All budgets after: $25.00 a day", "Your limit: $30.00 a day"]);
+  await expect(one).toContainText("can spend money again right away");
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Change name and dates of Nurse badge reels" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("edit-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("a budget change checks the amount and asks twice about a large one", async ({ page }) => {
   const large = change({ field: "budget", before: 1000, after: 2500, totalAfter: 3500, isLarge: true });
   const posts = await openApp(page, "/amazon-ads", connected(), {

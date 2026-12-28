@@ -1,4 +1,5 @@
 import { gunzipSync } from "node:zlib";
+import { datesFrom } from "./amazon-ads-dates.js";
 
 // The Amazon Ads API is separate from the Selling Partner API: it has its own app,
 // sign-in, and host. The calls named update, add, remove, and create change ads, except createReport.
@@ -124,7 +125,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     if (!campaign?.campaignId || !["ENABLED", "PAUSED"].includes(campaign.state) || budget?.recurrenceTimePeriod !== "DAILY" || amount?.currencyCode !== "USD" || !Number.isFinite(amount.value)) throw new AmazonAdsError("Amazon sent a campaign this page cannot read, so ads can't be changed here right now.");
     return {
       id: String(campaign.campaignId), name: safeReason(campaign.name) || "Campaign", state: campaign.state, budgetCents: Math.round(amount.value * 100),
-      ruleBudgetCents: Number.isFinite(amount.ruleValue) ? Math.round(amount.ruleValue * 100) : null, ended: Boolean(campaign.endDateTime) && Date.parse(campaign.endDateTime) < Date.now(),
+      ruleBudgetCents: Number.isFinite(amount.ruleValue) ? Math.round(amount.ruleValue * 100) : null, ended: Boolean(campaign.endDateTime) && Date.parse(campaign.endDateTime) < Date.now(), ...datesFrom(campaign),
       ...biddingFrom(campaign.optimizations?.bidSettings), bidSettings: campaign.optimizations?.bidSettings || {},
     };
   }
@@ -301,7 +302,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
       return found;
     },
     // Only the given value is sent, so nothing else can change.
-    updateCampaign: ({ campaignId, state, budgetCents, ...account }) => update("campaigns", account, { campaignId, ...(state ? { state } : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] }) }),
+    updateCampaign: ({ campaignId, state, budgetCents, name, startDateTime, endDateTime, ...account }) => update("campaigns", account, { campaignId, ...(state ? { state } : {}), ...(name ? { name } : {}), ...(startDateTime ? { startDateTime } : {}), ...(endDateTime ? { endDateTime } : {}), ...(budgetCents === undefined ? {} : { budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }] }) }),
     /** Without an amount the target goes back to its ad group's default bid. */
     updateBid: ({ targetId, cents, ...account }) => update("targets", account, { targetId, bid: { bid: cents === null ? null : cents / 100 } }),
     updateTargetState: ({ targetId, state, ...account }) => update("targets", account, { targetId, state }),
