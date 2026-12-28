@@ -6672,6 +6672,14 @@ img.database-order-row-thumbnail {
 [data-ads-log] .catalog-button { margin-top: 8px; }
 [data-ads-log]:focus { outline: none; }
 .ads-heading { margin: 0; padding: 16px 16px 12px; font-size: 1rem; }
+.ads-fact-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 16px 28px; align-items: start; }
+.ads-facts { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.ads-facts caption { padding-bottom: 6px; color: var(--ink); font-weight: 700; text-align: left; }
+.ads-facts :is(th, td) { padding: 6px 0; border-top: 1px solid #edf1f5; vertical-align: top; overflow-wrap: anywhere; }
+.ads-facts th { width: 45%; padding-right: 12px; color: var(--muted); font-weight: 500; text-align: left; }
+.ads-facts td { color: var(--ink); font-variant-numeric: tabular-nums; }
+.ads-facts strong { padding: 1px 5px; margin-left: -5px; border-radius: 4px; background: #d9f0ec; }
+.ads-dialog:has(.ads-facts) { width: min(720px, calc(100vw - 32px)); max-width: none; }
 .catalog-section .ads-reason { margin: 4px 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .ads-intro { margin: -8px 0 0; padding: 0 16px 12px; color: var(--muted); font-size: 0.85rem; }
 

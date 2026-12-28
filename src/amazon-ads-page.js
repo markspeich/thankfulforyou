@@ -62,7 +62,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   function monthResults({ field, campaignId, itemId }) {
     const month = data?.periods?.find((entry) => entry.days === 30);
     if (!month || field === "default_bid" || (["bid", "target_state"].includes(field) && !month.targets)) return null;
-    return (["bid", "target_state"].includes(field) ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0 };
+    return (["bid", "target_state"].includes(field) ? month.targets.find(({ id }) => id === itemId) : month.campaigns.find(({ id }) => id === campaignId)) || { spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 };
   }
 
   // While Amazon prepares a report, look for it once a minute. The hourly job also collects it.

@@ -34,6 +34,11 @@ const controls = (values = {}) => ({
   ], ...values,
 });
 const change = (values) => ({ id: "c1", campaignId: "2", campaign: "Teacher badge reels", field: "state", before: "ENABLED", after: "PAUSED", status: "ready", message: null, createdAt: "2026-12-27T18:00:00Z", confirmedAt: null, preparedBy: "mark@example.com", confirmedBy: null, moved: false, totalBefore: 2000, totalAfter: 1000, isLarge: false, ...values });
+/** The rows of one fact table, as "label: value". */
+const facts = async (scope, name) => {
+  await scope.getByRole("table", { name }).waitFor();
+  return scope.getByRole("table", { name }).getByRole("row").evaluateAll((rows) => rows.map((row) => [...row.cells].map((cell) => cell.textContent).join(": ")));
+};
 const dismiss = (page) => page.getByRole("button", { name: "Done" }).click();
 
 async function openApp(page, path, view, respond = {}) {
@@ -146,9 +151,8 @@ test("lists a picked campaign's bids and changes one after a review", async ({ p
   await amount.fill("1.20");
   await amount.press("Enter");
   const review = page.getByRole("dialog", { name: "Send this change to Amazon?" });
-  await expect(review).toContainText("Default bid, $0.50");
-  await expect(review).toContainText("Last 30 days: $9.70 spent, $59.97 in ad sales, 3 orders.");
-  await expect(review).not.toContainText("All running budgets");
+  expect(await facts(review, "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Main", "Keyword: teacher <gift>", "Keyword type: Broad match", "Current bid: $0.50 (default bid)", "New bid: $1.20"]);
+  expect(await facts(review, "Last 30 days")).toEqual(["Spend: $9.70", "Ad sales: $59.97", "Orders: 3", "ACOS: 16.2%", "ROAS: 6.18", "Clicks: 17", "Cost per click: $0.57", "Click-through rate: 0.79%", "Views: 2,140"]);
   await page.screenshot({ path: testInfo.outputPath("bid-review.png") });
   await review.getByLabel("This is more than double the bid.").check();
   await review.getByRole("button", { name: "Confirm and send" }).click();
@@ -217,10 +221,9 @@ test("pauses a keyword after a review, and offers to change it back", async ({ p
   await expect(page.getByRole("button", { name: "Restart Close match, Automatic targeting" })).toBeVisible();
   await page.getByRole("button", { name: "Pause badge holder, Phrase match" }).click();
   const review = page.getByRole("dialog", { name: "Send this change to Amazon?" });
-  await expect(review).toContainText("Running");
-  await expect(review).toContainText("Last 30 days: $12.40 spent, $0.00 in ad sales, 0 orders.");
-  await expect(review).toContainText("Shoppers stop seeing your ad for this keyword.");
-  await expect(review).not.toContainText("All running budgets");
+  expect(await facts(review, "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Main", "Keyword: badge holder", "Keyword type: Phrase match", "Current status: Running", "New status: Paused"]);
+  expect(await facts(review, "Last 30 days")).toEqual(expect.arrayContaining(["Spend: $12.40", "Orders: 0", "ACOS: No sales", "ROAS: 0.00"]));
+  await expect(review).toContainText("The bid and results stay");
   await page.screenshot({ path: testInfo.outputPath("pause-review.png") });
   await review.getByRole("button", { name: "Confirm and send" }).click();
   await expect(page.getByText("Amazon now shows badge holder, Phrase match with the new status.")).toBeVisible();
@@ -272,7 +275,9 @@ test("a default bid shows who uses it, and missing results or bids say so", asyn
   await page.getByRole("button", { name: "Change default bid of Main, now $0.50" }).click();
   await page.getByLabel("Highest price for one click, in dollars").fill("0.45");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" })).toContainText("1 without a bid of its own will use this.");
+  await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" })).toContainText("Keywords using it");
+  expect(await facts(page.getByRole("dialog"), "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Main", "Keywords using it: 1", "Current default bid: $0.50", "New default bid: $0.45"]);
+  await expect(page.getByRole("table", { name: "Last 30 days" })).toHaveCount(0);
   expect(posts).toEqual([{ action: "prepareChange", campaignId: "2", itemId: "g2", field: "default_bid", value: 45 }]);
   problem = true;
   await page.setViewportSize({ width: 390, height: 844 });
@@ -352,7 +357,8 @@ test("pauses a campaign after a review, and offers to change it back", async ({ 
   await page.getByRole("button", { name: "Pause Teacher badge reels" }).click();
   const review = page.getByRole("dialog", { name: "Send this change to Amazon?" });
   await expect(review).toContainText("Paused");
-  await expect(review).toContainText("$10.00");
+  expect(await facts(review, "Change")).toEqual(["Campaign: Teacher badge reels", "Current status: Running", "New status: Paused", "All budgets now: $20.00 a day", "All budgets after: $10.00 a day", "Your limit: $30.00 a day"]);
+  expect(await facts(review, "Last 30 days")).toEqual(expect.arrayContaining(["Spend: $22.10", "Orders: 3"]));
   await page.screenshot({ path: testInfo.outputPath("review.png") });
   await page.keyboard.press("Escape");
   expect(posts).toEqual([{ action: "prepareChange", campaignId: "2", field: "state", value: "PAUSED" }]);
@@ -429,11 +435,22 @@ test("results stay when budgets cannot be read, and phones fit", async ({ page }
 
 test("shows who prepared a change and why, before it is confirmed", async ({ page }, testInfo) => {
   const waiting = change({ field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55, defaultCents: 50, preparedBy: "Marketing", reason: "22 clicks and $12.40 spent in 30 days, <no> orders." });
-  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ changes: [waiting] }) } }) });
+  await page.setViewportSize({ width: 1064, height: 1136 });
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ changes: [waiting, change({ id: "c2" })] }) } }) });
   await dismiss(page);
   const section = page.locator(".amazon-waiting");
+  expect(await facts(section.getByRole("listitem").first(), "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Main", "Keyword: badge holder", "Keyword type: Phrase match", "Current bid: $0.70", "New bid: $0.55"]);
+  await expect(section.getByRole("table", { name: "Last 30 days" })).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath("waiting.png") });
   await expect(section).toContainText("Marketing: 22 clicks and $12.40 spent in 30 days, <no> orders.");
-  await section.getByRole("button", { name: "Review and confirm" }).click();
+  await section.getByRole("button", { name: "Review and confirm" }).first().click();
   await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" })).toContainText("Marketing: 22 clicks");
   await page.screenshot({ path: testInfo.outputPath("agent-change.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath("agent-change-phone.png") });
+  await expect(page.getByRole("button", { name: "Confirm and send" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await section.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("waiting-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

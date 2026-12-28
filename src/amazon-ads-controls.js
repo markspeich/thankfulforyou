@@ -79,18 +79,10 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const change = controls.changes.find((entry) => entry.id === id);
     if (!change || change.problem || change.moved) return;
     const focus = `[data-change="${id}"]`;
-    const forBid = isBid(change.field);
     const forItem = Boolean(change.itemId);
-    const month = results(change);
-    const inReview = (value) => (value === null ? `Default bid, ${money(change.defaultCents)}` : showValue(change.field, value));
-    const dialog = openDialog("Send this change to Amazon?", `<p><strong>${escapeHtml(change.campaign)}</strong>${forItem ? `, ${escapeHtml(change.item)}` : ""}. This changes real ad spending right away.</p>${reasonOf(change)}
-      <table class="amazon-comparison"><thead><tr><th scope="col">Field</th><th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>
-        <tr><th scope="row">${LABELS[change.field]}</th><td data-label="Now">${inReview(change.before)}</td><td data-label="After"><strong>${inReview(change.after)}</strong></td></tr>
-        ${forItem ? "" : `<tr><th scope="row">All running budgets, per day</th><td data-label="Now">${money(change.totalBefore)}</td><td data-label="After">${money(change.totalAfter)}</td></tr>`}</tbody></table>
-      ${month ? `<p>Last 30 days: ${money(month.spendCents)} spent, ${money(month.salesCents)} in ad sales, ${month.orders.toLocaleString("en-US")} ${month.orders === 1 ? "order" : "orders"}.</p>` : ""}
-      ${change.field === "default_bid" ? `<p>${change.usedBy ? `${change.usedBy} without a bid of ${change.usedBy === 1 ? "its" : "their"} own will use this.` : "Everything in this ad group has its own bid, so this changes nothing there now."}</p>` : ""}
-      <p>${change.field === "target_state" ? (change.after === "PAUSED" ? "Shoppers stop seeing your ad for this keyword. Its bid and results stay, and you can restart it here. The campaign's budget goes to its other keywords." : "Your ad can show for this keyword again, with the bid it has now.") : forBid ? "A bid is the most you offer for one click. Some campaign settings let Amazon go higher for certain shoppers or placements." : `Your limit is ${money(controls.limitCents)} a day. Amazon averages budgets over the month, so a single day can cost more.`}</p>
-      ${change.isLarge ? `<label class="amazon-review-check"><input type="checkbox" data-large-change /> This is more than double the ${forBid ? "bid" : "budget"}. The amount is right.</label>` : ""}`, "Confirm and send", focus, async (_, close) => {
+    const dialog = openDialog("Send this change to Amazon?", `${facts(change)}${reasonOf(change)}
+      <p>${change.field === "target_state" && change.after === "PAUSED" ? "The bid and results stay, and you can restart it here." : forItem ? "This changes real ad spending right away." : "This changes real ad spending right away. Amazon averages budgets over the month, so a single day can cost more."}</p>
+      ${change.isLarge ? `<label class="amazon-review-check"><input type="checkbox" data-large-change /> This is more than double the ${isBid(change.field) ? "bid" : "budget"}. The amount is right.</label>` : ""}`, "Confirm and send", focus, async (_, close) => {
       const largeChange = Boolean(tick?.checked);
       close({ focus: false });
       const result = await run({ title: "Sending Change", description: "Reading the current value once more, then sending only this change.", progressLabel: "Sending to Amazon...", failure: "Unable to send the change.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: "confirmChange", id, confirmed: true, largeChange });
@@ -111,7 +103,32 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   }
 
   const reasonOf = ({ reason, preparedBy }) => (reason ? `<p class="ads-reason"><strong>${escapeHtml(preparedBy || "Reason")}:</strong> ${escapeHtml(reason)}</p>` : "");
-  const waitingItem = (change) => `<li><p><strong>${escapeHtml(change.campaign)}</strong>: ${escapeHtml(summary(change))}</p><p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>${reasonOf(change)}
+  const factTable = (caption, rows) => `<table class="ads-facts"><caption>${caption}</caption><tbody>${rows.map(([label, value, isNew]) => `<tr><th scope="row">${label}</th><td>${isNew ? `<strong>${escapeHtml(value)}</strong>` : escapeHtml(value)}</td></tr>`).join("")}</tbody></table>`;
+  /** A waiting change and the last 30 days of what it is about, one fact per row. */
+  function facts(change) {
+    const { field, before, after, itemId } = change;
+    const target = ["bid", "target_state"].includes(field) ? findTarget(itemId) : null;
+    const group = findGroup(target ? target.adGroupId : itemId);
+    const isKeyword = !target || ["Broad match", "Phrase match", "Exact match"].includes(target.kind);
+    const noun = isKeyword ? "Keyword" : "Target";
+    const what = isBid(field) ? (field === "bid" ? "bid" : "default bid") : field === "budget" ? "daily budget" : "status";
+    const show = (value) => (value === null ? `${money(change.defaultCents ?? group?.bidCents)} (default bid)` : showValue(field, value));
+    const month = results(change);
+    return `<div class="ads-fact-tables">${factTable("Change", [
+      ["Campaign", change.campaign],
+      ...(group ? [["Ad group", group.name]] : []),
+      ...(target ? [[noun, target.name], ...(target.kind ? [[`${noun} type`, target.kind]] : [])] : itemId && field !== "default_bid" ? [["Keyword", change.item]] : []),
+      ...(change.usedBy === undefined ? [] : [["Keywords using it", String(change.usedBy)]]),
+      [`Current ${what}`, show(before)], [`New ${what}`, show(after), true],
+      ...(itemId || change.totalAfter === undefined ? [] : [["All budgets now", `${money(change.totalBefore)} a day`], ["All budgets after", `${money(change.totalAfter)} a day`], ["Your limit", `${money(controls.limitCents)} a day`]]),
+    ])}${month ? factTable("Last 30 days", [
+      ["Spend", money(month.spendCents)], ["Ad sales", money(month.salesCents)], ["Orders", month.orders.toLocaleString("en-US")],
+      ["ACOS", month.salesCents ? `${((month.spendCents / month.salesCents) * 100).toFixed(1)}%` : "No sales"], ["ROAS", month.spendCents ? (month.salesCents / month.spendCents).toFixed(2) : "No spend"],
+      ["Clicks", month.clicks.toLocaleString("en-US")], ["Cost per click", month.clicks ? money(month.spendCents / month.clicks) : "No clicks"],
+      ["Click-through rate", month.impressions ? `${((month.clicks / month.impressions) * 100).toFixed(2)}%` : "No views"], ["Views", month.impressions.toLocaleString("en-US")],
+    ]) : ""}</div>`;
+  }
+  const waitingItem = (change) => `<li class="amazon-change">${facts(change)}<p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>${reasonOf(change)}
     ${change.moved || change.problem ? `<p class="catalog-error">${escapeHtml(change.moved ? "This changed on Amazon since then. Discard this and make the change again." : change.problem)}</p>` : ""}
     <div class="catalog-actions">${controls.canConfirm && !change.moved && !change.problem ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${change.id}">Review and confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${change.id}">Discard</button></div></li>`;
   const logItem = (change) => {
