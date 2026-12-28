@@ -35,6 +35,7 @@ const controls = (values = {}) => ({
   ], ...values,
 });
 const adDay = (day, days) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#cfe8e4"/><circle cx="300" cy="300" r="170" fill="#c96a00"/></svg>')}`;
 const listingSales = (key, title, values = {}) => ({ key, asin: key, skus: [`SKU-${key}`], title, isListed: true, fulfilledByAmazon: false, orders: 0, units: 0, totalSalesCents: 0, previousSalesCents: 0, adSpendCents: 0, adSalesCents: 0, adOrders: 0, withoutAdsCents: 0, ...values });
 /** Sample answer: totals per listing, or the weeks of one. Ads start in the 40th week. */
 function salesByListing({ from, to, by }) {
@@ -48,7 +49,7 @@ function salesByListing({ from, to, by }) {
     }) };
   }
   const rows = [
-    listingSales("B1", "Nurse badge reel <custom>", { orders: 21, units: 23, totalSalesCents: 41979, previousSalesCents: 30000, adSpendCents: 4210, adSalesCents: 17991, adOrders: 9, withoutAdsCents: 23988 }),
+    listingSales("B1", "Nurse badge reel <custom>", { orders: 21, units: 23, totalSalesCents: 41979, previousSalesCents: 30000, imageUrl: PICTURE, adSpendCents: 4210, adSalesCents: 17991, adOrders: 9, withoutAdsCents: 23988 }),
     listingSales("B2", "Teacher badge reel", { orders: 2, units: 2, totalSalesCents: 3998, previousSalesCents: 5000, adSpendCents: 2210, adSalesCents: 5997, adOrders: 3, withoutAdsCents: null }),
     listingSales("OLD", "Old reel", { skus: ["OLD"], isListed: false, orders: 1, units: 1, totalSalesCents: 1999, previousSalesCents: 0, withoutAdsCents: 1999 }),
     ...Array.from({ length: 10 }, (_, index) => listingSales(`Z${index}`, `Quiet reel ${index}`)),
@@ -1033,15 +1034,15 @@ test("shows total sales by listing beside the ads, and week by week", async ({ p
   await page.getByRole("button", { name: "Show all listings" }).click();
   await expect(sales.getByText("Quiet reel 9")).toBeVisible();
   await page.getByRole("button", { name: "Show fewer listings" }).click();
-  await nurse.getByRole("button").click();
-  await expect(nurse.getByRole("button")).toBeFocused();
+  await nurse.locator("[data-sales-open]").click();
+  await expect(nurse.locator("[data-sales-open]")).toBeFocused();
   await expect(page.getByText("Saved ad results start Oct 6, 2026")).toBeVisible();
   await page.locator("[data-sales-chart]").hover();
   await expect(page.locator("[data-tip]")).toContainText("Total sales");
   await page.locator(".ads-weeks").screenshot({ path: testInfo.outputPath("sales.png") });
   await page.getByText("Show the numbers by week").click();
   await expect(page.getByRole("table", { name: /Weeks of Nurse/ }).getByRole("row")).toHaveCount(51);
-  await nurse.getByRole("button").click();
+  await nurse.locator("[data-sales-open]").click();
   await expect(page.locator("[data-sales-chart]")).toHaveCount(0);
 });
 
@@ -1067,7 +1068,7 @@ test("fits sales by listing on a phone", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, "/amazon-ads/sales", connected());
   await dismiss(page);
-  await page.locator("[data-sales]").getByRole("button", { name: /Nurse/ }).click();
+  await page.getByRole("button", { name: /^Nurse/ }).click();
   await expect(page.locator("[data-sales-chart]")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.locator(".ads-weeks").screenshot({ path: testInfo.outputPath("sales-phone.png") });
@@ -1142,4 +1143,25 @@ test("the dashboard says why it could not be read, and what is not there yet", a
   answer = { json: { dashboard: { firstDay: null, target: { percent: null, canSet: false }, updatedAt: null, problem: null } } };
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("No ad results are saved yet.")).toBeVisible();
+});
+
+test("shows each listing's main image, which opens large", async ({ page }, testInfo) => {
+  await openApp(page, "/amazon-ads/sales", connected());
+  await dismiss(page);
+  const sales = page.getByRole("table", { name: "Sales by listing" });
+  await expect(sales.locator("img")).toHaveCount(1);
+  await sales.screenshot({ path: testInfo.outputPath("pictures.png") });
+  const picture = page.getByRole("button", { name: "View main photo of Nurse badge reel <custom> full screen" });
+  await picture.click();
+  const viewer = page.getByRole("dialog", { name: "Listing photo" });
+  await expect(viewer).toContainText("600 × 600 px");
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(picture).toBeFocused();
+  // The picture opens only itself, not the weeks.
+  await expect(page.locator("[data-sales-chart]")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await expect(page.getByRole("button", { name: "Dashboard", exact: true })).not.toBeInViewport();
+  await sales.getByRole("row").nth(2).screenshot({ path: testInfo.outputPath("pictures-phone.png") });
 });

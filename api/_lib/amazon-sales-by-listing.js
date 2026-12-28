@@ -66,7 +66,7 @@ export function createSalesByListing({ store = createSalesByListingStore(), read
         const key = entry.asin || entry.sku;
         keyBySku.set(entry.sku, key);
         const found = known.get(key);
-        if (found) { found.skus.push(entry.sku); found.fulfilledByAmazon ||= Boolean(entry.fulfilledByAmazon); }
+        if (found) { found.skus.push(entry.sku); found.imageUrl ||= entry.imageUrl || null; found.fulfilledByAmazon ||= Boolean(entry.fulfilledByAmazon); }
         else known.set(key, { key, asin: entry.asin || null, skus: [entry.sku], title: entry.title || entry.sku, imageUrl: entry.imageUrl || null, isListed: true, fulfilledByAmazon: Boolean(entry.fulfilledByAmazon) });
       }
       const describe = (key, values) => { if (!known.has(key)) known.set(key, { key, asin: null, skus: [], title: key, imageUrl: null, isListed: false, fulfilledByAmazon: false, ...values }); return key; };

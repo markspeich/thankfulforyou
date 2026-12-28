@@ -1,4 +1,6 @@
 // The "Sales by listing" part of the Amazon Ads page: total Amazon sales beside what the ads cost and sold.
+import { photoButtonMarkup } from "./photo-viewer.js";
+
 const SHORT_COUNT = 10;
 const WEEKS = 52;
 const SERIES = [["totalSalesCents", "Total sales", "is-total"], ["adSalesCents", "Ad sales", "is-ads"], ["adSpendCents", "Ad cost", "is-cost"]];
@@ -92,13 +94,15 @@ export function createAmazonAdsSales({ view, request, onAuthenticationError }) {
     cell("Ad cost share", costShare(row)),
   ].join("");
   const HEADS = [["Total sales", "All Amazon sales, with and without ads"], ["Orders"], ["Ad sales", "Sales Amazon credits to the ads"], ["Without ads", "Total sales minus ad sales. An estimate"], ["Ad cost"], ["Ad cost share", "Ad cost as a share of total sales"]];
-  const heads = (first) => `<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${first}</th>${HEADS.map(([label, title]) => `<th scope="col" role="columnheader" class="is-num"${title ? ` title="${title}"` : ""}>${label}</th>`).join("")}</tr></thead>`;
+  const heads = (first, before = "") => `<thead role="rowgroup"><tr role="row">${before}<th scope="col" role="columnheader">${first}</th>${HEADS.map(([label, title]) => `<th scope="col" role="columnheader" class="is-num"${title ? ` title="${title}"` : ""}>${label}</th>`).join("")}</tr></thead>`;
+
+  const picture = (row) => `<td role="cell" class="ads-picture">${row.imageUrl ? photoButtonMarkup(row.imageUrl, `Main photo of ${row.title}`, { className: "catalog-photo" }) : '<span class="catalog-photo is-empty" aria-hidden="true"></span>'}</td>`;
 
   function listingRow(row) {
     const isOpen = row.key === openKey;
     const notes = [row.skus.length ? `SKU ${row.skus.join(", ")}` : "", row.isListed ? "" : "Not on Amazon now", row.fulfilledByAmazon ? "Shipped by Amazon, so sales may be missing" : ""].filter(Boolean).join(" · ");
-    return `<tr role="row" class="${isOpen ? "is-picked" : ""}" data-sales-row="${escapeHtml(row.key)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-sales-open="${escapeHtml(row.key)}" aria-expanded="${isOpen}">${escapeHtml(row.title)}</button><span class="catalog-sku">${escapeHtml(notes)}</span></th>${amountCells(row)}</tr>`
-      + (isOpen ? `<tr role="row" class="ads-weeks-row"><td role="cell" colspan="${HEADS.length + 1}">${weeksView(row)}</td></tr>` : "");
+    return `<tr role="row" class="${isOpen ? "is-picked" : ""}" data-sales-row="${escapeHtml(row.key)}">${picture(row)}<th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-sales-open="${escapeHtml(row.key)}" aria-expanded="${isOpen}">${escapeHtml(row.title)}</button><span class="catalog-sku">${escapeHtml(notes)}</span></th>${amountCells(row)}</tr>`
+      + (isOpen ? `<tr role="row" class="ads-weeks-row"><td role="cell" colspan="${HEADS.length + 2}">${weeksView(row)}</td></tr>` : "");
   }
 
   function chart(rows) {
@@ -149,7 +153,7 @@ export function createAmazonAdsSales({ view, request, onAuthenticationError }) {
       all.adSalesCents === null ? `Amazon's ad results per listing are not ready for these days, so the ad columns are empty.${ads.problem ? ` ${escapeHtml(ads.problem)}` : " The app asks for them every hour."}` : "",
       rows.some(({ fulfilledByAmazon }) => fulfilledByAmazon) ? "Orders that Amazon ships itself may be missing from total sales." : "",
     ].filter(Boolean);
-    return `${notes.map((note) => `<p class="ads-intro">${note}</p>`).join("")}<div class="catalog-table-wrap"><table class="catalog-table" role="table" aria-label="Sales by listing">${heads("Listing")}<tbody role="rowgroup"><tr role="row" class="ads-all-row"><th scope="row" role="rowheader"><span class="catalog-title">All listings</span></th>${amountCells(all)}</tr>${shown.map(listingRow).join("")}</tbody></table></div>
+    return `${notes.map((note) => `<p class="ads-intro">${note}</p>`).join("")}<div class="catalog-table-wrap"><table class="catalog-table" role="table" aria-label="Sales by listing">${heads("Listing", '<th scope="col" role="columnheader" class="ads-picture"><span class="catalog-visually-hidden">Main photo</span></th>')}<tbody role="rowgroup"><tr role="row" class="ads-all-row"><td role="cell" class="ads-picture"></td><th scope="row" role="rowheader"><span class="catalog-title">All listings</span></th>${amountCells(all)}</tr>${shown.map(listingRow).join("")}</tbody></table></div>
       ${canShorten ? `<div class="ads-more"><p class="catalog-muted">Showing ${count(shown.length)} of ${count(rows.length)}, most sales first.</p><button type="button" class="catalog-button" data-sales-all aria-expanded="${showsAll}">${showsAll ? "Show fewer listings" : "Show all listings"}</button></div>` : ""}`;
   }
 

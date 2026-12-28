@@ -6725,6 +6725,8 @@ img.database-order-row-thumbnail {
 [data-ads-log]:focus { outline: none; }
 .ads-view [data-sales-row] { cursor: pointer; }
 .ads-sales .catalog-table .is-num { padding-right: 14px; }
+.ads-view .catalog-table .ads-picture:first-child { width: 52px; padding-right: 2px; }
+.ads-view .ads-picture + th { width: 24%; }
 .ads-view .ads-all-row > * { background: #f7f9fb; font-weight: 700; }
 .ads-sales .ads-all-row .catalog-sku { font-weight: 400; }
 .ads-view .ads-weeks-row, .ads-view .ads-weeks-row:hover { background: none; }
@@ -6756,6 +6758,9 @@ img.database-order-row-thumbnail {
 .ads-chart-tip .ads-key { margin-right: 8px; }
 .ads-chart-scroll { overflow-x: auto; }
 @media (max-width: 820px) {
+  .ads-view .catalog-table tbody .ads-picture { display: block; width: auto; padding: 0; }
+  .ads-view .catalog-table tbody .ads-picture:empty { display: none; }
+  .ads-view .catalog-table tbody .ads-picture + th { width: auto; }
   .ads-view .catalog-table tbody .ads-weeks-row { display: block; }
   .ads-view .catalog-table tbody .ads-weeks-row > td { display: block; padding: 0; }
   .ads-view .catalog-table tbody .ads-weeks { justify-self: stretch; min-width: 0; }

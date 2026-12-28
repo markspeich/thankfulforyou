@@ -8,7 +8,7 @@ const line = (sku, cents, quantity = 1) => ({ sku, title: `Title ${sku}`, quanti
 const order = (day, subtotalCents, ...items) => ({ day, subtotalCents, unitCount: 1, items });
 const ad = (itemId, spendCents, salesCents, day) => ({ itemId, spendCents, salesCents, orders: 1, ...(day ? { day } : {}) });
 const LISTINGS = [
-  { sku: "RN", asin: "B1", title: "Nurse reel" }, { sku: "RN-2", asin: "B1", title: "Nurse reel" },
+  { sku: "RN", asin: "B1", title: "Nurse reel" }, { sku: "RN-2", asin: "B1", title: "Nurse reel", imageUrl: "https://m.example/rn.jpg" },
   { sku: "COW", asin: "B2", title: "Cow reel", fulfilledByAmazon: true }, { sku: "P", asin: "B9", title: "Group", isVariationParent: true },
 ];
 function setup({ orders = [], ads = [], history = {} } = {}) {
@@ -32,6 +32,7 @@ describe("total Amazon sales by listing", () => {
       ["OLD", 0, 0, 0, 700, 0, 0, 0],
     ]);
     expect(result.rows[0].skus).toEqual(["RN", "RN-2"]);
+    expect(result.rows[0].imageUrl).toBe("https://m.example/rn.jpg");
     expect(result.rows[1].fulfilledByAmazon).toBe(true);
     expect(result.rows[2]).toMatchObject({ isListed: false, title: "Title OLD" });
     expect(result.all).toMatchObject({ orders: 2, units: 4, totalSalesCents: 2800, previousSalesCents: 1200, adSalesCents: 3100, withoutAdsCents: null });

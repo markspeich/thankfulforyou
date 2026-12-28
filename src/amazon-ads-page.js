@@ -3,6 +3,7 @@ import { createAmazonAdsControls, isBlocked, readNegative } from "./amazon-ads-c
 import { createAmazonAdsDashboard } from "./amazon-ads-dashboard.js";
 import { createAmazonAdsSales } from "./amazon-ads-sales.js";
 import { AMAZON_ADS_PAGES, readAmazonAdsPage } from "./app-routes.js";
+import { createPhotoViewer } from "./photo-viewer.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const CHECK_INTERVAL_MS = 60_000;
@@ -43,6 +44,8 @@ function formatTime(value) {
 export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () => {}, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, dialogs = {}, navigate = (url) => window.location.assign(url) }) {
   root.innerHTML = '<section class="catalog-view ads-view" aria-label="Amazon Ads"></section>';
   const view = root.firstElementChild;
+  // The large view sits beside the page, so a redraw does not close it.
+  const photoViewer = createPhotoViewer({ root });
   let page = ""; // a key of AMAZON_ADS_PAGES
   let data = null;
   let loadError = "";
@@ -509,7 +512,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       // Someone may have prepared a change since the section was opened.
       if (page === "changes" && data.state === "connected") await loadControls();
     },
-    close() { active = false; onWaiting(0); connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); render(); },
+    close() { active = false; photoViewer.close(); onWaiting(0); connectionProblem = ""; clearTimeout(timer); },
+    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); render(); },
   };
 }
