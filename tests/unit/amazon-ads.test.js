@@ -1046,7 +1046,7 @@ describe("New Amazon Ads campaigns", () => {
     expect(created).toEqual([]);
     expect(await changes.confirm({ ...who, id: changeId })).toMatchObject({ status: "applied" });
     expect(created.map(([kind]) => kind)).toEqual(["campaigns", "adGroups", "ads", "targets", "targets", "targets"]);
-    expect(created[0][1]).toMatchObject({ adProduct: "SPONSORED_PRODUCTS", name: "Counselor Badge Reels", state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", startDateTime: "2026-12-28T20:00:00Z", autoCreationSettings: { autoCreateTargets: false }, optimizations: { bidSettings: { bidStrategy: "SALES_DOWN_ONLY", bidAdjustments: { placementBidAdjustments: [{ placement: "TOP_OF_SEARCH", percentage: 20 }] } } } });
+    expect(created[0][1]).toMatchObject({ adProduct: "SPONSORED_PRODUCTS", name: "Counselor Badge Reels", state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", countries: ["US"], startDateTime: "2026-12-28T20:00:00Z", autoCreationSettings: { autoCreateTargets: false }, optimizations: { bidSettings: { bidStrategy: "SALES_DOWN_ONLY", bidAdjustments: { placementBidAdjustments: [{ placement: "TOP_OF_SEARCH", percentage: 20 }] } } } });
     expect(created[0][1].budgets[0].budgetValue.monetaryBudgetValue.monetaryBudget.value).toBe(5);
     expect(created[1][1]).toEqual({ adProduct: "SPONSORED_PRODUCTS", campaignId: "campaigns-1", name: "Main", state: "ENABLED", bid: { defaultBid: 0.5, currencyCode: "USD" } });
     expect(created[2][1].creative.productCreative.productCreativeSettings.advertisedProduct).toEqual({ productId: "SKU-1", productIdType: "SKU" });

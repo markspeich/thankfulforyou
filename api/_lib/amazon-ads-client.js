@@ -318,7 +318,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     removeNegatives: ({ targetIds, ...account }) => change("delete/targets", account, { targetIds }),
     /** A new campaign is always paused. It has no ad groups yet. */
     createCampaign: ({ startsAt, name, budgetCents, bidStrategy, placementAdjustments, ...account }) => create("campaigns", "campaign", "campaignId", account, [{
-      name, state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", startDateTime: startsAt.toISOString().replace(/\.\d+Z$/, "Z"), autoCreationSettings: { autoCreateTargets: false },
+      name, state: "PAUSED", marketplaceScope: "SINGLE_MARKETPLACE", countries: ["US"], startDateTime: startsAt.toISOString().replace(/\.\d+Z$/, "Z"), autoCreationSettings: { autoCreateTargets: false },
       budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: budgetCents / 100 } } } }],
       optimizations: { bidSettings: { bidStrategy, ...(placementAdjustments.length ? { bidAdjustments: { placementBidAdjustments: placementAdjustments.map(({ placement, percent }) => ({ placement, percentage: percent })) } } : {}) } },
     }], 1),
