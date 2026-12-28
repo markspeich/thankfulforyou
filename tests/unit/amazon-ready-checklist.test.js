@@ -74,6 +74,46 @@ describe("the go-live checklist", () => {
     expect(html).toContain("11 of 11 done");
     expect(html).toContain("On sale on Amazon");
   });
+  describe("the ad campaign", () => {
+    const row = (values = {}) => ({ productId: "B0A", campaignId: "1", campaignName: "Counselor", pausedBy: null, ...values });
+    const live = offer({ asin: "B0A" });
+    const ads = (advertised, values = {}) => lines({ submitted: true, offer: live, ads: { advertised }, ...values }).ads;
+    it("names the campaigns and what is paused", () => {
+      expect(ads([row(), row({ productId: "B0OTHER", campaignName: "Other" })])).toMatchObject({ status: "done", reason: "Counselor: Running.", problems: [] });
+      expect(ads([row({ pausedBy: "campaign" })])).toMatchObject({ status: "done", reason: "Counselor: Paused." });
+      expect(ads([row({ pausedBy: "adGroup" })]).reason).toContain("Paused (its ad group");
+      expect(ads([row({ pausedBy: "product" })]).reason).toContain("Paused (this product");
+      expect(ads([row(), row({ campaignId: "2", campaignName: "Gifts", pausedBy: "campaign" })])).toMatchObject({ status: "done", reason: "", problems: ["Counselor: Running", "Gifts: Paused"] });
+    });
+    it("says not yet only when everything was read", () => {
+      expect(ads([]).status).toBe("missing");
+      expect(ads([row({ productId: null })]).status).toBe("unchecked");
+      for (const state of [undefined, { loading: true }, { error: "Connect Amazon Ads first." }]) expect(lines({ submitted: true, offer: live, ads: state }).ads.status).toBe("unchecked");
+      expect(lines({ submitted: true, offer: live, ads: { error: "Connect Amazon Ads first." } }).ads.reason).toContain("Connect Amazon Ads first.");
+      for (const state of [{ submitted: false, offer: null }, { offer: { loading: true } }, { offer: { error: "x" } }, { offer: { offer: { found: false } } }, { offer: offer({ asin: null }) }]) expect(ads([], state).status).toBe("unchecked");
+      expect(ads([], { submitted: false, offer: null }).reason).toBe("Create the listing first.");
+    });
+    it("needs one advertised variation and names the others", () => {
+      const color = (name, values = {}) => ({ name, submitted: true, offer: offer({ sku: name, asin: `B0${name}` }), draft: draft(), ...values });
+      const colors = [color("Pink"), color("Blue"), color("Red", { offer: { error: "x" } }), color("Gold", { submitted: false, offer: undefined })];
+      expect(ads([row({ productId: "B0Pink" })], { colors })).toMatchObject({ status: "done", problems: ["Counselor: Running. Includes Pink.", "Not advertised: Blue, Gold.", "Not checked yet: Red."] });
+      expect(ads([row({ productId: "B0Pink" }), row({ productId: "B0Blue", pausedBy: "product" })], { colors: colors.slice(0, 2) }).problems).toEqual(["Counselor: Running. Includes Pink.", "Counselor: Paused (this product is paused in the campaign). Includes Blue."]);
+      expect(ads([], { colors }).status).toBe("unchecked");
+      expect(ads([], { colors: [colors[0], colors[1], colors[3]] }).status).toBe("missing");
+      expect(ads([], { colors: [colors[3]] })).toMatchObject({ status: "unchecked", reason: "Create the listing first." });
+    });
+    it("comes after the sale, is not counted, and always links to Amazon Ads", () => {
+      const state = { draft: draft({ customizationCheck: { by: "", at: "2026-12-24T18:00:00Z" } }), submitted: true, details: { issues: [] }, offer: live };
+      const order = readyLines(state).after.map((line) => line.id);
+      expect(order[order.indexOf("sale") + 1]).toBe("ads");
+      for (const advertised of [[], [row({ campaignName: "<b>x</b>" })]]) {
+        const html = readyChecklistMarkup({ ...state, ads: { advertised } });
+        expect(html).toContain("11 of 11 done");
+        expect(html).toContain('href="/amazon-ads"');
+        expect(html).not.toContain("<b>x");
+      }
+    });
+  });
   it("needs the customization tick unless the product has no customization", () => {
     expect(lines().customization).toMatchObject({ status: "unchecked", canTick: false });
     for (const customizationType of [undefined, null, "choices", "color_text"]) expect(lines({ submitted: true, customizationType }).customization).toMatchObject({ status: "missing", canTick: true });

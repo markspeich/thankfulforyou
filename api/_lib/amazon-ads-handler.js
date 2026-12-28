@@ -30,6 +30,7 @@ const CHANGE_ACTIONS = {
 const READ_ACTIONS = {
   history: async (service, workspaceId, { kind, from, to, campaignId, adGroupId, totals, offset }) => ({ history: await service.readHistory({ workspaceId, kind, from, to, campaignId, adGroupId, totals, offset }) }),
   products: async (service, workspaceId) => ({ products: await service.listProducts({ workspaceId }) }),
+  advertised: async (service, workspaceId) => ({ advertised: await service.listAdvertised({ workspaceId }) }),
   // The Listings page's own API also changes listings, so a key gets this lookup instead.
   listings: (service, workspaceId, { sku }, lookup) => (sku === undefined ? lookup().list({ workspaceId }) : lookup().read({ sku })),
 };

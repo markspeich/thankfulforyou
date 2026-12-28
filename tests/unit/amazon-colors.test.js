@@ -262,7 +262,7 @@ describe("selling the colors", () => {
     const offer = (values) => ({ offer: { found: true, missing: [], step: null, problems: [], buyable: true, quantity: 500, photos: { count: 2, mainShown: true }, ...values } });
     const entry = (name, state, submitted = true) => ({ name, submitted, offer: state, draft: { ...draft(), images: photosFor(draft(), "g"), customizationCheck: { by: "", at: "2026-12-26T12:00:00Z" } } });
     const lines = (list) => Object.fromEntries(readyLines({ draft: draft(), submitted: true, details: { issues: [] }, colors: list }).after.map((line) => [line.id, line]));
-    expect(Object.values(lines([entry("Silver", offer()), entry("Gold", offer())])).map((line) => line.status)).toEqual(["done", "done", "done", "done", "missing", "done", "done"]);
+    expect(Object.values(lines([entry("Silver", offer()), entry("Gold", offer())])).map((line) => line.status)).toEqual(["done", "done", "done", "done", "missing", "unchecked", "done", "done"]);
     const mixed = lines([entry("Silver", offer()), entry("Gold", offer({ buyable: false, problems: ["Photo rejected."] }))]);
     expect(mixed.problems).toMatchObject({ status: "missing", problems: ["Gold: Photo rejected."] });
     expect(mixed.offer.status).toBe("done");

@@ -24,6 +24,7 @@ async function mount(page, current, { sent = [], onAmazon = [], answers = {}, li
     if (params.get("view") === "amazonOffer") return route.fulfill({ json: { offer: offerFor(params.get("sku")), customizationCheck: null } });
     return route.fulfill({ json: params.get("view") === "amazonProductTypes" ? { types: [] } : { requirements: { productType: "BADGE_HOLDER", fields: [], details: {}, unsupported: [] } } });
   });
+  await page.route("**/api/amazon-ads", (route) => route.fulfill({ json: { advertised: [] } }));
   await page.route("**/api/listings", async (route) => {
     const method = route.request().method();
     if (method === "GET") return route.fulfill({ json: { drafts: [describe()], capabilities: { amazonProduction: true } } });

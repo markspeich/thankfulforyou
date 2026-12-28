@@ -1,5 +1,6 @@
 import { AmazonAdsError, createAmazonAdsClient, hasAmazonAdsConfig } from "./amazon-ads-client.js";
 import { assertReadableRows, parseReport, reportFields, reportPeriod, summarizeReport } from "./amazon-ads-report.js";
+import { advertisedProducts } from "./amazon-ads-advertised.js";
 import { createAmazonAdsChangeService } from "./amazon-ads-changes.js";
 import { createAmazonAdsHistory } from "./amazon-ads-history.js";
 import { createAmazonAdsStore } from "./amazon-ads-store.js";
@@ -144,6 +145,12 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       return history().read({ ...options, workspaceId, accountId: connection.accountId });
     },
     listProducts: async ({ workspaceId }) => client.listProducts(await readAccount(workspaceId)),
+    /** The products in campaigns that have not ended, with what is paused. Reads only. */
+    async listAdvertised({ workspaceId }) {
+      const account = await readAccount(workspaceId);
+      const [campaigns, adGroups, ads] = await Promise.all([client.listCampaigns(account), client.listAdGroups(account), client.listProducts(account)]);
+      return advertisedProducts({ campaigns, adGroups, ads });
+    },
     configured, describe, start, collect,
     changes: () => createAmazonAdsChangeService({ readAccount, client, alert, now, ...(changeStore ? { store: changeStore } : {}) }),
     authorizeUrl: ({ redirectUri, state }) => client.buildAuthorizeUrl({ redirectUri, state }),

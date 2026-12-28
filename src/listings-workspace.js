@@ -1,4 +1,5 @@
 import { fetchAmazonOffer, fetchAmazonProductFields, fetchAmazonProductTypes, fetchListingCopyPrompt, saveListingCopyPrompt, fetchListings, runCatalogAction, runListingAction, saveListingDraft } from "./listings-api.js";
+import { runAmazonAdsAction } from "./amazon-ads-api.js";
 import { runAuthenticatedRequest } from "./authenticated-request.js";
 import { canSendOffer, offerPanelMarkup, offerReviewMarkup } from "./amazon-offer-panel.js";
 import { createColorActions } from "./amazon-color-actions.js";
@@ -119,7 +120,7 @@ function sandboxState(draft) {
 }
 
 export function createListingsWorkspace({ root, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, onDeleted = () => {} }) {
-  let drafts = []; let selectedId = null; let hasLoaded = false; let capabilities = { amazon: false, amazonSandbox: false, copyGeneration: false, imagePreparation: false }; let loading = false; let error = ""; let priceError = ""; let priceInput = null; let refreshedToken = null; let epoch = 0; let errorDialog = null; let confirmation = null; let promptEditor = null; let resultDialog = null; let photoReview = null; let offerReview = null; const offers = new Map(); const customizationTypes = new Map(); const typeSuggestions = new Map(); const typeSearches = new Map(); const typeFields = new Map(); const staleFields = new Set(); const validationDrafts = new Set(); const chosenSkus = new Map(); let workingMessage = "Updating listing...";
+  let drafts = []; let selectedId = null; let hasLoaded = false; let capabilities = { amazon: false, amazonSandbox: false, copyGeneration: false, imagePreparation: false }; let loading = false; let error = ""; let priceError = ""; let priceInput = null; let refreshedToken = null; let epoch = 0; let errorDialog = null; let confirmation = null; let promptEditor = null; let resultDialog = null; let photoReview = null; let offerReview = null; const offers = new Map(); const adCampaigns = new Map(); const customizationTypes = new Map(); const typeSuggestions = new Map(); const typeSearches = new Map(); const typeFields = new Map(); const staleFields = new Set(); const validationDrafts = new Set(); const chosenSkus = new Map(); let workingMessage = "Updating listing...";
   const token = () => refreshedToken || getAccessToken?.() || null;
   const saveSnapshot = (draft) => ({ ...normalizeListingDraft(draft), _saved: normalizeListingDraft(draft) });
   const selected = () => drafts.find((draft) => draft.id === selectedId) || null;
@@ -259,7 +260,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     // A color has its own photos, offer, and customization.
     const colors = colorsOf(draft) && colorActions.entries(draft).filter(entry => entry.role === "color").map(entry => ({ name: entry.name, submitted: entry.sent, offer: colorActions.offers(draft).get(entry.sku), draft: { ...draft, customizationCheck: draft.colorChecks[entry.sku] || null, images: photosFor(draft, colorsOf(draft).items[entry.index]?.imageId) } }));
     return readyChecklistMarkup({
-      draft, dirty, submitted, colors, colorIssues: colorProblems(draft).map(problem => problem.message), colorWarning: variationTitleWarning(colorsOf(draft), sentColorSkus(draft)), tooManyPhotos: hasTooManyPhotos(draft) ? TOO_MANY_PHOTOS(draft) : "", photoIssues: serverIssues.filter(isPhotoIssue), validation: latestValidation(draft), offer: offers.get(draft.id), customizationType: customizationTypes.get(draft.id),
+      draft, dirty, submitted, colors, colorIssues: colorProblems(draft).map(problem => problem.message), colorWarning: variationTitleWarning(colorsOf(draft), sentColorSkus(draft)), tooManyPhotos: hasTooManyPhotos(draft) ? TOO_MANY_PHOTOS(draft) : "", photoIssues: serverIssues.filter(isPhotoIssue), validation: latestValidation(draft), offer: offers.get(draft.id), ads: adCampaigns.get(draft.id), customizationType: customizationTypes.get(draft.id),
       details: { issues, unknown: needsFields(draft) && !requirementsFor(draft) ? FIELDS_UNKNOWN : "" },
     });
   };
@@ -286,6 +287,17 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     if (requestEpoch !== epoch || offers.get(draft.id) !== state) return;
     if (check !== undefined) setCustomizationCheck(draft.id, check);
     offers.set(draft.id, next); renderOffer();
+  }
+  /** Reads the ad campaigns for the checklist, on their own so that slow ads never hold up the rest. */
+  async function loadAds(draft) {
+    const requestEpoch = epoch; const state = { loading: true };
+    adCampaigns.set(draft.id, state); renderReady();
+    let next;
+    try { next = await runAuthenticatedRequest(() => runAmazonAdsAction({ action: "advertised", accessToken: token() }), { accessToken: token(), onAccessToken(nextToken) { if (requestEpoch !== epoch) return; refreshedToken = nextToken; onAccessToken?.(nextToken); } }); }
+    catch (caught) { next = { error: caught instanceof Error ? caught.message : "Try again in a few minutes." }; }
+    // A newer read or a sign-out replaces this one.
+    if (requestEpoch !== epoch || adCampaigns.get(draft.id) !== state) return;
+    adCampaigns.set(draft.id, next); renderReady();
   }
   // Shows the price and quantity next to what Amazon has; resolves to the customization tick, or null when not sent.
   const reviewOffer = offer => new Promise(resolve => { offerReview = { offer, resolve }; render(); });
@@ -460,6 +472,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
     if (draft && !loading && capabilities.amazonProduction && colorsOf(draft) && colorActions.shouldLoadOffers(draft)) void colorActions.loadOffers(draft);
     if (draft && !loading && capabilities.amazonProduction) {
       const submitted = isSubmitted(draft);
+      if (submitted && !adCampaigns.has(draft.id)) void loadAds(draft);
       if (!submitted && draft.title.trim() && !typeSuggestions.has(draft.id)) void loadSuggestions(draft);
       if ((!submitted || needsFields(draft)) && (!typeFields.has(fieldsKey(draft)) || staleFields.delete(fieldsKey(draft)))) void loadFields(draft);
     }
@@ -644,7 +657,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
   root.addEventListener("click", event => {
     const place = event.target.closest("[data-ready-go]")?.dataset.readyGo; const draft = selected();
     if (!draft || loading) return;
-    if (event.target.closest('[data-action="ready-check"]')) { void (colorsOf(draft) ? colorActions.loadOffers(draft) : loadOffer(draft)).then(() => root.querySelector('[data-action="ready-check"]')?.focus({ preventScroll: true })); return; }
+    if (event.target.closest('[data-action="ready-check"]')) { void loadAds(draft); void (colorsOf(draft) ? colorActions.loadOffers(draft) : loadOffer(draft)).then(() => root.querySelector('[data-action="ready-check"]')?.focus({ preventScroll: true })); return; }
     const target = place && READY_PLACES[place]?.();
     target?.scrollIntoView({ block: "center" });
     target?.focus({ preventScroll: true });
@@ -776,5 +789,5 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
   };
   const colorActions = createColorActions({ root, host });
   const photoDeletion = createPhotoDeletion({ root, host });
-  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, setCustomizationType(draftId, value) { customizationTypes.set(draftId, value); renderReady(); }, open: (id = null) => load(id), refresh, reset() { colorActions.reset(); photoDeletion.reset(); resultDialog = null; const pendingPhotos = photoReview; photoReview = null; pendingPhotos?.resolve(false); const pendingOffer = offerReview; offerReview = null; pendingOffer?.resolve(null); offers.clear(); customizationTypes.clear(); typeSuggestions.clear(); typeSearches.clear(); typeFields.clear(); chosenSkus.clear(); validationDrafts.clear(); promptEditor = null; epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; loading = false; render(); } };
+  return { get selectedId() { return selectedId; }, isLoaded: () => hasLoaded, setCustomizationType(draftId, value) { customizationTypes.set(draftId, value); renderReady(); }, open: (id = null) => load(id), refresh, reset() { colorActions.reset(); photoDeletion.reset(); resultDialog = null; const pendingPhotos = photoReview; photoReview = null; pendingPhotos?.resolve(false); const pendingOffer = offerReview; offerReview = null; pendingOffer?.resolve(null); offers.clear(); adCampaigns.clear(); customizationTypes.clear(); typeSuggestions.clear(); typeSearches.clear(); typeFields.clear(); chosenSkus.clear(); validationDrafts.clear(); promptEditor = null; epoch += 1; const pendingConfirmation = confirmation; confirmation = null; pendingConfirmation?.resolve(false); drafts = []; selectedId = null; hasLoaded = false; refreshedToken = null; capabilities = { amazon: false, copyGeneration: false, imagePreparation: false }; error = ""; errorDialog = null; priceError = ""; priceInput = null; loading = false; render(); } };
 }

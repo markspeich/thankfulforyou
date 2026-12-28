@@ -121,7 +121,7 @@ export function createAmazonListingChangeService({
     const last = changes.find((change) => isOfferChange(change) && change.status !== "discarded") || null;
     return {
       ...await nextStep({ workspaceId, sku, item, changes, quantity }),
-      sku, found: true, checkedAt: clock().toISOString(), buyable: listing.buyable, photos: { count: listing.images.length, mainShown: Boolean(listing.imageUrl) }, priceCents: listing.regularPriceCents, quantity: listing.quantity,
+      sku, asin: listing.asin, found: true, checkedAt: clock().toISOString(), buyable: listing.buyable, photos: { count: listing.images.length, mainShown: Boolean(listing.imageUrl) }, priceCents: listing.regularPriceCents, quantity: listing.quantity,
       sale: listing.salePriceCents == null ? null : { state: saleState(listing, clock()), priceCents: listing.salePriceCents, startsAt: listing.saleStartsAt, endsAt: listing.saleEndsAt },
       missing: missingOffer(item), sendsListPrice: firstOfferFields(item).includes("listPrice"), problems: amazonProblemEntries(listing).map((problem) => problem.message), canConfirm,
       // Here only the price and quantity count. The change log keeps saying that a list price is not showing yet.

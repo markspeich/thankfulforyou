@@ -8,13 +8,14 @@ const offer = (values = {}) => ({ sku: "sku", found: true, checkedAt: "2026-12-2
 const raise = (values = {}) => offer({ missing: [], step: "raise", sendQuantity: 500, priceCents: 1999, quantity: 1, buyable: true, ...values });
 const CHECK = { userId: "u", by: "paula@example.com", at: "2026-12-24T19:00:00Z" };
 
-async function mount(page, current, { live = offer(), respond = (route) => route.abort(), customizationType = null } = {}) {
+async function mount(page, current, { live = offer(), respond = (route) => route.abort(), customizationType = null, ads = { advertised: [] } } = {}) {
   const state = { offer: live, check: current.customizationCheck, posts: [] };
   await page.route("**/api/listings?**", (route) => {
     const view = new URL(route.request().url()).searchParams.get("view");
     if (view === "amazonOffer") return state.offer.error ? route.fulfill({ status: 502, json: state.offer }) : route.fulfill({ json: { offer: state.offer, customizationCheck: state.check } });
     return route.fulfill({ json: view === "amazonProductTypes" ? { types: [] } : { requirements: { productType: "BADGE_HOLDER", fields: [], details: {}, unsupported: [] } } });
   });
+  await page.route("**/api/amazon-ads", (route) => route.fulfill(ads.error ? { status: 502, json: ads } : { json: ads }));
   await page.route("**/api/listings", (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: { drafts: [current], capabilities: { amazonProduction: true } } });
     const body = route.request().postDataJSON(); state.posts.push(body);
@@ -180,8 +181,31 @@ test("links in the list stay readable under the mouse and while Amazon is read",
     expect(await link.evaluate(look)).toEqual(readable);
   }
   await page.route("**/api/listings?view=amazonOffer**", () => {});
+  await page.route("**/api/amazon-ads", () => {});
   const again = card(page).getByRole("button", { name: "Check Amazon again" });
   await again.click();
   await expect(again).toBeDisabled();
   expect((await again.evaluate(look)).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+});
+
+test("the ad campaign shows on its own and is read again with Check Amazon again", async ({ page }, testInfo) => {
+  const answer = { error: "Amazon Ads is limiting requests right now. Try again in a few minutes." };
+  await mount(page, submitted(), { live: raise({ asin: "B0A" }), ads: answer });
+  const ads = line(page, "ads");
+  await expect(ads).toContainText("Not checked yet");
+  await expect(ads).toContainText("limiting requests");
+  await expect(line(page, "buyable")).toContainText("Done");
+  const again = card(page).getByRole("button", { name: "Check Amazon again" });
+  delete answer.error; answer.advertised = [];
+  await again.click();
+  await expect(ads).toContainText("Not yet");
+  answer.advertised = [{ productId: "B0A", campaignId: "1", campaignName: "Counselor Badge Reel", pausedBy: null }, { productId: "B0A", campaignId: "2", campaignName: "Gifts", pausedBy: "campaign" }];
+  await again.click();
+  await expect(ads).toContainText("Counselor Badge Reel: Running");
+  await expect(ads).toContainText("Gifts: Paused");
+  await expect(ads.getByRole("link", { name: "Open Amazon Ads" })).toHaveAttribute("href", "/amazon-ads");
+  await card(page).screenshot({ path: testInfo.outputPath("ads.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ads.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("ads-phone.png") });
 });

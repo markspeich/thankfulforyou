@@ -48,9 +48,9 @@ function photoLine(draft, serverIssues, tooManyPhotos) {
 /**
  * The checklist's lines. `details` is { issues, unknown } for the facts Amazon requires, `validation`
  * the last check of this revision, `offer` the state of the last read from Amazon, and
- * `customizationType` undefined until it is known.
+ * `customizationType` undefined until it is known. `ads` is the state of the last read of the ad campaigns.
  */
-export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], tooManyPhotos = "", colors = null, colorIssues = [], colorWarning = "", details, validation = null, offer = null, customizationType }) {
+export function readyLines({ draft, dirty = false, submitted = false, photoIssues = [], tooManyPhotos = "", colors = null, colorIssues = [], colorWarning = "", details, validation = null, offer = null, ads = null, customizationType }) {
   const before = [
     copyLine(draft),
     { id: "approved", label: "Copy approved", status: draft.copyApproved ? "done" : "missing", reason: draft.copyApproved ? "" : "Read the text, then approve it.", fix: "Go to the approval" },
@@ -64,8 +64,48 @@ export function readyLines({ draft, dirty = false, submitted = false, photoIssue
             : { status: "unchecked", reason: "Validate the saved draft. This creates nothing." }), fix: "Go to Validate" },
   ];
 
-  if (colors) return { before, after: groupAfterLines(colors, customizationType) };
-  return { before, after: afterLines({ draft, submitted, offer, customizationType }) };
+  const after = colors ? groupAfterLines(colors, customizationType) : afterLines({ draft, submitted, offer, customizationType });
+  after.splice(after.findIndex((line) => line.id === "sale") + 1, 0, adsLine(colors || [{ submitted, offer }], ads));
+  return { before, after };
+}
+
+const PAUSED = { campaign: "Paused", adGroup: "Paused (its ad group is paused in this campaign)", product: "Paused (this product is paused in the campaign)" };
+/**
+ * Whether an ad campaign includes the listing. Variations share one product page, so one advertised variation is enough.
+ * A listing can sell without ads, so this line never counts toward being ready.
+ */
+function adsLine(listings, ads) {
+  const line = { id: "ads", label: "Ad campaign on Amazon", isOptional: true, missingLabel: "Not yet", href: "/amazon-ads", keepsLink: true, fix: "Open Amazon Ads" };
+  const unchecked = (reason) => ({ ...line, status: "unchecked", reason });
+  const onAmazon = listings.filter(({ offer }) => offer?.offer?.asin);
+  // Amazon can't advertise a listing it does not have. One that could not be read may still be advertised.
+  const unread = listings.filter(({ submitted, offer }) => submitted && !offer?.offer?.asin && offer?.offer?.found !== false);
+  if (!onAmazon.length) return unchecked(unread.length && unread[0].offer?.offer ? "Amazon has not given this listing a product number yet." : waitingFor((unread[0] || listings.find(({ submitted }) => submitted) || listings[0] || {})));
+  if (!ads || ads.loading) return unchecked("Reading Amazon Ads...");
+  if (ads.error) return unchecked(`Amazon Ads could not be read. ${ads.error}`);
+
+  const isIn = ({ offer: { offer } }, { productId }) => productId === offer.asin || productId === offer.sku;
+  const campaigns = new Map();
+  for (const row of ads.advertised) {
+    const names = onAmazon.filter((listing) => isIn(listing, row)).map(({ name }) => name);
+    const text = `${row.campaignName}: ${row.pausedBy ? PAUSED[row.pausedBy] : "Running"}`;
+    const key = `${row.campaignId} ${text}`;
+    if (names.length) campaigns.set(key, { text, names: [...new Set([...(campaigns.get(key)?.names || []), ...names])] });
+  }
+  const found = [...campaigns.values()];
+  if (!found.length) {
+    if (unread.length) return unchecked("Not every variation could be read from Amazon. Check again.");
+    if (ads.advertised.some(({ productId }) => !productId)) return unchecked("Amazon did not say which products some campaigns include. Look in Amazon Ads.");
+    return { ...line, status: "missing", reason: "No running or paused campaign includes this listing." };
+  }
+  if (listings.length === 1 && !listings[0].name) return { ...line, status: "done", reason: found.length === 1 ? `${found[0].text}.` : "", problems: found.length === 1 ? [] : found.map(({ text }) => text) };
+  const advertised = new Set(found.flatMap(({ names }) => names));
+  const others = listings.filter(({ name }) => !advertised.has(name) && !unread.some((entry) => entry.name === name)).map(({ name }) => name);
+  return { ...line, status: "done", reason: "", problems: [
+    ...found.map(({ text, names }) => `${text}. Includes ${names.join(", ")}.`),
+    ...(others.length ? [`Not advertised: ${others.join(", ")}.`] : []),
+    ...(unread.length ? [`Not checked yet: ${unread.map(({ name }) => name).join(", ")}.`] : []),
+  ] };
 }
 
 /** Why there is no sale today, or empty. */
@@ -100,13 +140,18 @@ function groupAfterLines(colors, customizationType) {
   });
 }
 
+/** Why a listing's state on Amazon is not known. */
+function waitingFor({ submitted = false, offer = null }) {
+  if (!submitted) return "Create the listing first.";
+  if (offer?.loading) return "Reading the listing from Amazon...";
+  if (offer?.error) return "Amazon could not be read. Check again.";
+  return offer?.offer ? "Amazon is still creating this listing." : "Check Amazon again.";
+}
+
 /** What is left after the listing was created, for one listing. */
 function afterLines({ draft, submitted = false, offer = null, customizationType }) {
   const live = offer?.offer?.found ? offer.offer : null;
-  const waiting = !submitted ? "Create the listing first."
-    : offer?.loading ? "Reading the listing from Amazon..."
-      : offer?.error ? "Amazon could not be read. Check again."
-        : offer?.offer ? "Amazon is still creating this listing." : "Check Amazon again.";
+  const waiting = waitingFor({ submitted, offer });
   // `problem` is what is still wrong according to Amazon, or empty.
   const fromAmazon = (line, problem, done) => ({ ...line, ...(live ? { status: problem ? "missing" : "done", reason: problem || done } : { status: "unchecked", reason: waiting, fix: "" }) });
   const photos = live?.photos;
@@ -134,7 +179,7 @@ function afterLines({ draft, submitted = false, offer = null, customizationType 
 }
 
 function lineMarkup(line) {
-  const open = line.status !== "done" || line.warning;
+  const open = line.status !== "done" || line.warning || line.keepsLink;
   const link = !open || !line.fix ? ""
     : line.route ? `<a href="/listings/${encodeURIComponent(`amazon:${line.route}`)}" data-route="${escapeHtml(`amazon:${line.route}`)}">${escapeHtml(line.fix)}</a>`
       : line.href ? `<a href="${line.href}" target="_blank" rel="noopener">${line.fix}</a>`

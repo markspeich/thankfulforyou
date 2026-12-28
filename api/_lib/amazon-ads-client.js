@@ -157,6 +157,8 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     return Math.round(value * 100);
   }
 
+  const adGroupFrom = (group) => ({ id: String(group.adGroupId), campaignId: String(group.campaignId), name: safeReason(group.name) || "Ad group", state: group.state });
+
   /** Reads every page of a Sponsored Products list. */
   async function listAll(path, key, account, filters = {}) {
     const items = [];
@@ -167,7 +169,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
       nextToken = payload.nextToken || null;
       if (!nextToken) return items;
     }
-    throw new AmazonAdsError(`There are too many ${{ campaigns: "campaigns", ads: "ads" }[key] || "keywords"} to read them here.`);
+    throw new AmazonAdsError(`There are too many ${{ campaigns: "campaigns", ads: "ads", adGroups: "ad groups" }[key] || "keywords"} to read them here.`);
   }
 
   const update = (kind, account, item) => change(`update/${kind}`, account, { [kind]: [item] });
@@ -224,13 +226,15 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
     async listBids(account) {
       const [adGroups, targets] = await Promise.all([listAll("/adsApi/v1/query/adGroups", "adGroups", account), listAll("/adsApi/v1/query/targets", "targets", account, { negativeFilter: { include: [false] } })]);
       return {
-        adGroups: adGroups.map((group) => ({ id: String(group.adGroupId), campaignId: String(group.campaignId), name: safeReason(group.name) || "Ad group", state: group.state, bidCents: bidCents(group.bid?.defaultBid, group.bid?.currencyCode) })),
+        adGroups: adGroups.map((group) => ({ ...adGroupFrom(group), bidCents: bidCents(group.bid?.defaultBid, group.bid?.currencyCode) })),
         targets: targets.filter((target) => target.adGroupId && !target.negative).map((target) => {
           const [name, kind] = describeTarget(target.targetDetails);
           return { id: String(target.targetId), adGroupId: String(target.adGroupId), name, kind, state: target.state, bidCents: bidCents(target.bid?.bid, target.bid?.currencyCode), delivery: describeDelivery(target.status), suggestionTarget: suggestionTarget(target.targetDetails) };
         }),
       };
     },
+    /** Running and paused ad groups, without their bids. */
+    listAdGroups: async (account) => (await listAll("/adsApi/v1/query/adGroups", "adGroups", account)).map(adGroupFrom),
     /** The products each ad group advertises. */
     async listProducts(account) {
       const ads = await listAll("/adsApi/v1/query/ads", "ads", account);

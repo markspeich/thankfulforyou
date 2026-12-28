@@ -802,6 +802,22 @@ describe("Amazon Ads daily history", () => {
     expect(service.readHistory.mock.calls[0][0].workspaceId).toBe("w");
     expect(await post({ action: "products" })).toEqual({ products: ["ad"] });
   });
+  it("says which campaigns advertise a product, and what is paused", async () => {
+    const campaign = (id, state = "ENABLED", ended = false) => ({ id, name: `C${id}`, state, ended });
+    const group = (id, campaignId, state = "ENABLED") => ({ id, campaignId, state });
+    const ad = (asin, adGroupId, campaignId, state = "ENABLED") => ({ asin, adGroupId, campaignId, state });
+    const client = {
+      getAccessToken: async () => "t",
+      listCampaigns: async () => [campaign("1"), campaign("2", "PAUSED"), campaign("3", "ENABLED", true)],
+      listAdGroups: async () => [group("11", "1"), group("12", "1", "PAUSED"), group("21", "2"), group("31", "3")],
+      // 4 is archived, so Amazon lists its ads without the campaign. 13 is an archived ad group.
+      listProducts: async () => [ad("A", "12", "1"), ad("A", "11", "1"), ad("B", "11", "1", "PAUSED"), ad("C", "12", null), ad("A", "21", "2"), ad("D", "31", "3"), ad("E", "41", "4"), ad("F", "13", "1")],
+    };
+    const store = { getConnection: async () => ({ accountId: "a1", accounts: [{ id: "a1", profileId: "p" }] }), getRefreshToken: async () => "r" };
+    const rows = await createAmazonAdsService({ env, client, store }).listAdvertised({ workspaceId: "w" });
+    expect(rows.map(({ productId, campaignName, pausedBy }) => [productId, campaignName, pausedBy])).toEqual([["A", "C1", null], ["B", "C1", "product"], ["C", "C1", "adGroup"], ["A", "C2", "campaign"]]);
+    await expect(createAmazonAdsService({ env, client, store: { getConnection: async () => null } }).listAdvertised({ workspaceId: "w" })).rejects.toThrow("Connect Amazon Ads first.");
+  });
   it("reads the advertised products and how a campaign bids", async () => {
     const amount = { monetaryBudgetValue: { monetaryBudget: { value: 5, currencyCode: "USD" } } };
     const fetchImpl = async (url) => json(url.endsWith("/query/ads")
