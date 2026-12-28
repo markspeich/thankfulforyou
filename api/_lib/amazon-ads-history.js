@@ -13,19 +13,22 @@ const MAX_ROWS = 5000;
 
 const CAMPAIGN = { "date.value": "day", "campaign.id": "campaignId", "campaign.name": "campaign" };
 const AD_GROUP = { ...CAMPAIGN, "adGroup.id": "adGroupId", "adGroup.name": "adGroup" };
-// What a row is about besides its campaign and ad group. Where two names are listed, Amazon's
-// documentation does not say which one a report takes, so the second is tried when the first is refused.
+// What a row is about besides its campaign and ad group. Where several choices are listed, Amazon's
+// documentation does not say which one a report takes, so the next is tried when one is refused.
+// The first name in a choice is the item. Amazon refuses a product's id without its marketplace.
+const PRODUCT_MARKETPLACE = "advertisedProductMarketplace.value";
 const KINDS = {
-  campaigns: { base: CAMPAIGN, choices: [null] },
-  targets: { base: AD_GROUP, choices: ["adGroupTarget.id"] },
-  searchTerms: { base: AD_GROUP, choices: ["searchTerm.value"] },
-  placements: { base: CAMPAIGN, choices: ["placement.name", "placementClassification.value"] },
-  products: { base: AD_GROUP, choices: ["advertisedProduct.id", "advertisedProductSku.value"] },
+  campaigns: { base: CAMPAIGN, choices: [[]] },
+  targets: { base: AD_GROUP, choices: [["adGroupTarget.id"]] },
+  searchTerms: { base: AD_GROUP, choices: [["searchTerm.value"]] },
+  placements: { base: CAMPAIGN, choices: [["placement.name"], ["placementClassification.value"]] },
+  products: { base: AD_GROUP, choices: [["advertisedProduct.id", PRODUCT_MARKETPLACE], ["advertisedProductSku.value"], ["advertisedProductSku.value", PRODUCT_MARKETPLACE]] },
 };
 export const HISTORY_KINDS = Object.freeze(Object.keys(KINDS));
 export function historyFields(kind, choice = 0) {
   const { base, choices } = KINDS[kind];
-  return { ...base, ...(choices[choice] ? { [choices[choice]]: "itemId" } : {}), ...METRICS, "budgetCurrency.value": "currency" };
+  const [item, marketplace] = choices[choice] || [];
+  return { ...base, ...(item ? { [item]: "itemId" } : {}), ...(marketplace ? { [marketplace]: "marketplace" } : {}), ...METRICS, "budgetCurrency.value": "currency" };
 }
 
 /** One row per day and item, because the database keeps only one. */
@@ -120,13 +123,13 @@ export function createAmazonAdsHistory({ readAccount, client, store = createAmaz
         return next;
       });
     }
-    // Twice, so a refused field name makes way for the other one right away.
-    for (let tries = 0; tries < 2 && !job.reportId && !pass.isBusy; tries += 1) {
+    // Once per choice, so a refused field name makes way for the next one right away.
+    for (let tries = 0; tries < KINDS[kind].choices.length && !job.reportId && !pass.isBusy; tries += 1) {
       const period = nextPeriod(job);
       if (!period) return;
       const { fieldChoice } = job;
       job = { ...job, ...period };
-      await step(async () => ({ ...job, reportId: await client.createReport({ accessToken: account.accessToken, advertiserAccountId: accountId, ...period, fields: Object.keys(historyFields(kind, fieldChoice)) }), requestedAt: now().toISOString() }));
+      await step(async () => ({ ...job, reportId: await client.createReport({ accessToken: account.accessToken, advertiserAccountId: accountId, ...period, fields: Object.keys(historyFields(kind, fieldChoice)) }), requestedAt: now().toISOString(), lastError: null }));
       if (job.fieldChoice === fieldChoice) return;
     }
   }

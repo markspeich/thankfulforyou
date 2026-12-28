@@ -915,9 +915,26 @@ describe("Amazon Ads daily history", () => {
     expect(new Set(saved.map(({ kind }) => kind))).toEqual(new Set(["campaigns", "targets", "searchTerms", "placements"]));
     expect(jobs.get("products")).toMatchObject({ reportId: null, recentAt: null, lastError: "Unknown field", fieldChoice: 0 });
     const productRequests = () => asked.filter(({ fields }) => fields.some((name) => name.startsWith("advertised"))).length;
-    expect(productRequests()).toBe(2);
+    expect(productRequests()).toBe(3);
     await run(20);
-    expect(productRequests()).toBe(4);
+    expect(productRequests()).toBe(6);
+  });
+  it("asks for a product's id together with its marketplace, and adds the marketplaces up", async () => {
+    const { run, saved, jobs } = setupHistory(({ fields, startDate }) => (fields.includes("advertisedProduct.id") && !fields.includes("advertisedProductMarketplace.value") ? "refused" : [row(startDate, { "advertisedProduct.id": "B0ONE", "advertisedProductMarketplace.value": "US" }), row(startDate, { "advertisedProduct.id": "B0ONE", "advertisedProductMarketplace.value": "CA" })]));
+    await run(2);
+    expect(saved.find(({ kind }) => kind === "products").rows).toEqual([expect.objectContaining({ itemId: "B0ONE", item: "B0ONE", orders: 2 })]);
+    expect(jobs.get("products")).toMatchObject({ fieldChoice: 0, lastError: null });
+  });
+  it("finishes a product report that was asked for by SKU, and tries the SKU with its marketplace when that is refused", async () => {
+    const pending = { reportId: "0", requestedAt: "2026-12-28T19:45:00Z", startDate: "2026-11-28", endDate: "2026-12-27", recentAt: null, reachesBackTo: null, isComplete: false, notBefore: null, misses: 0, fieldChoice: 1, lastError: "400006" };
+    for (const isRefused of [false, true]) {
+      const { run, saved, jobs, asked } = setupHistory(({ fields, startDate }) => (isRefused && !fields.includes("advertisedProductMarketplace.value") ? "failed" : [row(startDate, { "advertisedProductSku.value": "SKU-1" })]));
+      asked.push({ startDate: "2026-11-28", fields: ["date.value", "campaign.id", "campaign.name", "adGroup.id", "adGroup.name", "advertisedProductSku.value", "metric.impressions", "metric.clicks", "metric.totalCost", "metric.sales", "metric.purchases", "budgetCurrency.value"] });
+      jobs.set("products", pending);
+      await run(isRefused ? 2 : 1);
+      expect(saved.find(({ kind }) => kind === "products").rows[0]).toMatchObject({ itemId: "SKU-1" });
+      expect(jobs.get("products").fieldChoice).toBe(isRefused ? 2 : 1);
+    }
   });
   it("never counts a busy or late Amazon as the end of the history", async () => {
     let mode = "busy";
