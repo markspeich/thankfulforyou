@@ -34,6 +34,7 @@ const CHANGE_ACTIONS = {
 // These only read. People and a Claude's key can both use them.
 const READ_ACTIONS = {
   history: async (service, workspaceId, { kind, from, to, campaignId, adGroupId, totals, offset }) => ({ history: await service.readHistory({ workspaceId, kind, from, to, campaignId, adGroupId, totals, offset }) }),
+  salesByListing: async (service, workspaceId, { from, to, by, listing, offset }) => ({ salesByListing: await service.readSalesByListing({ workspaceId, from, to, by, listing, offset }) }),
   products: async (service, workspaceId) => ({ products: await service.listProducts({ workspaceId }) }),
   advertised: async (service, workspaceId) => ({ advertised: await service.listAdvertised({ workspaceId }) }),
   keywordIdeas: async (service, workspaceId, { asins, campaignId, adGroupId }) => ({ keywordIdeas: await service.changes().keywordIdeas({ workspaceId, asins, campaignId, adGroupId }) }),

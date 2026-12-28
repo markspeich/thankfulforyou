@@ -19,6 +19,9 @@ export const reportFields = (kind) => Object.keys(FIELDS[kind]);
 
 export const addDays = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+export const isDay = (value) => typeof value === "string" && DAY.test(value) && !Number.isNaN(Date.parse(value)) && addDays(value, 0) === value;
+
 // Amazon counts US ad days in Pacific time. Today is left out because it is incomplete.
 export function reportPeriod(now = new Date()) {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);

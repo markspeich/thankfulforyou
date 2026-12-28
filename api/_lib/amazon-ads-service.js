@@ -3,6 +3,7 @@ import { assertReadableRows, parseReport, reportFields, reportPeriod, summarizeR
 import { advertisedProducts } from "./amazon-ads-advertised.js";
 import { createAmazonAdsChangeService } from "./amazon-ads-changes.js";
 import { createAmazonAdsHistory } from "./amazon-ads-history.js";
+import { createSalesByListing } from "./amazon-sales-by-listing.js";
 import { createAmazonAdsStore } from "./amazon-ads-store.js";
 
 // Amazon asks apps to check a report at most once a minute.
@@ -12,7 +13,7 @@ const REPORT_KINDS = ["campaigns", "searchTerms"];
 // Results per keyword are extra: without them, the rest of the page still updates.
 const TARGET_WAIT_MS = 30 * 60 * 1000;
 
-export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, alert, findListings, now = () => new Date() } = {}) {
+export function createAmazonAdsService({ env = process.env, client = createAmazonAdsClient({ env }), store = createAmazonAdsStore(), changeStore, historyStore, salesStore, alert, findListings, now = () => new Date() } = {}) {
   const configured = () => hasAmazonAdsConfig(env);
 
   const toAccount = ({ id, name }) => ({ id, name });
@@ -143,6 +144,13 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       const connection = await store.getConnection({ workspaceId });
       if (!connection?.accountId) throw new AmazonAdsError("Connect Amazon Ads first.", { statusCode: 409 });
       return history().read({ ...options, workspaceId, accountId: connection.accountId });
+    },
+    /** Total Amazon sales by listing, beside its ad results. */
+    async readSalesByListing({ workspaceId, ...options }) {
+      const connection = await store.getConnection({ workspaceId });
+      if (!connection?.accountId) throw new AmazonAdsError("Connect Amazon Ads first.", { statusCode: 409 });
+      const readAds = (period) => history().readProducts({ ...period, accountId: connection.accountId });
+      return createSalesByListing({ readAds, ...(salesStore ? { store: salesStore } : {}) }).read({ ...options, workspaceId });
     },
     listProducts: async ({ workspaceId }) => client.listProducts(await readAccount(workspaceId)),
     /** The products in campaigns that have not ended, with what is paused. Reads only. */

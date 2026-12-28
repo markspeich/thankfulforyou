@@ -53,6 +53,12 @@ function parseShipStationDate(value) {
   return new Date(parsed).toISOString();
 }
 
+/**
+ * The day of an Amazon order in Pacific time, which is also how Amazon counts ad days. ShipStation gives
+ * Pacific times without an offset and parseShipStationDate keeps them as they are, so the day is in the text.
+ */
+export const amazonOrderDay = (orderDate) => new Date(orderDate).toISOString().slice(0, 10);
+
 export function normalizeEtsyReceiptForSales(receipt = {}, { resolveProductionMethod = () => null } = {}) {
   const externalOrderId = trimString(receipt?.receipt_id);
   if (!externalOrderId) return null;

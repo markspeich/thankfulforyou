@@ -33,6 +33,27 @@ const controls = (values = {}) => ({
     { id: "3", name: "Dental <old>", state: "PAUSED", budgetCents: 500, ruleBudgetCents: null, ended: false, bidStrategy: "SALES_DOWN_ONLY", placementAdjustments: [] },
   ], ...values,
 });
+const adDay = (day, days) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+const listingSales = (key, title, values = {}) => ({ key, asin: key, skus: [`SKU-${key}`], title, isListed: true, fulfilledByAmazon: false, orders: 0, units: 0, totalSalesCents: 0, previousSalesCents: 0, adSpendCents: 0, adSalesCents: 0, adOrders: 0, withoutAdsCents: 0, ...values });
+/** Sample answer: totals per listing, or the weeks of one. Ads start in the 40th week. */
+function salesByListing({ from, to, by }) {
+  const base = { from, to, sales: { firstDay: "2026-01-01" }, ads: { firstDay: "2026-10-06", problem: null } };
+  if (by === "week") {
+    const starts = Array.from({ length: 50 }, (_, index) => adDay(to, -7 * (50 - index) + 1));
+    return { ...base, rows: starts.map((start, index) => {
+      const total = 9000 + ((index * 3700) % 8000) + (index > 39 ? 6000 : 0);
+      const hasAds = index > 38;
+      return { from: start, to: adDay(start, 6), orders: 6, units: 6, totalSalesCents: total, adSpendCents: hasAds ? 1500 : null, adSalesCents: hasAds ? 5000 : null, withoutAdsCents: hasAds ? total - 5000 : null };
+    }) };
+  }
+  const rows = [
+    listingSales("B1", "Nurse badge reel <custom>", { orders: 21, units: 23, totalSalesCents: 41979, previousSalesCents: 30000, adSpendCents: 4210, adSalesCents: 17991, adOrders: 9, withoutAdsCents: 23988 }),
+    listingSales("B2", "Teacher badge reel", { orders: 2, units: 2, totalSalesCents: 3998, previousSalesCents: 5000, adSpendCents: 2210, adSalesCents: 5997, adOrders: 3, withoutAdsCents: null }),
+    listingSales("OLD", "Old reel", { skus: ["OLD"], isListed: false, orders: 1, units: 1, totalSalesCents: 1999, previousSalesCents: 0, withoutAdsCents: 1999 }),
+    ...Array.from({ length: 10 }, (_, index) => listingSales(`Z${index}`, `Quiet reel ${index}`)),
+  ];
+  return { ...base, rows, all: { orders: 24, units: 26, totalSalesCents: 47976, previousSalesCents: 35000, adSpendCents: 6420, adSalesCents: 23988, withoutAdsCents: 23988 } };
+}
 const change = (values) => ({ id: "c1", campaignId: "2", campaign: "Teacher badge reels", field: "state", before: "ENABLED", after: "PAUSED", status: "ready", message: null, createdAt: "2026-12-27T18:00:00Z", confirmedAt: null, preparedBy: "mark@example.com", confirmedBy: null, moved: false, totalBefore: 2000, totalAfter: 1000, isLarge: false, ...values });
 /** The rows of one fact table, as "label: value". */
 const facts = async (scope, name) => {
@@ -52,6 +73,7 @@ async function openApp(page, path, view, respond = {}) {
     const body = route.request().postDataJSON();
     if (body.action === "controls" && !respond.controls) return route.fulfill({ json: { controls: controls() } });
     if (body.action === "suggestBids" && !respond.suggestBids) return route.fulfill({ json: { suggestions } });
+    if (body.action === "salesByListing" && !respond.salesByListing) return route.fulfill({ json: { salesByListing: salesByListing(body) } });
     if (body.action !== "controls") posts.push(body);
     return respond[body.action](route, body);
   });
@@ -105,7 +127,7 @@ test("clicking campaigns shows only their search terms", async ({ page }, testIn
   await page.getByRole("button", { name: "Last 7 days" }).click();
   await expect(terms).toHaveCount(3);
   // Anywhere on the row works, and a second campaign adds to the first.
-  await page.getByRole("cell", { name: "$42.10" }).click();
+  await page.getByRole("table", { name: "Campaigns" }).getByRole("cell", { name: "$42.10" }).click();
   await expect(terms).toHaveCount(4);
   await pick("Teacher badge reels").click();
   await expect(terms).toHaveCount(2);
@@ -760,4 +782,58 @@ test("says why one change was refused, and asks for a reload after an update", a
   await dismiss(page);
   await expect(page.getByText("2 changes waiting")).toBeVisible();
   await expect(page.getByText("The app was updated")).toHaveCount(0);
+});
+
+test("shows total sales by listing beside the ads, and week by week", async ({ page }, testInfo) => {
+  await openApp(page, "/amazon-ads", connected());
+  await dismiss(page);
+  const sales = page.getByRole("table", { name: "Sales by listing" });
+  await expect(sales.getByRole("row", { name: /All listings/ })).toContainText("$479.76");
+  const nurse = sales.getByRole("row", { name: /Nurse badge reel <custom>/ });
+  for (const text of ["$419.79", "Up 40% from $300.00", "$239.88", "10.0%"]) await expect(nurse).toContainText(text);
+  await expect(sales.getByRole("row", { name: /Teacher badge reel/ })).toContainText("Can't tell");
+  await expect(sales.getByRole("row", { name: /Old reel/ })).toContainText("Not on Amazon now");
+  await expect(sales.getByText("Quiet reel 9")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show all listings" }).click();
+  await expect(sales.getByText("Quiet reel 9")).toBeVisible();
+  await page.getByRole("button", { name: "Show fewer listings" }).click();
+  await nurse.getByRole("button").click();
+  await expect(nurse.getByRole("button")).toBeFocused();
+  await expect(page.getByText("Saved ad results start Oct 6, 2026")).toBeVisible();
+  await page.locator("[data-sales-chart]").hover();
+  await expect(page.locator("[data-tip]")).toContainText("Total sales");
+  await page.locator(".ads-weeks").screenshot({ path: testInfo.outputPath("sales.png") });
+  await page.getByText("Show the numbers by week").click();
+  await expect(page.getByRole("table", { name: /Weeks of Nurse/ }).getByRole("row")).toHaveCount(51);
+  await nurse.getByRole("button").click();
+  await expect(page.locator("[data-sales-chart]")).toHaveCount(0);
+});
+
+test("says when ad results per listing are missing, and tries again after an error", async ({ page }) => {
+  let isBroken = true;
+  await openApp(page, "/amazon-ads", connected(), { salesByListing: (route, body) => {
+    if (isBroken) return route.fulfill({ status: 500, json: { error: "Not <now>." } });
+    const answer = salesByListing(body);
+    const none = { adSpendCents: null, adSalesCents: null, withoutAdsCents: null };
+    return route.fulfill({ json: { salesByListing: { ...answer, ads: { firstDay: null, problem: null }, all: { ...answer.all, ...none }, rows: answer.rows.map((row) => ({ ...row, ...none })) } } });
+  } });
+  await dismiss(page);
+  const section = page.locator("[data-sales]");
+  await expect(section.getByRole("alert")).toContainText("Not <now>.");
+  await expect(page.getByRole("table", { name: "Campaigns" })).toBeVisible();
+  isBroken = false;
+  await section.getByRole("button", { name: "Try again" }).click();
+  await expect(section).toContainText("not ready for these days");
+  await expect(section.getByRole("row", { name: /Nurse/ })).toContainText("$419.79");
+  await expect(section.getByRole("table")).not.toContainText("$0.00$0.00");
+});
+
+test("fits sales by listing on a phone", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/amazon-ads", connected());
+  await dismiss(page);
+  await page.locator("[data-sales]").getByRole("button", { name: /Nurse/ }).click();
+  await expect(page.locator("[data-sales-chart]")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.locator(".ads-weeks").screenshot({ path: testInfo.outputPath("sales-phone.png") });
 });

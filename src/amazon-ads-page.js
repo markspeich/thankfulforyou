@@ -1,5 +1,6 @@
 import { fetchAmazonAds, runAmazonAdsAction } from "./amazon-ads-api.js";
 import { createAmazonAdsControls, isBlocked, readNegative } from "./amazon-ads-controls.js";
+import { createAmazonAdsSales } from "./amazon-ads-sales.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const CHECK_INTERVAL_MS = 60_000;
@@ -61,6 +62,14 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
 
   const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults, suggestion: (id) => suggestions.get(id) || null });
 
+  // Total sales come from the app's own records, so they are read apart from the ad results.
+  const sales = createAmazonAdsSales({
+    view,
+    request: (payload) => send((accessToken) => runAmazonAdsAction({ ...payload, accessToken })),
+    onAuthenticationError: (error) => { if (!isAuthenticationError(error)) return false; onAuthenticationRequired(error.message); return true; },
+  });
+  const loadSales = (options) => { if (data?.state === "connected" && data.periods) void sales.load({ from: period().startDate, to: period().endDate }, options); };
+
   /** The last 30 days for what a change is about, or null when there are no results for it. */
   function monthResults({ field, campaignId, itemId }) {
     const month = data?.periods?.find((entry) => entry.days === 30);
@@ -84,6 +93,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
         if (requestEpoch !== epoch) return;
         data = next;
         render();
+        loadSales();
       } catch (error) {
         if (requestEpoch !== epoch) return;
         if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
@@ -106,6 +116,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     }
     render();
     scheduleCheck();
+    if (!loadError) loadSales({ fresh: true });
     if (data?.state === "connected") await loadControls();
   }
 
@@ -173,6 +184,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     if (!next) return;
     data = next;
     render();
+    loadSales();
     scheduleCheck();
     view.querySelector(focus)?.focus();
   }
@@ -332,6 +344,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
     return `<div class="ads-period"><div class="catalog-filters" role="group" aria-label="Period">${data.periods.map((entry) => `<button type="button" data-days="${entry.days}" aria-pressed="${entry.days === days}">Last ${entry.days} days</button>`).join("")}</div><p class="catalog-note">${formatDay(startDate)} to ${formatDay(endDate)}. Amazon can still adjust recent days.</p></div>
       <dl class="ads-tiles">${tiles.map(([name, value, note]) => `<div class="catalog-card"><dt>${name}</dt><dd>${value}</dd>${note ? `<dd class="catalog-muted">${note}</dd>` : ""}</div>`).join("")}</dl>
       ${campaignCard(campaigns)}
+      ${data.state === "connected" ? '<section class="catalog-card"><h2 class="ads-heading">Sales by listing</h2><p class="ads-intro">All Amazon sales, with and without ads. Click a listing to see it week by week. Sales without ads are an estimate: Amazon credits an ad with everything of yours a shopper buys within 7 days of the click, also other listings.</p><div class="ads-sales" data-sales></div></section>' : ""}
       ${controls.hasControls() ? '<section class="catalog-card"><h2 class="ads-heading">Keywords and bids</h2><div class="ads-bids" data-bids></div></section>' : ""}
       <section class="catalog-card"><h2 class="ads-heading" tabindex="-1" data-terms-heading>Search terms</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
         <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label><div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div></div>
@@ -352,7 +365,7 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       ${isOutdated ? '<div class="catalog-notices ads-outdated" role="status"><p>The app was updated after you opened this page. Reload the page before you confirm changes.</p><button type="button" class="catalog-button" data-action="reload-app">Reload the page</button></div>' : ""}
       ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
       ${connected && data.pending ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected ? controls.banner() : ""}${body}${connected && data.periods ? controls.log() : ""}`;
-    if (data?.periods && ["connected", "reconnect_required"].includes(data.state)) renderPicked();
+    if (data?.periods && ["connected", "reconnect_required"].includes(data.state)) { sales.render(); renderPicked(); }
   }
 
   view.addEventListener("click", async (event) => {
@@ -364,11 +377,12 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
       suggestionProblem = "";
       renderPicked();
     }
+    if (event.target.closest("[data-sales]")) { sales.onClick(event.target); return; }
     if (!button) return;
     if (button.hasAttribute("data-all-bids")) { allBids = !allBids; suggestionProblem = ""; renderPicked(); const toggle = view.querySelector("[data-all-bids]"); toggle.focus({ preventScroll: true }); if (!allBids) toggle.scrollIntoView({ block: "center" }); }
     if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderPicked(); view.querySelector("[data-terms-heading]").focus(); }
     if (button.dataset.adsAction) void controls.onClick(button);
-    if (button.dataset.days) { days = Number(button.dataset.days); render(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
+    if (button.dataset.days) { days = Number(button.dataset.days); render(); loadSales(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
     if (button.hasAttribute("data-no-orders")) { noOrders = !noOrders; renderTerms(); }
     if (button.dataset.action === "reload") { loadError = ""; void reload(); }
     if (button.dataset.action === "reload-app") navigate(window.location.href);
@@ -385,6 +399,6 @@ export function createAmazonAdsPage({ root, getAccessToken, onAccessToken, onAut
   return {
     open() { active = true; takeConnectionResult(); render(); return load(); },
     close() { active = false; connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); render(); },
+    reset() { epoch += 1; clearTimeout(timer); data = null; loadError = ""; busy = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); render(); },
   };
 }
