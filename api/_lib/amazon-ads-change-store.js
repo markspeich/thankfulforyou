@@ -1,6 +1,6 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 
-const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, reason";
+const COLUMNS = "id, advertiser_account_id, campaign_id, campaign_name, item_id, item_name, field, before_value, after_value, status, message, created_by, created_at, confirmed_by, confirmed_at, finished_at, reason";
 const HISTORY_LIMIT = 50;
 const OPEN = ["ready", "sending", "accepted", "unknown"];
 
@@ -12,7 +12,7 @@ const fromValue = (value) => (value === null ? DEFAULT_BID : String(value));
 const toChange = (row) => row && ({
   id: row.id, accountId: row.advertiser_account_id, campaignId: row.campaign_id, campaign: row.campaign_name, itemId: row.item_id, item: row.item_name, field: row.field,
   before: toValue(row.field, row.before_value), after: toValue(row.field, row.after_value), status: row.status, message: row.message,
-  createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at, reason: row.reason,
+  createdBy: row.created_by, createdAt: row.created_at, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at, finishedAt: row.finished_at, reason: row.reason,
 });
 
 export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClient(), now = () => new Date().toISOString() } = {}) {
@@ -65,6 +65,16 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
       const [open, finished] = await Promise.all([recent().in("status", OPEN), recent().not("status", "in", `(${OPEN.join(",")})`).limit(HISTORY_LIMIT)]);
       return [...check(open), ...check(finished)].map(toChange).sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
     },
+    /** One person's or Claude's changes that were confirmed or discarded at or after a time, oldest first. */
+    async listDecided({ workspaceId, accountId, createdBy, since }) {
+      const found = [];
+      // The database gives at most 1,000 rows at a time.
+      for (let from = 0; ; from += 1000) {
+        const rows = check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).eq("created_by", createdBy).gte("finished_at", since).order("finished_at").order("id").range(from, from + 999));
+        found.push(...rows.map(toChange));
+        if (rows.length < 1000) return found;
+      }
+    },
     async getChange({ workspaceId, id }) {
       return toChange(check(await table().select(COLUMNS).eq("workspace_id", workspaceId).eq("id", id).maybeSingle()));
     },
@@ -77,9 +87,15 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async discardChange({ workspaceId, id, message = null }) {
       return Boolean(check(await table().update({ status: "discarded", message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id")).length);
     },
+    /** Gives back who prepared the discarded changes. */
     async discardChanges({ workspaceId, ids }) {
+      const createdBy = new Set();
       // The ids travel in the address, which has a maximum length.
-      for (let from = 0; from < ids.length; from += 100) check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).in("id", ids.slice(from, from + 100)).eq("status", "ready"));
+      for (let from = 0; from < ids.length; from += 100) {
+        const discarded = check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).in("id", ids.slice(from, from + 100)).eq("status", "ready").select("created_by"));
+        for (const row of discarded) createdBy.add(row.created_by);
+      }
+      return [...createdBy];
     },
     // True only for the one request that may send this change to Amazon.
     async claimChange({ workspaceId, id, userId }) {

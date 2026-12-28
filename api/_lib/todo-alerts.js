@@ -14,6 +14,8 @@ const TASKS = {
 };
 // Edits made within this time of the first one share its alert.
 export const ALERT_WAIT_MS = 60_000;
+// Decisions about ad changes often come one by one, so they wait a little longer for each other.
+export const AD_ALERT_WAIT_MS = 120_000;
 const RETRY_WAIT_MS = 5_000;
 const MAX_CLAUDE_TURNS = 4;
 
@@ -41,8 +43,8 @@ export function whoToAlert({ me, ownerBefore, item, people }) {
   return owner;
 }
 
-/** Returns a function that takes a saved change and alerts in the background. It never throws or delays the save. */
-export function createTodoAlerts({
+/** Returns a function that starts a Claude's check in the background. It never throws or delays the save. */
+function createAlerts({
   store, env = process.env, fetchImpl = fetch, waitUntil = vercelWaitUntil,
   sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now = () => Date.now(),
 }) {
@@ -53,16 +55,16 @@ export function createTodoAlerts({
       signal: AbortSignal.timeout(20_000),
     });
   }
-  async function send({ workspaceId, ...change }) {
-    const owner = whoToAlert({ ...change, people: await store.listPeople({ workspaceId }) });
+  async function send({ workspaceId, find, waitMs }) {
+    const owner = find(await store.listPeople({ workspaceId }));
     const setup = owner && TASKS[owner.name];
     const token = setup && env[setup.token]?.trim();
     if (!token) return;
     const startedAt = now();
-    const dueAt = new Date(startedAt + ALERT_WAIT_MS).toISOString();
+    const dueAt = new Date(startedAt + waitMs).toISOString();
     // An alert that is already waiting goes out after this change was saved, so it covers it.
     if (!await store.claimAlert({ personId: owner.id, dueAt, now: new Date(startedAt).toISOString() })) return;
-    await sleep(ALERT_WAIT_MS);
+    await sleep(waitMs);
     await store.clearAlert({ personId: owner.id, dueAt });
     let response = await start({ task: setup.task, token });
     if (response.status >= 500) {
@@ -78,4 +80,16 @@ export function createTodoAlerts({
       console.error("To-Do alert failed", error?.name || "Error");
     }
   };
+}
+
+/** Returns a function that takes a saved To-Do change and alerts the Claude who needs to know. */
+export function createTodoAlerts(options) {
+  const alert = createAlerts(options);
+  return ({ workspaceId, ...change }) => alert({ workspaceId, waitMs: ALERT_WAIT_MS, find: (people) => whoToAlert({ ...change, people }) });
+}
+
+/** Returns a function that alerts the Claude whose ad change a person confirmed or discarded. A person's own changes alert nobody. */
+export function createAdAlerts(options) {
+  const alert = createAlerts(options);
+  return ({ workspaceId, createdBy }) => alert({ workspaceId, waitMs: AD_ALERT_WAIT_MS, find: (people) => people.find(({ id, kind }) => id === createdBy && kind === "claude") });
 }

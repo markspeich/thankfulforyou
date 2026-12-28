@@ -242,14 +242,15 @@ describe("Amazon Ads changes", () => {
       listChanges: async () => rows.map((row) => ({ ...row })).reverse(), getChange: async (query) => { const row = rows.find((entry) => entry.id === query.id); return row && { ...row }; },
       addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.itemId === change.itemId && (!change.itemId || row.field === change.field) && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
-      discardChanges: async ({ ids }) => { for (const row of rows) if (ids.includes(row.id) && row.status === "ready") row.status = "discarded"; },
+      discardChanges: async ({ ids }) => { const found = rows.filter((row) => ids.includes(row.id) && row.status === "ready"); for (const row of found) row.status = "discarded"; return [...new Set(found.map(({ createdBy }) => createdBy))]; },
+      listDecided: async ({ createdBy }) => rows.filter((row) => row.createdBy === createdBy && row.status !== "ready").map((row) => ({ ...row })),
       claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
       expireSending: async () => {}, namesFor: async () => new Map([["mark", "mark@example.com"]]),
     };
   }
   // Keeps campaigns like Amazon does. `answer` replaces what an update returns.
-  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest, wait = vi.fn(async () => {}) } = {}) {
+  function setupChanges({ campaigns = [adsCampaign("1", 10), adsCampaign("2", 5), adsCampaign("3", 20, "PAUSED")], store = changeStore(), answer = null, accounts, now = () => new Date("2026-12-27T20:00:30Z"), adGroups = [adsGroup("g1", "1", 0.5)], targets = [adsTarget("k1", "g1", 0.7), adsTarget("k2", "g1")], bidsFail = false, suggest, alert, wait = vi.fn(async () => {}) } = {}) {
     const updates = [];
     const requests = [];
     const fetchImpl = async (url, options) => {
@@ -283,7 +284,7 @@ describe("Amazon Ads changes", () => {
     };
     const connections = fakeStore({ status: "connected", accounts: accounts || [{ id: "a1", name: "Shop" }], accountId: "a1" });
     connections.saveAccounts = vi.fn(async (values) => { connections.state.connection = { ...connections.state.connection, accounts: values.accounts }; });
-    const service = createAmazonAdsService({ env, store: connections, changeStore: store, now, client: createAmazonAdsClient({ env, fetchImpl, wait }) });
+    const service = createAmazonAdsService({ env, store: connections, changeStore: store, alert, now, client: createAmazonAdsClient({ env, fetchImpl, wait }) });
     return { changes: service.changes(), service, store, updates, requests, campaigns, connections };
   }
   const prepare = (changes, campaignId, field, value, userId = "mark") => changes.prepare({ ...who, userId, campaignId, field, value });
@@ -612,6 +613,33 @@ describe("Amazon Ads changes", () => {
     for (let index = 0; index < 200; index += 1) await add(index);
     await expect(add(200)).rejects.toThrow(/200 of your changes/);
     await add(0, 65);
+  });
+  it("tells the Claude who prepared a change once a person decided on it", async () => {
+    const alert = vi.fn();
+    const targets = Array.from({ length: 6 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
+    const { service, store } = setupChanges({ targets, alert });
+    const add = async (index, value = 60) => (await service.changes().prepare({ workspaceId: "w", userId: null, agentId: "marketing", campaignId: "1", itemId: `k${index}`, field: "bid", value, reason: "Test" })).changeId;
+    const ids = [];
+    for (let index = 0; index < 6; index += 1) ids.push(await add(index, index === 5 ? 200 : 60));
+    await service.changes().discard({ workspaceId: "w", agentId: "marketing", id: ids[0] });
+    await expect(send(service.changes(), ids[1], { userId: "someone" })).rejects.toMatchObject({ statusCode: 403 });
+    expect(alert).not.toHaveBeenCalled();
+    await service.changes().confirmMany({ ...who, ids: ids.slice(1, 3), confirmed: true });
+    expect(alert.mock.calls).toEqual([[{ workspaceId: "w", createdBy: "marketing" }]]);
+    await service.changes().discard({ ...who, id: ids[3] });
+    await service.changes().discardMany({ ...who, ids: [ids[4]] });
+    await expect(send(service.changes(), ids[5])).rejects.toThrow(/doubles/);
+    expect(alert).toHaveBeenCalledTimes(4);
+    const own = (await bid(service.changes(), "k0", 65)).changeId;
+    await service.changes().discard({ ...who, id: own });
+    expect(alert.mock.calls.filter(([{ createdBy }]) => createdBy === "marketing")).toHaveLength(4);
+    // One that was unclear is looked up again when the Claude asks.
+    Object.assign(store.rows.find((row) => row.id === ids[1]), { status: "unknown" });
+    const { changes, checkedAt } = await service.changes().decisions({ workspaceId: "w", agentId: "marketing", since: "2026-12-27T15:00:00Z" });
+    expect(changes.map(({ status }) => status)).toEqual(["discarded", "applied", "applied", "discarded", "discarded", "failed"]);
+    expect(changes[1]).not.toHaveProperty("createdBy");
+    expect(checkedAt).toBe("2026-12-27T20:00:30.000Z");
+    for (const since of [undefined, "yesterday", 5]) await expect(service.changes().decisions({ workspaceId: "w", agentId: "marketing", since })).rejects.toMatchObject({ statusCode: 400 });
   });
   it("sends several confirmed changes and leaves out only the ones that break a rule", async () => {
     const targets = Array.from({ length: 5 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));

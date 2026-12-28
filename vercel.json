@@ -74,7 +74,7 @@
       "maxDuration": 300
     },
     "api/etsy-connection.js": {
-      "maxDuration": 180
+      "maxDuration": 300
     },
     "api/amazon-import.js": {
       "supportsCancellation": true

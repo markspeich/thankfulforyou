@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ALERT_WAIT_MS, claudeTurns, createTodoAlerts, whoToAlert } from "../../api/_lib/todo-alerts.js";
+import { AD_ALERT_WAIT_MS, ALERT_WAIT_MS, claudeTurns, createAdAlerts, createTodoAlerts, whoToAlert } from "../../api/_lib/todo-alerts.js";
 import { createTodoService } from "../../api/_lib/todo-service.js";
 
 const mark = { id: "mark", name: "Mark", kind: "person", canApprove: true, handlesType: null };
@@ -36,11 +36,11 @@ describe("who a To-Do change alerts", () => {
 
 describe("sending To-Do alerts", () => {
   afterEach(() => vi.restoreAllMocks());
-  function setup({ env = { TODO_ALERT_TOKEN_DEVELOPER: "secret-token\n" }, statuses = [200], store = {} } = {}) {
+  function setup({ create = createTodoAlerts, env = { TODO_ALERT_TOKEN_DEVELOPER: "secret-token\n" }, statuses = [200], store = {} } = {}) {
     let due = null, clock = 0;
     const waiting = [], sleepers = [];
     const fetchImpl = vi.fn(async () => { const status = statuses.shift() ?? 200; return { ok: status < 400, status }; });
-    const alert = createTodoAlerts({
+    const alert = create({
       env, fetchImpl, waitUntil: (promise) => waiting.push(promise), now: () => clock,
       sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
       store: {
@@ -92,6 +92,18 @@ describe("sending To-Do alerts", () => {
     const [url, options] = fetchImpl.mock.calls[0];
     expect(url).toBe("https://api.anthropic.com/v1/claude_code/routines/trig_01V3zzxGuh5MRrvQr2MkfHWT/fire");
     expect(options.headers.Authorization).toBe("Bearer marketing-token");
+  });
+  it("starts Marketing's task once for the ad decisions of two minutes, and never for a person's own change", async () => {
+    const { alert, fetchImpl, waiting, pass } = setup({ create: createAdAlerts, env: { TODO_ALERT_TOKEN_MARKETING: "marketing-token" } });
+    alert({ workspaceId: "w", createdBy: "mark" });
+    await Promise.all(waiting);
+    alert({ workspaceId: "w", createdBy: "marketing" });
+    await pass(ALERT_WAIT_MS);
+    alert({ workspaceId: "w", createdBy: "marketing" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await pass(AD_ALERT_WAIT_MS - ALERT_WAIT_MS);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toContain("trig_01V3zzxGuh5MRrvQr2MkfHWT");
   });
   it("does nothing without that Claude's token", async () => {
     const { alert, fetchImpl, waiting } = setup();

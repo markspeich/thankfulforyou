@@ -56,7 +56,14 @@ export function totalDailyCents(campaigns, changes = []) {
 }
 const withChange = (campaign, { field, after }) => (field === "state" ? { ...campaign, state: after } : { ...campaign, budgetCents: after });
 
-export function createAmazonAdsChangeService({ readAccount, client, store = createAmazonAdsChangeStore(), now = () => new Date() }) {
+export function createAmazonAdsChangeService({ readAccount, client, store = createAmazonAdsChangeStore(), alert = () => {}, now = () => new Date() }) {
+  const told = new Set();
+  /** Lets the Claude who prepared a change know that a person decided on it. Once per request is enough. */
+  function tell({ workspaceId, createdBy }) {
+    if (!createdBy || told.has(createdBy)) return;
+    told.add(createdBy);
+    alert({ workspaceId, createdBy });
+  }
   const before = (milliseconds) => new Date(now().getTime() - milliseconds);
 
   async function read(workspaceId) {
@@ -206,11 +213,15 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     if (item.value !== change.before) {
       const message = `This ${nounFor(change.field)} changed on Amazon after the change was prepared, so nothing was sent.`;
       await store.discardChange({ workspaceId, id, message });
+      tell({ workspaceId, createdBy: change.createdBy });
       throw refuse(409, `${message} Make the change again if you still want it.`);
     }
     // Claimed before the limit check, so another change can't be sent between the two.
     if (!await store.claimChange({ workspaceId, id, userId })) throw refuse(409, "This change was already sent, or another ad change is being sent. Reload the page.");
-    const finish = (status, message = null) => store.finishChange({ workspaceId, id, status, message });
+    const finish = async (status, message = null) => {
+      await store.finishChange({ workspaceId, id, status, message });
+      tell({ workspaceId, createdBy: change.createdBy });
+    };
     try {
       const changes = (await settle({ workspaceId, ...current })).filter((entry) => entry.id !== id);
       const { isLarge } = assess({ current, changes, item, itemId: change.itemId, field: change.field, after: change.after, limitCents: await store.getLimit({ workspaceId }) });
@@ -327,14 +338,30 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     },
     async discardMany({ workspaceId, userId, ids }) {
       requireIds(ids, MAX_DISCARDED_AT_ONCE);
-      await store.discardChanges({ workspaceId, ids });
+      for (const createdBy of await store.discardChanges({ workspaceId, ids })) tell({ workspaceId, createdBy });
       return { controls: await describe({ workspaceId, userId }) };
     },
     async discard({ workspaceId, userId, agentId = null, id }) {
       const { createdBy } = await getWaiting({ workspaceId, id });
       if (agentId && createdBy !== agentId) throw refuse(403, "You can only discard changes you prepared.");
       await store.discardChange({ workspaceId, id });
+      if (!agentId) tell({ workspaceId, createdBy });
       return { changeId: id, controls: await describe({ workspaceId, userId }) };
+    },
+    /** A Claude's own changes that were decided since a time, with what came of them. */
+    async decisions({ workspaceId, agentId, since }) {
+      const time = typeof since === "string" && /^\d{4}-\d{2}-\d{2}T/.test(since) ? Date.parse(since) : NaN;
+      if (Number.isNaN(time)) throw refuse(400, "Give `since` as a time such as 2026-12-28T15:00:00Z.");
+      const checkedAt = now().toISOString();
+      const { accountId } = await readAccount(workspaceId);
+      const list = () => store.listDecided({ workspaceId, accountId, createdBy: agentId, since: new Date(time).toISOString() });
+      let changes = await list();
+      if (changes.some(({ status }) => status === "accepted" || status === "unknown")) {
+        // Amazon may show by now what came of them. When it can't be read, they stay unclear.
+        const isRead = await read(workspaceId).then((current) => settle({ workspaceId, ...current })).then(() => true, (error) => { if (!(error instanceof AmazonAdsError)) throw error; return false; });
+        if (isRead) changes = await list();
+      }
+      return { checkedAt, changes: changes.map(({ createdBy, confirmedBy, accountId: account, ...change }) => change) };
     },
     async setLimit({ workspaceId, userId, limitCents, currentCents }) {
       await requireConfirmer({ workspaceId, userId });

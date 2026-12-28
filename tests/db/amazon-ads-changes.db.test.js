@@ -61,8 +61,18 @@ describe("Amazon Ads change persistence", () => {
     await store.finishChange({ workspaceId, id: ids[0], status: "applied" });
     await store.discardChanges({ workspaceId: otherWorkspaceId, ids });
     expect((await store.getChange({ workspaceId, id: ids[1] })).status).toBe("ready");
-    await store.discardChanges({ workspaceId, ids });
+    expect(await store.discardChanges({ workspaceId, ids })).toEqual([null]);
     expect(await Promise.all([0, 1, 100].map(async (index) => (await store.getChange({ workspaceId, id: ids[index] })).status))).toEqual(["applied", "discarded", "discarded"]);
+  });
+  it("lists what was decided about one Claude's changes since a time", async () => {
+    const marketing = randomUUID();
+    const [first, , third] = [await add("70", { userId: marketing }), await add("71", { userId: marketing }), await add("72", { userId: marketing }), await add("73")];
+    await store.discardChanges({ workspaceId, ids: [first.id] });
+    await store.claimChange({ workspaceId, id: third.id, userId: null });
+    await store.finishChange({ workspaceId, id: third.id, status: "applied" });
+    const decided = (since) => store.listDecided({ workspaceId, accountId: "a1", createdBy: marketing, since });
+    expect((await decided("2020-01-01T00:00:00Z")).map(({ id, status }) => [id, status])).toEqual([[first.id, "discarded"], [third.id, "applied"]]);
+    expect(await decided("2099-01-01T00:00:00Z")).toEqual([]);
   });
   it("keeps suggested bids and replaces older ones", async () => {
     const who = { workspaceId, accountId: "a1" };

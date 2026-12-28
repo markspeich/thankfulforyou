@@ -5,6 +5,8 @@ import { databaseErrorLogArgs } from "./database-error-log.js";
 import { openEtsyOAuthState, readEtsyTokenEncryptionKey, sealEtsyOAuthState } from "./etsy-token-crypto.js";
 import { readBearerToken, resolveProductionBatchAuth } from "./production-batch-auth.js";
 import { createAmazonAdsChangeStore } from "./amazon-ads-change-store.js";
+import { createAdAlerts } from "./todo-alerts.js";
+import { createTodoStore } from "./todo-store.js";
 import { hashTodoKey, TODO_KEY_PREFIX } from "./todo-service.js";
 
 const CALLBACK_PATH = "/api/amazon-ads-callback";
@@ -34,6 +36,7 @@ const READ_ACTIONS = {
 const onlyChange = ({ changeId, controls }) => ({ change: controls.changes.find(({ id }) => id === changeId) });
 const AGENT_ACTIONS = {
   controls: CHANGE_ACTIONS.controls,
+  decisions: async (changes, { workspaceId, agentId }, { since }) => ({ decisions: await changes.decisions({ workspaceId, agentId, since }) }),
   prepareChange: async (changes, who, { campaignId, itemId, field, value, keyword, matchType, adGroupId, reason }) => onlyChange(await changes.prepare({ ...who, campaignId, itemId, field, value, keyword, matchType, adGroupId, reason })),
   discardChange: async (changes, who, body) => onlyChange(await CHANGE_ACTIONS.discardChange(changes, who, body)),
 };
@@ -66,7 +69,7 @@ function readBody(req) {
   return body;
 }
 
-export function createAmazonAdsHandler({ env = process.env, resolveAuth = createAmazonAdsAuth(), createService = createAmazonAdsService, readKey = readEtsyTokenEncryptionKey, now = () => Date.now() } = {}) {
+export function createAmazonAdsHandler({ env = process.env, resolveAuth = createAmazonAdsAuth(), createService = () => createAmazonAdsService({ alert: createAdAlerts({ store: createTodoStore() }) }), readKey = readEtsyTokenEncryptionKey, now = () => Date.now() } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
