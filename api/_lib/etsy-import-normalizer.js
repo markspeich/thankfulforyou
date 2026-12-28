@@ -12,7 +12,9 @@ const COLOR_LABEL_ALIASES = new Set(["color", "heart color", "pattern"]);
 // Colors from any label containing "Pattern" are stored as "Pattern: <value>".
 const PATTERN_LABEL_PATTERN = /pattern/i;
 const PATTERN_COLOR_PREFIX = "Pattern: ";
-const TEXT_COLOR_LABEL_ALIASES = new Set(["text color", "text colour"]);
+// Listings name the text color option differently ("Text Color", "Name Color", "Font Color").
+// The whole label must match, so backing options such as "Name Tag Color" are not text colors.
+const TEXT_COLOR_LABEL_PATTERN = /^(?:text|name|font|letter(?:s|ing)?) colou?r$/;
 
 function text(value) { return normalizeImportedText(value); }
 function id(value) { return value == null ? "" : String(value).trim(); }
@@ -148,7 +150,7 @@ export function normalizeEtsyTransaction({ receipt = {}, transaction = {}, listi
     && !rawColorName.toLowerCase().startsWith(PATTERN_COLOR_PREFIX.toLowerCase())
     ? `${PATTERN_COLOR_PREFIX}${rawColorName}`
     : rawColorName;
-  const textColor = variations.find((variation) => TEXT_COLOR_LABEL_ALIASES.has(variationLabel(variation)));
+  const textColor = variations.find((variation) => TEXT_COLOR_LABEL_PATTERN.test(variationLabel(variation)));
   // Raw listing value; the order store resolves the White/Black default when it is blank.
   const textColorName = text(textColor?.formatted_value);
   const badgeReelType = findBadgeReelTypeCandidate(variations, { label: "formatted_name", value: "formatted_value" });

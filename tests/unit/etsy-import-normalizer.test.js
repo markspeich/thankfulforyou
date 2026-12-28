@@ -96,6 +96,31 @@ describe("Etsy transaction normalizer", () => {
     expect(blankPattern.source.colorName).toBe("");
   });
 
+  it.each(["Name Color", "Font Color", "Lettering Colour"])("imports %s as the text color", (label) => {
+    // Break caught: order 4295283651 names its text color "Name Color", so Mint was saved as the White default.
+    const result = normalizeEtsyTransaction({
+      receipt: { receipt_id: 4295283651 },
+      transaction: { transaction_id: 5370961325, variations: [
+        { property_id: 513, formatted_name: "Heart Color", formatted_value: "Glitter Pink" },
+        { property_id: 514, formatted_name: label, formatted_value: "Mint" },
+        { property_id: 54, formatted_name: "Personalization", formatted_value: "Jessica" },
+      ] },
+    });
+
+    expect(result.source.colorName).toBe("Glitter Pink");
+    expect(result.source.textColorName).toBe("Mint");
+    expect(result.text).toBe("Jessica");
+  });
+
+  it("does not read a name tag's own color as the text color", () => {
+    const result = normalizeEtsyTransaction({
+      receipt: {},
+      transaction: { transaction_id: 994, variations: [{ formatted_name: "Name Tag Color", formatted_value: "Pink" }] },
+    });
+
+    expect(result.source.textColorName).toBe("");
+  });
+
   it("leaves text color blank when the listing does not specify one", () => {
     const result = normalizeEtsyTransaction({
       receipt: {},
