@@ -239,6 +239,7 @@ describe("Amazon Ads changes", () => {
       listChanges: async () => rows.map((row) => ({ ...row })).reverse(), getChange: async (query) => { const row = rows.find((entry) => entry.id === query.id); return row && { ...row }; },
       addChange: async ({ workspaceId, userId, ...change }) => { for (const row of rows) if (row.campaignId === change.campaignId && row.itemId === change.itemId && (!change.itemId || row.field === change.field) && row.status === "ready") row.status = "discarded"; rows.push({ id: id(rows.length + 1), status: "ready", message: null, createdBy: userId, confirmedBy: null, createdAt: String(time += 1), ...change }); return rows.at(-1); },
       discardChange: async (query) => { const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "discarded", message: query.message || null }); return Boolean(row); },
+      discardChanges: async ({ ids }) => { for (const row of rows) if (ids.includes(row.id) && row.status === "ready") row.status = "discarded"; },
       claimChange: async (query) => { if (rows.some((row) => row.status === "sending")) return false; const row = rows.find((entry) => entry.id === query.id && entry.status === "ready"); if (row) Object.assign(row, { status: "sending", confirmedBy: query.userId, confirmedAt: "2026-12-27T20:00:00Z" }); return Boolean(row); },
       finishChange: async ({ id: changeId, status, message = null }) => { Object.assign(rows.find((row) => row.id === changeId), { status, message }); },
       expireSending: async () => {}, namesFor: async () => new Map([["mark", "mark@example.com"]]),
@@ -528,7 +529,7 @@ describe("Amazon Ads changes", () => {
     const { body: { change: saved } } = await post(change);
     expect(saved).toMatchObject({ status: "ready", before: 70, after: 60, reason: "11 clicks, no orders" });
     expect(store.rows[0].createdBy).toBe("marketing");
-    for (const action of ["confirmChange", "setLimit", "refresh", "check", "connect", "selectAccount", "suggestBids", "toString", undefined]) {
+    for (const action of ["confirmChange", "confirmChanges", "discardChanges", "setLimit", "refresh", "check", "connect", "selectAccount", "suggestBids", "toString", undefined]) {
       expect((await post({ action, id: saved.id, confirmed: true, limitCents: 9900, currentCents: 1500, accountId: "a1" })).statusCode).toBe(403);
     }
     expect(updates).toEqual([]);
@@ -547,12 +548,56 @@ describe("Amazon Ads changes", () => {
     expect(updates).toHaveLength(1);
   });
   it("stops a Claude from piling up more changes than a person can review", async () => {
-    const targets = Array.from({ length: 51 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
+    const targets = Array.from({ length: 201 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
     const { changes } = setupChanges({ targets });
     const add = (index, value = 60) => changes.prepare({ workspaceId: "w", userId: null, agentId: "marketing", campaignId: "1", itemId: `k${index}`, field: "bid", value, reason: "Test" });
-    for (let index = 0; index < 50; index += 1) await add(index);
-    await expect(add(50)).rejects.toThrow(/50 of your changes/);
+    for (let index = 0; index < 200; index += 1) await add(index);
+    await expect(add(200)).rejects.toThrow(/200 of your changes/);
     await add(0, 65);
+  });
+  it("sends several confirmed changes and leaves out only the ones that break a rule", async () => {
+    const targets = Array.from({ length: 5 }, (_, index) => adsTarget(`k${index}`, "g1", 0.7));
+    const { changes, updates, store, requests } = setupChanges({ targets });
+    const ids = [];
+    for (const [index, value] of [60, 200, 80, 90, 65].entries()) ids.push((await bid(changes, `k${index}`, value)).changeId);
+    targets[2].bid.bid = 0.75;
+    const lower = (await prepare(changes, "1", "budget", 600)).changeId;
+    // Fits the limit only after the lower budget.
+    store.rows.push({ ...store.rows.at(-1), id: id(90), status: "ready", campaignId: "2", before: 500, after: 900 });
+    const all = (extra) => changes.confirmMany({ ...who, ids: [lower, ...ids.slice(0, 4), id(90)], confirmed: true, ...extra });
+    await expect(all({ confirmed: false })).rejects.toThrow(/Confirm these/);
+    await expect(all({ userId: "assistant" })).rejects.toMatchObject({ statusCode: 403 });
+    for (const bad of [undefined, [], ["x"], [ids[0], ids[0]], Array.from({ length: 11 }, (_, index) => id(index))]) await expect(all({ ids: bad })).rejects.toMatchObject({ statusCode: 400 });
+    expect(updates).toEqual([]);
+
+    const { results, stopped, controls } = await all();
+    expect(results.map(({ status }) => status)).toEqual(["accepted", "accepted", "failed", "failed", "accepted", "accepted"]);
+    expect(results[2].message).toMatch(/more than doubles/);
+    expect(results[3].message).toMatch(/changed on Amazon/);
+    expect(stopped).toBe(false);
+    expect(updates).toHaveLength(4);
+    expect(controls.totalCents).toBe(1500);
+    expect(controls.changes.filter(({ status }) => status === "ready").map((entry) => entry.id)).toEqual([ids[4]]);
+    // Bids share one reading of the account.
+    expect(requests.length).toBeLessThan(120);
+
+    const large = (await bid(changes, "k1", 200)).changeId;
+    expect((await all({ ids: [large], largeIds: [large] })).results[0].status).toBe("accepted");
+    await changes.discardMany({ ...who, ids: [ids[4], ids[0]] });
+    expect(store.rows.map(({ status }) => status).slice(0, 5)).toEqual(["applied", "failed", "discarded", "applied", "discarded"]);
+  });
+  it("stops sending the rest when Amazon does not answer, and waits when it is busy", async () => {
+    const answers = [() => new Response("{}", { status: 429 }), () => json({ success: [{ index: 0 }], error: [] }, 207), () => new Response("oops", { status: 502 })];
+    const wait = vi.fn(async () => {});
+    const { changes, updates, store } = setupChanges({ wait, targets: ["k1", "k2", "k3"].map((key) => adsTarget(key, "g1", 0.7)), answer: () => answers.shift()() });
+    const ids = [];
+    for (const key of ["k1", "k2", "k3"]) ids.push((await bid(changes, key, 60)).changeId);
+    const { results, stopped } = await changes.confirmMany({ ...who, ids, confirmed: true });
+    expect(results.map(({ status }) => status)).toEqual(["accepted", "unknown"]);
+    expect(stopped).toBe(true);
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(updates).toHaveLength(3);
+    expect(store.rows[2].status).toBe("ready");
   });
   it("sends nothing when the bid changed on Amazon after the review", async () => {
     const targets = [adsTarget("k1", "g1", 0.7)];

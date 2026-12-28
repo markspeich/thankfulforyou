@@ -77,6 +77,10 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
     async discardChange({ workspaceId, id, message = null }) {
       return Boolean(check(await table().update({ status: "discarded", message, finished_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id")).length);
     },
+    async discardChanges({ workspaceId, ids }) {
+      // The ids travel in the address, which has a maximum length.
+      for (let from = 0; from < ids.length; from += 100) check(await table().update({ status: "discarded", finished_at: now() }).eq("workspace_id", workspaceId).in("id", ids.slice(from, from + 100)).eq("status", "ready"));
+    },
     // True only for the one request that may send this change to Amazon.
     async claimChange({ workspaceId, id, userId }) {
       const { data, error } = await table().update({ status: "sending", confirmed_by: userId, confirmed_at: now() }).eq("workspace_id", workspaceId).eq("id", id).eq("status", "ready").select("id");

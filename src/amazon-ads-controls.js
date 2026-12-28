@@ -9,6 +9,8 @@ const STATUS = {
   failed: ["Not changed", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
 };
 const LABELS = { state: "Status", target_state: "Status", budget: "Daily budget", limit: "Total daily limit", bid: "Bid", default_bid: "Default bid" };
+// The server sends at most this many in one request.
+const SENT_AT_ONCE = 10;
 const isBid = (field) => ["bid", "default_bid"].includes(field);
 // A keyword without its own bid uses its ad group's default bid.
 const isState = (field) => ["state", "target_state"].includes(field);
@@ -93,12 +95,17 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       if (["failed", "unknown"].includes(status)) showError(new Error(`${status === "unknown" ? "It is not clear whether Amazon got this change. The app checks before anything is sent again." : ""} ${result.message || ""}`.trim()), "Unable to send the change.");
       else if (!result.controls) await reload();
     });
+    const tick = needTick(dialog);
+  }
+  /** Keeps the dialog from sending until its box is ticked, when it has one. */
+  function needTick(dialog) {
     const tick = dialog.querySelector("[data-large-change]");
     if (tick) {
       const send = dialog.querySelector('[type="submit"]');
       send.disabled = true;
       tick.addEventListener("change", () => { send.disabled = !tick.checked; });
     }
+    return tick;
   }
 
   const reasonOf = ({ reason, preparedBy }) => (reason ? `<p class="ads-reason"><strong>${escapeHtml(preparedBy || "Reason")}:</strong> ${escapeHtml(reason)}</p>` : "");
@@ -108,32 +115,120 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     const target = ["bid", "target_state"].includes(field) ? findTarget(itemId) : null;
     return { target, group: findGroup(target ? target.adGroupId : itemId) };
   }
-  /** A waiting change and the last 30 days of what it is about, one fact per row. */
+  const isKeyword = (target) => !target || ["Broad match", "Phrase match", "Exact match"].includes(target.kind);
+  const showBid = (change, value) => (value === null ? `${money(change.defaultCents ?? aboutOf(change).group?.bidCents)} (default bid)` : showValue(change.field, value));
+  /** Results as [short label, value, full label]. */
+  const metrics = (month) => [
+    ["Spend", money(month.spendCents)], ["Sales", money(month.salesCents), "Ad sales"], ["Orders", month.orders.toLocaleString("en-US")],
+    ["ACOS", month.salesCents ? `${((month.spendCents / month.salesCents) * 100).toFixed(1)}%` : "No sales"], ["ROAS", month.spendCents ? (month.salesCents / month.spendCents).toFixed(2) : "No spend"],
+    ["Clicks", month.clicks.toLocaleString("en-US")], ["CPC", month.clicks ? money(month.spendCents / month.clicks) : "No clicks", "Cost per click"],
+    ["CTR", month.impressions ? `${((month.clicks / month.impressions) * 100).toFixed(2)}%` : "No views", "Click-through rate"], ["Views", month.impressions.toLocaleString("en-US")],
+  ];
+  /** One change and the last 30 days of what it is about, one fact per row. */
   function facts(change) {
     const { field, before, after, itemId } = change;
     const { target, group } = aboutOf(change);
-    const isKeyword = !target || ["Broad match", "Phrase match", "Exact match"].includes(target.kind);
-    const noun = isKeyword ? "Keyword" : "Target";
+    const noun = isKeyword(target) ? "Keyword" : "Target";
     const what = isBid(field) ? (field === "bid" ? "bid" : "default bid") : field === "budget" ? "daily budget" : "status";
-    const show = (value) => (value === null ? `${money(change.defaultCents ?? group?.bidCents)} (default bid)` : showValue(field, value));
     const month = results(change);
     return `<div class="ads-fact-tables">${factTable("Change", [
       ["Campaign", change.campaign],
       ...(group ? [["Ad group", group.name]] : []),
       ...(target ? [[noun, target.name], ...(target.kind ? [[`${noun} type`, target.kind]] : [])] : itemId && field !== "default_bid" ? [["Keyword", change.item]] : []),
       ...(change.usedBy === undefined ? [] : [["Keywords using it", String(change.usedBy)]]),
-      [`Current ${what}`, show(before)], [`New ${what}`, show(after), true],
+      [`Current ${what}`, showBid(change, before)], [`New ${what}`, showBid(change, after), true],
       ...(itemId || change.totalAfter === undefined ? [] : [["All budgets now", `${money(change.totalBefore)} a day`], ["All budgets after", `${money(change.totalAfter)} a day`], ["Your limit", `${money(controls.limitCents)} a day`]]),
-    ])}${month ? factTable("Last 30 days", [
-      ["Spend", money(month.spendCents)], ["Ad sales", money(month.salesCents)], ["Orders", month.orders.toLocaleString("en-US")],
-      ["ACOS", month.salesCents ? `${((month.spendCents / month.salesCents) * 100).toFixed(1)}%` : "No sales"], ["ROAS", month.spendCents ? (month.salesCents / month.spendCents).toFixed(2) : "No spend"],
-      ["Clicks", month.clicks.toLocaleString("en-US")], ["Cost per click", month.clicks ? money(month.spendCents / month.clicks) : "No clicks"],
-      ["Click-through rate", month.impressions ? `${((month.clicks / month.impressions) * 100).toFixed(2)}%` : "No views"], ["Views", month.impressions.toLocaleString("en-US")],
-    ]) : ""}</div>`;
+    ])}${month ? factTable("Last 30 days", metrics(month).map(([label, value, full]) => [full || label, value])) : ""}</div>`;
   }
-  const waitingItem = (change) => `<li class="amazon-change">${facts(change)}<p class="catalog-muted">Prepared ${formatTime(change.createdAt)}${change.preparedBy ? ` by ${escapeHtml(change.preparedBy)}` : ""}.</p>${reasonOf(change)}
-    ${change.moved || change.problem ? `<p class="catalog-error">${escapeHtml(change.moved ? "This changed on Amazon since then. Discard this and make the change again." : change.problem)}</p>` : ""}
-    <div class="catalog-actions">${controls.canConfirm && !change.moved && !change.problem ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${change.id}">Review and confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${change.id}">Discard</button></div></li>`;
+
+  const canSend = (change) => controls.canConfirm && !change.moved && !change.problem;
+  const waiting = () => (controls?.changes || []).filter((change) => change.status === "ready");
+  const METRIC_HEADS = metrics({ spendCents: 0, salesCents: 0, orders: 0, clicks: 0, impressions: 0 }).map(([label, , full]) => [label, full]);
+  /** One waiting change as a row of the table, with its reason in full below it. */
+  function waitingRows(change) {
+    const { id, field, itemId, preparedBy, createdAt, reason } = change;
+    const { target, group } = aboutOf(change);
+    const month = results(change);
+    const cell = (name, value, { note = "", strong = false, isNum = false } = {}) => `<td role="cell" data-label="${name}"${isNum ? ' class="is-num"' : ""}>${value || note ? `<span>${strong ? `<strong>${escapeHtml(value)}</strong>` : escapeHtml(value)}${note ? `<span class="catalog-sku">${escapeHtml(note)}</span>` : ""}</span>` : ""}</td>`;
+    const about = field === "default_bid" ? "Default bid" : target?.name || (itemId ? change.item : "");
+    const named = escapeHtml([change.campaign, about].filter(Boolean).join(", "));
+    const [before, after] = [change.before, change.after].map((value) => (value === null ? [money(change.defaultCents ?? group?.bidCents), "Default bid"] : [showValue(field, value)]));
+    const problem = change.moved ? "This changed on Amazon since then. Discard this and make the change again." : change.problem;
+    return `<tr role="row" class="has-note"><th scope="row" role="rowheader">${escapeHtml(change.campaign)}</th>${cell("Ad group", group?.name || "")}${cell("Keyword", about, { note: target?.kind || (change.usedBy === undefined ? "" : `Used by ${change.usedBy}`) })}${cell("Change", field === "default_bid" ? "Bid" : LABELS[field])}
+      ${cell("Now", before[0], { note: before[1], isNum: true })}${cell("New", after[0], { note: [after[1], change.isLarge ? "More than double" : ""].filter(Boolean).join(". "), strong: true, isNum: true })}
+      ${(month ? metrics(month) : METRIC_HEADS.map(([label]) => [label, ""])).map(([label, value]) => cell(label, value.replace(/^No .*/, "–"), { isNum: true })).join("")}
+      <td role="cell" class="ads-row-actions"><span>${canSend(change) ? `<button type="button" class="catalog-button is-primary" data-ads-action="review" data-change="${id}" aria-label="Review and confirm: ${named}">Confirm</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard" data-change="${id}" aria-label="Discard: ${named}">Discard</button></span></td></tr>
+      <tr role="row" class="ads-note-row"><td role="cell" colspan="${7 + METRIC_HEADS.length}"><div>${problem ? `<p class="catalog-error">${escapeHtml(problem)}</p>` : ""}<p class="ads-reason"><strong>${escapeHtml((preparedBy || "Prepared").split("@")[0])}</strong> <span class="catalog-muted">${formatTime(createdAt)}</span>${reason ? ` ${escapeHtml(reason)}` : ""}</p></div></td></tr>`;
+  }
+  function waitingCard(changes) {
+    const sendable = changes.filter(canSend).length;
+    const heads = [["Campaign"], ["Ad group"], ["Keyword"], ["Change"], ["Now", "", true], ["New", "", true], ...METRIC_HEADS.map(([label, full]) => [label, `${full || label}, last 30 days`, true])];
+    return `<section class="catalog-card amazon-waiting" data-ads-waiting tabindex="-1"><div class="ads-waiting-top"><div><h2>${changes.length === 1 ? "1 change waiting" : `${changes.length} changes waiting`}</h2><p class="catalog-muted">Nothing here has been sent to Amazon. Results are for the last 30 days.${controls.canConfirm ? "" : " Your sign-in can't confirm ad changes, so someone who can has to review them."}</p></div>
+      ${changes.length > 1 ? `<div class="catalog-actions">${sendable > 1 ? `<button type="button" class="catalog-button is-primary" data-ads-action="review-all">Review and confirm all</button>` : ""}<button type="button" class="catalog-button" data-ads-action="discard-all">Discard all</button></div>` : ""}</div>
+      <div class="catalog-table-wrap"><table class="catalog-table ads-waiting" role="table" aria-label="Changes waiting"><thead role="rowgroup"><tr role="row">${heads.map(([label, title, isNum]) => `<th scope="col" role="columnheader"${isNum ? ' class="is-num"' : ""}${title ? ` title="${title}"` : ""}>${label}</th>`).join("")}<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Confirm or discard</span></th></tr></thead><tbody role="rowgroup">${changes.map(waitingRows).join("")}</tbody></table></div></section>`;
+  }
+
+  /** One review for every change on the list that can be sent. */
+  function openReviewAll() {
+    const all = waiting();
+    // Lower budgets go first, so they make room under the daily limit.
+    const growth = (change) => (change.itemId || change.totalAfter === undefined ? 0 : change.totalAfter - change.totalBefore);
+    const changes = all.filter(canSend).sort((first, second) => growth(first) - growth(second));
+    if (!changes.length) return;
+    const large = changes.filter((change) => change.isLarge);
+    const direction = (change) => (change.after ?? change.defaultCents ?? 0) - (change.before ?? change.defaultCents ?? 0);
+    const counted = (name, test) => [name, changes.filter(test).length];
+    const budgets = changes.filter((change) => !change.itemId && change.totalAfter !== undefined);
+    const total = budgets.reduce((sum, change) => sum + growth(change), controls.totalCents);
+    const leftOut = all.length - changes.length;
+    const rows = [
+      counted("Bids raised", (change) => isBid(change.field) && direction(change) > 0), counted("Bids lowered", (change) => isBid(change.field) && direction(change) <= 0),
+      counted("Budgets raised", (change) => change.field === "budget" && direction(change) > 0), counted("Budgets lowered", (change) => change.field === "budget" && direction(change) < 0),
+      counted("Campaigns paused", (change) => change.field === "state" && change.after === "PAUSED"), counted("Campaigns restarted", (change) => change.field === "state" && change.after === "ENABLED"),
+      counted("Keywords paused", (change) => change.field === "target_state" && change.after === "PAUSED"), counted("Keywords restarted", (change) => change.field === "target_state" && change.after === "ENABLED"),
+    ].filter(([, number]) => number).map(([label, number]) => [label, String(number)]);
+    const noun = changes.length === 1 ? "1 change" : `${changes.length} changes`;
+    const dialog = openDialog(`Send ${noun} to Amazon?`, `${factTable("Changes", [...rows, ...(budgets.length ? [["All budgets now", `${money(controls.totalCents)} a day`], ["All budgets after", `${money(total)} a day`], ["Your limit", `${money(controls.limitCents)} a day`]] : [])])}
+      ${leftOut ? `<p>${leftOut === 1 ? "1 change is" : `${leftOut} changes are`} left out, because of the problem shown in the list.</p>` : ""}
+      ${total > controls.limitCents && total > controls.totalCents ? '<p class="catalog-error">Together these go above your daily limit. The app stops at the limit and does not send the rest of the higher budgets.</p>' : ""}
+      <p>This changes real ad spending right away.</p>
+      ${large.length ? `${factTable("More than double", large.map((change) => [[change.campaign, change.item].filter(Boolean).join(", "), `${showBid(change, change.before)} to ${showBid(change, change.after)}`]))}<label class="amazon-review-check"><input type="checkbox" data-large-change /> ${large.length === 1 ? "This amount is" : "These amounts are"} right.</label>` : ""}`, `Confirm and send ${changes.length === 1 ? "it" : `all ${changes.length}`}`, '[data-ads-action="review-all"]', async (_, close) => {
+      close({ focus: false });
+      await sendAll(changes.map(({ id }) => id), large.map(({ id }) => id));
+    });
+    needTick(dialog);
+  }
+  async function sendAll(ids, largeIds) {
+    message = "";
+    const answers = [];
+    for (let from = 0; from < ids.length; from += SENT_AT_ONCE) {
+      const part = ids.slice(from, from + SENT_AT_ONCE);
+      const result = await run({ title: "Sending Changes", description: "Reading the current values once more, then sending the changes one by one. Keep this page open.", progressLabel: `Sending ${from + 1} to ${from + part.length} of ${ids.length}...`, failure: "Unable to send the changes. The change log shows which ones Amazon got.", focus: "[data-ads-log]", onFailure: () => reload() }, { action: "confirmChanges", ids: part, confirmed: true, largeIds: largeIds.filter((id) => part.includes(id)) });
+      if (!result) return;
+      take(result);
+      answers.push(...result.results);
+      if (result.stopped) break;
+    }
+    // The newest reading knows more than the answer to each send.
+    const settled = answers.map((answer) => ({ ...answer, ...(controls.changes.find((entry) => entry.id === answer.id) || {}) }));
+    const good = settled.filter(({ status }) => ["applied", "accepted"].includes(status));
+    const showing = settled.filter(({ status }) => status === "applied").length;
+    const bad = settled.filter((entry) => !good.includes(entry));
+    const unsent = ids.length - answers.length;
+    message = `${good.length} of ${ids.length} changes sent.${showing < good.length ? ` Amazon does not show ${good.length - showing} of them yet. Refresh the page in a few minutes to check.` : ""}`;
+    render();
+    if (bad.length || unsent) showError(new Error([bad.length ? `${bad.length === 1 ? "1 change was" : `${bad.length} changes were`} not made, or the result is unknown. ${[...new Set(bad.map((entry) => entry.message).filter(Boolean))].slice(0, 3).join(" ")}` : "", unsent ? `${unsent === 1 ? "1 more was" : `${unsent} more were`} not sent, because Amazon stopped answering. They are still waiting.` : ""].filter(Boolean).join(" ")), "Unable to send every change.");
+    else view.querySelector("[data-ads-log]")?.focus({ preventScroll: true });
+  }
+  function openDiscardAll() {
+    const ids = waiting().map(({ id }) => id);
+    openDialog(`Discard ${ids.length} changes?`, "<p>They leave the waiting list and nothing changes on Amazon. The change log keeps them as discarded.</p>", `Discard all ${ids.length}`, '[data-ads-action="discard-all"]', async (_, close) => {
+      close({ focus: false });
+      const result = await run({ title: "Discarding Changes", description: "Removing these changes from the waiting list. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to discard the changes.", focus: '[data-ads-action="discard-all"]' }, { action: "discardChanges", ids });
+      if (result) { take(result); message = ""; render(); view.querySelector("[data-ads-log]")?.focus({ preventScroll: true }); }
+    });
+  }
+
   /** One finished change in the log. The reason and any message from Amazon get a row of their own, in full. */
   function logRows(change) {
     const { field, status, before, after, confirmedAt, createdAt, confirmedBy, preparedBy, id } = change;
@@ -145,7 +240,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     return `<tr role="row"${notes ? ' class="has-note"' : ""}><th scope="row" role="rowheader">${formatTime(confirmedAt || createdAt)}${confirmedBy || preparedBy ? `<span class="catalog-sku" title="${escapeHtml(confirmedBy || preparedBy)}">by ${escapeHtml((confirmedBy || preparedBy).split("@")[0])}</span>` : ""}</th>
       ${cell("Campaign", change.campaign || "All campaigns", group?.name)}${cell("Keyword", target?.name || (field === "default_bid" ? "" : change.item) || "", target?.kind)}${cell("Change", LABELS[field])}${cell("Before", showValue(field, before))}
       <td role="cell" data-label="After"><strong>${escapeHtml(showValue(field, after))}</strong></td><td role="cell" data-label="Result"><span class="catalog-pill is-${tone}">${field === "limit" ? "Saved" : label}</span></td>
-      <td role="cell" class="ads-row-actions">${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${id}">Change back</button>` : ""}</td></tr>${notes ? `<tr role="row" class="ads-log-note"><td role="cell" colspan="8">${notes}</td></tr>` : ""}`;
+      <td role="cell" class="ads-row-actions">${canUndo ? `<button type="button" class="catalog-button" data-ads-action="undo" data-change="${id}">Change back</button>` : ""}</td></tr>${notes ? `<tr role="row" class="ads-note-row"><td role="cell" colspan="8">${notes}</td></tr>` : ""}`;
   }
 
   return {
@@ -192,8 +287,8 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     stateLabel(id) { const campaign = find(id); return campaign ? ` · ${campaign.ended ? "Ended" : campaign.state === "ENABLED" ? "Running" : "Paused"}` : ""; },
     banner() {
       if (failure) return `<div class="catalog-notices" role="alert"><p>Budgets and campaign status could not be read, so ads can't be changed right now. ${escapeHtml(failure)}</p><button type="button" class="catalog-button" data-ads-action="retry">Try again</button></div>`;
-      const waiting = (controls?.changes || []).filter((change) => change.status === "ready");
-      return `${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}${waiting.length ? `<section class="catalog-card catalog-section amazon-waiting"><h2>${waiting.length === 1 ? "1 change waiting" : `${waiting.length} changes waiting`}</h2><p class="catalog-muted">Nothing here has been sent to Amazon.${controls.canConfirm ? "" : " Your sign-in can't confirm ad changes, so someone who can has to review it."}</p><ul class="amazon-changes">${waiting.map(waitingItem).join("")}</ul></section>` : ""}`;
+      const changes = waiting();
+      return `${message ? `<p class="amazon-edit-message" role="status">${escapeHtml(message)}</p>` : ""}${changes.length ? waitingCard(changes) : ""}`;
     },
     limit() {
       if (!controls) return failure ? "" : '<p class="ads-intro" role="status">Reading budgets from Amazon...</p>';
@@ -232,6 +327,8 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       }
       if (action === "undo") await prepare({ campaignId: change.campaignId, itemId: change.itemId, field: change.field, value: change.before, focus: `[data-change="${changeId}"]` });
       if (action === "review") openReview(changeId);
+      if (action === "review-all") openReviewAll();
+      if (action === "discard-all") openDiscardAll();
       if (action === "discard") {
         const result = await run({ title: "Discarding Change", description: "Removing this change from the waiting list. Nothing changes on Amazon.", progressLabel: "Saving...", failure: "Unable to discard the change.", focus: "[data-ads-log]" }, { action: "discardChange", id: changeId });
         if (result) { take(result); message = ""; render(); view.querySelector("[data-ads-log]")?.focus({ preventScroll: true }); }

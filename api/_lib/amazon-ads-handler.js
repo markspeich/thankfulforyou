@@ -17,7 +17,9 @@ const CHANGE_ACTIONS = {
   suggestBids: async (changes, who, { itemIds }) => ({ suggestions: await changes.suggestions({ ...who, itemIds }) }),
   prepareChange: (changes, who, { campaignId, itemId, field, value }) => changes.prepare({ ...who, campaignId, itemId, field, value }),
   confirmChange: (changes, who, { id, confirmed, largeChange }) => changes.confirm({ ...who, id, confirmed, largeChange }),
+  confirmChanges: (changes, who, { ids, confirmed, largeIds }) => changes.confirmMany({ ...who, ids, confirmed, largeIds }),
   discardChange: (changes, who, { id }) => changes.discard({ ...who, id }),
+  discardChanges: (changes, who, { ids }) => changes.discardMany({ ...who, ids }),
   setLimit: (changes, who, { limitCents, currentCents }) => changes.setLimit({ ...who, limitCents, currentCents }),
 };
 

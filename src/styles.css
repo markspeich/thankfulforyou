@@ -6682,9 +6682,9 @@ img.database-order-row-thumbnail {
 .ads-view .ads-log { min-width: 0; }
 .ads-log tbody :is(th, td) { vertical-align: top; overflow-wrap: break-word; }
 .ads-log :is(.catalog-pill, .catalog-button) { white-space: nowrap; }
-.ads-log .has-note > * { border-bottom: 0; padding-bottom: 4px; }
-.ads-log .ads-log-note td { padding-top: 0; }
-.ads-log .ads-log-note:hover, .ads-log .has-note:hover { background: none; }
+.ads-view .catalog-table .has-note > * { border-bottom: 0; padding-bottom: 4px; }
+.ads-view .ads-note-row td { padding-top: 0; }
+.ads-view :is(.ads-note-row, .has-note):hover { background: none; }
 @media (min-width: 821px) {
   .ads-view .ads-log :is(th, td):first-child { width: 11%; padding-left: 0; }
   .ads-log .catalog-button { padding: 6px 12px; font-size: 0.8rem; }
@@ -6693,9 +6693,48 @@ img.database-order-row-thumbnail {
 @media (max-width: 820px) {
   .ads-log tbody tr { padding-inline: 0; }
   .ads-log tbody .has-note { padding-bottom: 6px; border-bottom: 0; }
-  .ads-log tbody .ads-log-note { padding-top: 0; }
-  .ads-log tbody .ads-log-note td { display: block; width: auto; padding-left: 0; }
-  .ads-log tbody .ads-log-note td::before { content: none; }
+  .ads-view tbody .ads-note-row { padding-top: 0; }
+  .ads-view tbody .ads-note-row td { display: block; width: auto; padding-left: 0; }
+  .ads-view tbody .ads-note-row td::before { content: none; }
+}
+.ads-waiting-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 14px 16px 10px; }
+.ads-waiting-top :is(h2, p) { margin: 0; }
+.ads-waiting-top h2 { font-size: 1rem; }
+.ads-waiting-top p { margin-top: 2px; font-size: 0.85rem; }
+.ads-view .ads-waiting-top .catalog-actions { margin: 0; }
+.amazon-waiting:focus { outline: none; }
+.ads-waiting strong { padding: 1px 5px; border-radius: 4px; background: #d9f0ec; }
+.ads-waiting .ads-reason strong { padding: 0; background: none; }
+.ads-waiting .ads-reason { margin: 0; font-size: 0.8rem; line-height: 1.4; }
+.ads-waiting .ads-reason .catalog-muted { font-size: inherit; }
+.ads-waiting .catalog-error { margin: 0 0 4px; font-size: 0.8rem; }
+.ads-waiting .ads-row-actions span { display: inline-flex; gap: 6px; }
+.ads-waiting .catalog-button { min-height: 30px; padding: 0 10px; font-size: 0.78rem; }
+@media (min-width: 821px) {
+  .ads-view .ads-waiting { min-width: 0; font-size: 0.8rem; }
+  .ads-view .ads-waiting :is(th, td) { padding: 7px 5px; vertical-align: top; }
+  .ads-view .ads-waiting thead th { font-size: 0.74rem; vertical-align: bottom; }
+  .ads-view .ads-waiting :is(th, td):first-child { width: auto; padding-left: 16px; }
+  .ads-view .ads-waiting .is-num { white-space: nowrap; }
+  .ads-view .ads-waiting .catalog-sku { font-size: 0.72rem; white-space: nowrap; }
+  .ads-view .ads-waiting th:first-child { width: 12%; }
+  .ads-view .ads-waiting th:nth-child(3) { width: 14%; }
+  /* The buttons stay in reach, and the reason stays readable, when the numbers need more width than the window has. */
+  .ads-view .ads-waiting tr:not(.ads-note-row) > :last-child { position: sticky; right: 0; width: 1%; padding: 4px 16px 4px 8px; background: #fff; }
+}
+@media (min-width: 821px) and (max-width: 1300px) {
+  .ads-view .ads-waiting { font-size: 0.76rem; }
+  .ads-view .ads-waiting :is(th, td) { padding-inline: 3px; }
+  .ads-view .ads-waiting .ads-row-actions span { flex-direction: column; gap: 4px; }
+  .ads-waiting .ads-row-actions .catalog-button { min-height: 26px; font-size: 0.74rem; }
+  .ads-view .ads-waiting-top .catalog-actions { flex-wrap: nowrap; }
+}
+@media (max-width: 820px) {
+  .ads-waiting tbody tr.has-note { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-bottom: 6px; border-bottom: 0; }
+  .ads-waiting tbody .has-note > :is(th:first-child, .ads-row-actions) { grid-column: 1 / -1; }
+  .ads-waiting tbody th { font-weight: 700; }
+  .ads-waiting tbody .has-note td:not(:empty) { display: block; }
+  .ads-waiting tbody td::before { display: block; padding: 0 0 2px; }
 }
 .ads-dialog:has(.ads-facts) { width: min(720px, calc(100vw - 32px)); max-width: none; }
 .catalog-section .ads-reason { margin: 4px 0; font-size: 0.9rem; overflow-wrap: anywhere; }

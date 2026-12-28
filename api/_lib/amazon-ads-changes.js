@@ -13,7 +13,10 @@ const MAX_BID_CENTS = 100_000;
 const MAX_SUGGESTIONS = 25;
 const MAX_REASON = 500;
 // More than this can't be reviewed with care.
-const MAX_AGENT_WAITING = 50;
+const MAX_AGENT_WAITING = 200;
+// The page sends a longer list in parts, so it can show how far it is.
+const MAX_CONFIRMED_AT_ONCE = 10;
+const MAX_DISCARDED_AT_ONCE = 500;
 // The hourly job asks for one ad group's suggestions this many at a time, and again after a day.
 const SUGGESTIONS_PER_REQUEST = 100;
 const SUGGESTION_FRESH_MS = 20 * 60 * 60_000;
@@ -155,6 +158,48 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     return change;
   }
 
+  function requireIds(ids, most) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > most || new Set(ids).size !== ids.length || !ids.every((id) => typeof id === "string" && UUID.test(id))) throw refuse(400, `Choose up to ${most} changes.`);
+  }
+
+  /** Sends one waiting change that was confirmed. `known` is what Amazon showed a moment ago, for sending several in a row. */
+  async function sendWaiting({ workspaceId, userId, id, largeChange, known = null }) {
+    const change = await getWaiting({ workspaceId, id });
+    // The daily limit needs the budgets as they are now, after any change just sent.
+    const current = known && isItem(change.field) ? known : await read(workspaceId);
+    const { account } = current;
+    if (change.accountId !== account.accountId) throw refuse(409, "This change is for another ads account. Discard it.");
+    const item = requireItem(current, change);
+    if (item.value !== change.before) {
+      const message = `This ${nounFor(change.field)} changed on Amazon after the change was prepared, so nothing was sent.`;
+      await store.discardChange({ workspaceId, id, message });
+      throw refuse(409, `${message} Make the change again if you still want it.`);
+    }
+    // Claimed before the limit check, so another change can't be sent between the two.
+    if (!await store.claimChange({ workspaceId, id, userId })) throw refuse(409, "This change was already sent, or another ad change is being sent. Reload the page.");
+    const finish = (status, message = null) => store.finishChange({ workspaceId, id, status, message });
+    try {
+      const changes = (await settle({ workspaceId, ...current })).filter((entry) => entry.id !== id);
+      const { isLarge } = assess({ current, changes, item, field: change.field, after: change.after, limitCents: await store.getLimit({ workspaceId }) });
+      if (isLarge && largeChange !== true) throw refuse(422, `This more than doubles the ${isBid(change.field) ? "bid" : "budget"}. Tick the box to confirm that is what you want.`);
+    } catch (error) {
+      await finish("failed", error instanceof AmazonAdsError ? error.message : "The app could not check this change, so nothing was sent.");
+      throw error;
+    }
+    let status;
+    let message = null;
+    let isAnswered = true;
+    try {
+      ({ status, message } = await send(account, change));
+    } catch (error) {
+      isAnswered = false;
+      status = error instanceof AmazonAdsError && !error.uncertain ? "failed" : "unknown";
+      message = error instanceof AmazonAdsError ? error.message : "The request to Amazon failed.";
+    }
+    await finish(status, message);
+    return { status, message, isAnswered };
+  }
+
   return {
     describe,
     /** Amazon's suggested bids for some targets, by target id. */
@@ -214,37 +259,38 @@ export function createAmazonAdsChangeService({ readAccount, client, store = crea
     async confirm({ workspaceId, userId, id, confirmed, largeChange = false }) {
       if (confirmed !== true) throw refuse(400, "Confirm this change before it is sent to Amazon.");
       await requireConfirmer({ workspaceId, userId });
-      const change = await getWaiting({ workspaceId, id });
-      const current = await read(workspaceId);
-      const { account } = current;
-      if (change.accountId !== account.accountId) throw refuse(409, "This change is for another ads account. Discard it.");
-      const item = requireItem(current, change);
-      if (item.value !== change.before) {
-        const message = `This ${nounFor(change.field)} changed on Amazon after the change was prepared, so nothing was sent.`;
-        await store.discardChange({ workspaceId, id, message });
-        throw refuse(409, `${message} Make the change again if you still want it.`);
-      }
-      // Claimed before the limit check, so another change can't be sent between the two.
-      if (!await store.claimChange({ workspaceId, id, userId })) throw refuse(409, "This change was already sent, or another ad change is being sent. Reload the page.");
-      const finish = (status, message = null) => store.finishChange({ workspaceId, id, status, message });
-      try {
-        const changes = (await settle({ workspaceId, ...current })).filter((entry) => entry.id !== id);
-        const { isLarge } = assess({ current, changes, item, field: change.field, after: change.after, limitCents: await store.getLimit({ workspaceId }) });
-        if (isLarge && largeChange !== true) throw refuse(422, `This more than doubles the ${isBid(change.field) ? "bid" : "budget"}. Tick the box to confirm that is what you want.`);
-      } catch (error) {
-        await finish("failed", error instanceof AmazonAdsError ? error.message : "The app could not check this change, so nothing was sent.");
-        throw error;
-      }
-      let status;
-      let message = null;
-      try {
-        ({ status, message } = await send(account, change));
-      } catch (error) {
-        status = error instanceof AmazonAdsError && !error.uncertain ? "failed" : "unknown";
-        message = error instanceof AmazonAdsError ? error.message : "The request to Amazon failed.";
-      }
-      await finish(status, message);
+      const { status, message } = await sendWaiting({ workspaceId, userId, id, largeChange });
       return { changeId: id, controls: await describe({ workspaceId, userId }).catch(() => null), status, message };
+    },
+    /**
+     * Sends several confirmed changes, one after the other. One that breaks a rule does not hold up the rest, but
+     * nothing more is sent once Amazon stops answering. `largeIds` are the ones confirmed as more than double.
+     */
+    async confirmMany({ workspaceId, userId, ids, confirmed, largeIds = [] }) {
+      if (confirmed !== true) throw refuse(400, "Confirm these changes before they are sent to Amazon.");
+      requireIds(ids, MAX_CONFIRMED_AT_ONCE);
+      await requireConfirmer({ workspaceId, userId });
+      const known = await read(workspaceId);
+      const results = [];
+      let stopped = false;
+      for (const id of ids) {
+        try {
+          const { status, message, isAnswered } = await sendWaiting({ workspaceId, userId, id, known, largeChange: Array.isArray(largeIds) && largeIds.includes(id) });
+          results.push({ id, status, message });
+          stopped = !isAnswered || status === "unknown";
+        } catch (error) {
+          if (!(error instanceof AmazonAdsError)) throw error;
+          results.push({ id, status: "failed", message: error.message });
+          stopped = error.statusCode >= 500;
+        }
+        if (stopped) break;
+      }
+      return { results, stopped, controls: await describe({ workspaceId, userId }).catch(() => null) };
+    },
+    async discardMany({ workspaceId, userId, ids }) {
+      requireIds(ids, MAX_DISCARDED_AT_ONCE);
+      await store.discardChanges({ workspaceId, ids });
+      return { controls: await describe({ workspaceId, userId }) };
     },
     async discard({ workspaceId, userId, agentId = null, id }) {
       const { createdBy } = await getWaiting({ workspaceId, id });

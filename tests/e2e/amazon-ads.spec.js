@@ -464,11 +464,14 @@ test("shows who prepared a change and why, before it is confirmed", async ({ pag
   await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: controls({ changes: [waiting, change({ id: "c2" })] }) } }) });
   await dismiss(page);
   const section = page.locator(".amazon-waiting");
-  expect(await facts(section.getByRole("listitem").first(), "Change")).toEqual(["Campaign: Teacher badge reels", "Ad group: Main", "Keyword: badge holder", "Keyword type: Phrase match", "Current bid: $0.70", "New bid: $0.55"]);
-  await expect(section.getByRole("table", { name: "Last 30 days" })).toHaveCount(2);
+  const cells = (row) => row.evaluate((node) => [...node.cells].map((cell) => cell.innerText.trim().replace(/\s+/g, " ")));
+  const table = section.getByRole("table", { name: "Changes waiting" });
+  expect(await cells(table.getByRole("row").nth(0))).toEqual(["Campaign", "Ad group", "Keyword", "Change", "Now", "New", "Spend", "Sales", "Orders", "ACOS", "ROAS", "Clicks", "CPC", "CTR", "Views", "Confirm or discard"]);
+  expect(await cells(table.getByRole("row").nth(1))).toEqual(["Teacher badge reels", "Main", "badge holder Phrase match", "Bid", "$0.70", "$0.55", "$12.40", "$0.00", "0", "–", "0.00", "22", "$0.56", "0.75%", "2,950", "Confirm Discard"]);
+  expect((await cells(table.getByRole("row").nth(3))).slice(0, 7)).toEqual(["Teacher badge reels", "", "", "Status", "Running", "Paused", "$22.10"]);
   await page.screenshot({ path: testInfo.outputPath("waiting.png") });
-  await expect(section).toContainText("Marketing: 22 clicks and $12.40 spent in 30 days, <no> orders.");
-  await section.getByRole("button", { name: "Review and confirm" }).first().click();
+  await expect(section.locator(".ads-note-row").first()).toHaveText(/^Marketing Dec 27, .* 22 clicks and \$12.40 spent in 30 days, <no> orders\.$/);
+  await section.getByRole("button", { name: /^Review and confirm: / }).first().click();
   await expect(page.getByRole("dialog", { name: "Send this change to Amazon?" })).toContainText("Marketing: 22 clicks");
   await page.screenshot({ path: testInfo.outputPath("agent-change.png") });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -478,6 +481,67 @@ test("shows who prepared a change and why, before it is confirmed", async ({ pag
   await section.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("waiting-phone.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("confirms or discards the whole waiting list at once", async ({ page }, testInfo) => {
+  const row = (index, values = {}) => change({ id: `c${index}`, field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55, defaultCents: 50, preparedBy: "Marketing", reason: `Reason ${index}.`, ...values });
+  const waiting = [
+    ...Array.from({ length: 11 }, (_, index) => row(index)),
+    row(11, { after: 160, isLarge: true }), row(12, { moved: true }),
+    change({ id: "up", field: "budget", before: 1000, after: 1200, totalBefore: 2000, totalAfter: 2200 }), change({ id: "down", campaignId: "1", campaign: "Nurse badge reels", field: "budget", before: 1000, after: 800, totalBefore: 2000, totalAfter: 1800 }),
+  ];
+  const sent = new Set();
+  const now = () => controls({ changes: waiting.map((entry) => (sent.has(entry.id) ? { ...entry, status: "applied", confirmedAt: "2026-12-27T18:01:00Z", confirmedBy: "mark@example.com" } : entry)) });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const posts = await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: now() } }),
+    confirmChanges: (route, { ids }) => { for (const id of ids) sent.add(id); return route.fulfill({ json: { results: ids.map((id) => ({ id, status: "accepted", message: null })), stopped: false, controls: now() } }); },
+    discardChanges: (route) => route.fulfill({ json: { controls: controls() } }),
+  });
+  await dismiss(page);
+  await expect(page.getByRole("heading", { name: "15 changes waiting" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("many.png") });
+  await page.getByRole("button", { name: "Review and confirm all" }).click();
+  const review = page.getByRole("dialog", { name: "Send 14 changes to Amazon?" });
+  expect(await facts(review, "Changes")).toEqual(["Bids raised: 1", "Bids lowered: 11", "Budgets raised: 1", "Budgets lowered: 1", "All budgets now: $20.00 a day", "All budgets after: $20.00 a day", "Your limit: $30.00 a day"]);
+  expect(await facts(review, "More than double")).toEqual(["Teacher badge reels, badge holder, Phrase match: $0.70 to $1.60"]);
+  await expect(review).toContainText("1 change is left out");
+  const confirm = review.getByRole("button", { name: "Confirm and send all 14" });
+  await expect(confirm).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath("confirm-all.png") });
+  expect(posts).toEqual([]);
+  await review.getByRole("checkbox").check();
+  await confirm.click();
+  await expect(page.getByText("14 of 14 changes sent.")).toBeVisible();
+  expect(posts.map(({ ids }) => ids.length)).toEqual([10, 4]);
+  expect(posts[0].ids[0]).toBe("down");
+  expect(posts[1].ids.at(-1)).toBe("up");
+  expect(posts[1]).toMatchObject({ action: "confirmChanges", confirmed: true, largeIds: ["c11"] });
+  await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
+
+  sent.clear();
+  await page.getByRole("button", { name: "Refresh the page" }).click();
+  await page.getByRole("button", { name: "Discard all" }).click();
+  expect(posts).toHaveLength(2);
+  await page.getByRole("button", { name: "Discard all 15" }).click();
+  await expect(page.locator(".amazon-waiting")).toHaveCount(0);
+  expect(posts[2].ids).toHaveLength(15);
+});
+
+test("says which changes were not made when Amazon stops answering", async ({ page }) => {
+  const waiting = ["a", "b", "c"].map((id) => change({ id, field: "bid", itemId: "k1", item: "badge holder, Phrase match", before: 70, after: 55 }));
+  const after = controls({ changes: [{ ...waiting[0], status: "applied" }, { ...waiting[1], status: "unknown", message: "Amazon Ads did not respond." }, waiting[2]] });
+  await openApp(page, "/amazon-ads", connected(), {
+    controls: (route) => route.fulfill({ json: { controls: controls({ changes: waiting }) } }),
+    confirmChanges: (route) => route.fulfill({ json: { results: [{ id: "a", status: "applied" }, { id: "b", status: "unknown", message: "Amazon Ads did not respond." }], stopped: true, controls: after } }),
+  });
+  await dismiss(page);
+  await page.getByRole("button", { name: "Review and confirm all" }).click();
+  await page.getByRole("button", { name: "Confirm and send all 3" }).click();
+  await expect(page.getByRole("dialog")).toContainText("1 change was not made, or the result is unknown. Amazon Ads did not respond. 1 more was not sent");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("1 of 3 changes sent.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
 });
 
 test("lists finished changes in a table with their full reasons", async ({ page }, testInfo) => {

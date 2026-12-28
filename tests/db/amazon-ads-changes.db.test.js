@@ -51,6 +51,16 @@ describe("Amazon Ads change persistence", () => {
     await expect(add("5", { field: "target_state", before: "ENABLED", after: "PAUSED" })).rejects.toMatchObject({ code: "23514" });
     await expect(add("5", { field: "bid", before: 1, after: 2 })).rejects.toMatchObject({ code: "23514" });
   });
+  it("discards many waiting changes at once, and only waiting ones of its workspace", async () => {
+    const rows = await Promise.all(Array.from({ length: 101 }, (_, index) => add("7", { field: "bid", itemId: `m${index}`, item: "word", before: 70, after: 60 })));
+    const ids = rows.map(({ id }) => id);
+    await store.claimChange({ workspaceId, id: ids[0], userId: null });
+    await store.finishChange({ workspaceId, id: ids[0], status: "applied" });
+    await store.discardChanges({ workspaceId: otherWorkspaceId, ids });
+    expect((await store.getChange({ workspaceId, id: ids[1] })).status).toBe("ready");
+    await store.discardChanges({ workspaceId, ids });
+    expect(await Promise.all([0, 1, 100].map(async (index) => (await store.getChange({ workspaceId, id: ids[index] })).status))).toEqual(["applied", "discarded", "discarded"]);
+  });
   it("keeps suggested bids and replaces older ones", async () => {
     const who = { workspaceId, accountId: "a1" };
     const many = Object.fromEntries(Array.from({ length: 1001 }, (_, index) => [`k${index}`, { lowCents: 40, cents: 50, highCents: 60 }]));

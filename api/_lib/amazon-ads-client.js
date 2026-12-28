@@ -158,7 +158,7 @@ export function createAmazonAdsClient({ env = process.env, fetchImpl = fetch, wa
   }
 
   async function update(kind, account, item) {
-    const payload = await post(`/adsApi/v1/update/${kind}`, account.accessToken, { [kind]: [item] }, profileHeader(account));
+    const payload = await post(`/adsApi/v1/update/${kind}`, account.accessToken, { [kind]: [item] }, profileHeader(account), BUSY_WAITS_MS);
     if (payload.success?.length) return { status: "accepted", message: null };
     const reasons = (payload.error || []).flatMap((entry) => entry?.errors || []).map((entry) => safeReason(entry?.message || entry?.code)).filter(Boolean);
     if (payload.error?.length) return { status: "failed", message: withReason("Amazon did not accept the change.", reasons.join(" ")) };
