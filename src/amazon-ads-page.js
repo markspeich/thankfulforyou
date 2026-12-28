@@ -361,7 +361,10 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       : `<p class="catalog-empty">${noTermsText()}</p>`;
     view.querySelector("[data-count]").textContent = `Showing ${count(terms.length)} of ${count(searchTermCount)} search terms${searchTermCount > searchTerms.length ? `. Only the ${count(searchTerms.length)} with the most spend are listed.` : ""}`;
     view.querySelector("[data-no-orders]").setAttribute("aria-pressed", String(noOrders));
-    for (const button of view.querySelectorAll("[data-term-campaign]")) button.setAttribute("aria-pressed", String(button.dataset.termCampaign ? pickedCampaigns.has(button.dataset.termCampaign) : !picked().length));
+    const campaigns = picked();
+    for (const box of view.querySelectorAll("[data-term-campaign]")) box.checked = box.dataset.termCampaign ? pickedCampaigns.has(box.dataset.termCampaign) : !campaigns.length;
+    const choice = view.querySelector("[data-campaign-choice]");
+    if (choice) choice.textContent = !campaigns.length ? "All campaigns" : campaigns.length === 1 ? campaigns[0].name : `${campaigns.length} campaigns`;
   }
 
   function campaignCard(campaigns) {
@@ -384,12 +387,13 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     return `${campaignCard(controls.rows(period().campaigns))}
       ${controls.hasControls() ? '<section class="catalog-card"><h2 class="ads-heading">Keywords and bids</h2><div class="ads-picked" data-picked></div><div class="ads-bids" data-bids></div></section>' : ""}`;
   }
+  /** The dropdown that chooses whose search terms show. Nothing ticked means all campaigns. */
+  const campaignMenu = (campaigns) => `<details class="ads-campaign-menu" data-campaign-menu><summary class="catalog-button"><span data-campaign-choice></span></summary><div class="ads-campaign-list" role="group" aria-label="Campaigns">${[{ id: "", name: "All campaigns" }, ...campaigns].map(({ id, name, note }) => `<label><input type="checkbox" data-term-campaign="${escapeHtml(id)}" /><span>${escapeHtml(name)}${note ? `<span class="catalog-sku">${note}</span>` : ""}</span></label>`).join("")}</div></details>`;
   function searchTermsPage() {
     // Every campaign Amazon has now, and an archived one only while it has search terms.
     const campaigns = controls.rows(period().campaigns).filter(({ id }) => controls.find(id) || hasTerms(id) || pickedCampaigns.has(id)).map((campaign) => ({ ...campaign, note: termNote(campaign.id) }));
     return `<section class="catalog-card"><h2 class="ads-heading">What shoppers searched for</h2><p class="ads-intro">What shoppers typed before they saw or clicked your ads.</p>
-        <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label><div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div>
-        ${campaigns.length > 1 || picked().length ? `<div class="catalog-filters ads-term-campaigns" role="group" aria-label="Campaigns">${[{ id: "", name: "All campaigns" }, ...campaigns].map(({ id, name, note }) => `<button type="button" data-term-campaign="${escapeHtml(id)}">${escapeHtml(name)}${note ? ` <span class="ads-term-note">${note}</span>` : ""}</button>`).join("")}</div>` : ""}</div>
+        <div class="catalog-toolbar"><label><span class="catalog-visually-hidden">Search these terms</span><input type="search" data-search placeholder="Search terms or campaigns" value="${escapeHtml(search)}" /></label>${campaigns.length > 1 || picked().length ? campaignMenu(campaigns) : ""}<div class="catalog-filters"><button type="button" data-no-orders aria-pressed="false">Spend but no orders</button></div></div>
         <div data-terms></div><p class="catalog-count" data-count role="status"></p></section>`;
   }
   const salesPage = () => (data.state === "connected" ? '<section class="catalog-card"><h2 class="ads-heading">All Amazon sales</h2><p class="ads-intro">With and without ads. Click a listing to see it week by week. Sales without ads are an estimate: Amazon credits an ad with everything of yours a shopper buys within 7 days of the click, also other listings.</p><div class="ads-sales" data-sales></div></section>' : "");
@@ -415,6 +419,9 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
             : `${data.state === "reconnect_required" ? connectCard("Connect Amazon Ads again", "Amazon stopped accepting the saved sign-in. Earlier results stay here.") : ""}${results()}`;
     const canChange = ["", "changes"].includes(page);
     const problems = [connectionProblem, loadError || (connected && page !== "dashboard" ? data.error : "")].filter(Boolean);
+    // New numbers can arrive while the campaign menu is open.
+    const isMenuOpen = view.querySelector("[data-campaign-menu]")?.open;
+    const focusedBox = document.activeElement?.dataset?.termCampaign;
     const isNameFocused = view.querySelector("h1") === document.activeElement && view.contains(document.activeElement);
     view.innerHTML = `<header class="catalog-header"><div><div class="catalog-heading"><h1 tabindex="-1">${AMAZON_ADS_PAGES[page]}</h1><button type="button" class="orders-refresh-button" data-action="reload" aria-label="Refresh the page" title="Refresh the page: campaigns, bids, and changes as they are now" aria-busy="${reloading}"${reloading || !data ? " disabled" : ""}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg></button></div><p>Amazon Ads${data?.account ? ` for ${escapeHtml(data.account.name)}` : ""}.${canChange ? " Nothing is sent to Amazon until a change is confirmed." : ""}${status}</p></div>
       ${connected && usesReport ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" title="Ask Amazon for new results for the last 30 days" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
@@ -426,7 +433,12 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     if (page === "dashboard") { dashboard.render(); return; }
     if (!data?.periods || !["connected", "reconnect_required"].includes(data.state)) return;
     if (page === "") renderPicked();
-    if (page === "search-terms") renderTerms();
+    if (page === "search-terms") {
+      renderTerms();
+      const menu = view.querySelector("[data-campaign-menu]");
+      if (menu && isMenuOpen) menu.open = true;
+      if (menu && focusedBox !== undefined) menu.querySelector(`[data-term-campaign="${CSS.escape(focusedBox)}"]`)?.focus({ preventScroll: true });
+    }
     if (page === "sales") sales.render();
   }
 
@@ -446,12 +458,6 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     if (!button) return;
     if (button.hasAttribute("data-all-bids")) { allBids = !allBids; suggestionProblem = ""; renderPicked(); const toggle = view.querySelector("[data-all-bids]"); toggle.focus({ preventScroll: true }); if (!allBids) toggle.scrollIntoView({ block: "center" }); }
     if (button.hasAttribute("data-all-campaigns")) { pickedCampaigns.clear(); renderPicked(); view.querySelector("[data-pick]")?.focus(); }
-    if (button.hasAttribute("data-term-campaign")) {
-      const id = button.dataset.termCampaign;
-      if (!id) pickedCampaigns.clear();
-      else if (!pickedCampaigns.delete(id)) pickedCampaigns.add(id);
-      renderTerms();
-    }
     if (button.dataset.adsAction) void controls.onClick(button);
     if (button.dataset.days) { days = Number(button.dataset.days); render(); loadSales(); view.querySelector(`[data-days="${days}"]`)?.focus(); }
     if (button.hasAttribute("data-no-orders")) { noOrders = !noOrders; renderTerms(); }
@@ -464,6 +470,24 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       show(next, "[data-pending]");
       if (next) await loadControls();
     }
+  });
+  view.addEventListener("change", ({ target }) => {
+    if (!target.matches("[data-term-campaign]")) return;
+    const id = target.dataset.termCampaign;
+    if (!id) pickedCampaigns.clear();
+    else if (!pickedCampaigns.delete(id)) pickedCampaigns.add(id);
+    renderTerms();
+  });
+  // The campaign menu closes like other menus: with Escape, or a click beside it.
+  view.addEventListener("keydown", (event) => {
+    const menu = event.target.closest("[data-campaign-menu][open]");
+    if (event.key !== "Escape" || !menu) return;
+    menu.open = false;
+    menu.querySelector("summary").focus();
+  });
+  document.addEventListener("click", ({ target }) => {
+    const menu = view.querySelector("[data-campaign-menu][open]");
+    if (menu && !menu.contains(target)) menu.open = false;
   });
   view.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; renderTerms(); } });
 
