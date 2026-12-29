@@ -54,9 +54,9 @@ it("sends a file as a form, and photo IDs as one value", async () => {
 });
 
 // A small copy of Etsy: photos in order, and links from options to photos that come loose when a photo is set again.
-function setup({ ids = [1, 2, 3], after, change = {}, links = [], fail = {}, loseLinks = false, state: listingState = "active", ...options } = {}) {
+function setup({ ids = [1, 2, 3], after, change = {}, links = [], fail = {}, loseLinks = false } = {}) {
   const state = { photos: ids.map((id) => ({ id, alt: "" })), links, next: 100, most: ids.length };
-  const listing = { listing_id: 42, shop_id: 9, state: listingState, title: "Badge Reel", description: "Text", tags: ["reel"], skus: [] };
+  const listing = { listing_id: 42, shop_id: 9, state: "active", title: "Badge Reel", description: "Text", tags: ["reel"], skus: [] };
   const saved = { id: ID, listingId: "42", title: "x", revision: 1, status: "ready", issues: [], createdBy: "u", confirmedBy: null, changes: [{ field: "photos", label: "Photos", kind: "photos", before: ids.map((id) => photo(id)), after }], ...change };
   const store = {
     getChange: vi.fn(async () => saved), addChange: vi.fn(async () => saved), listChanges: vi.fn(async () => (after ? [saved] : [])), listMembers: vi.fn(async () => []), listByStatus: vi.fn(async ({ statuses }) => (statuses.includes(saved.status) ? [saved] : [])),
@@ -81,7 +81,7 @@ function setup({ ids = [1, 2, 3], after, change = {}, links = [], fail = {}, los
     }),
   };
   const photoFiles = { read: vi.fn(async () => { if (fail.read) throw fail.read; return { bytes: Buffer.from("x"), mimeType: "image/jpeg", extension: "jpg" }; }), remove: vi.fn(async () => {}), link: vi.fn(async (path) => `https://files/${path}`), start: vi.fn(async () => ({ path: UPLOAD, upload: "/x" })) };
-  const service = createEtsyListingChangeService({ photosOnDraftsOnly: false, ...options, store, photoFiles, markReconnect: vi.fn(), createClient: () => client, getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z", scopes: ["listings_r", "listings_w"] }) });
+  const service = createEtsyListingChangeService({ store, photoFiles, markReconnect: vi.fn(), createClient: () => client, getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z", scopes: ["listings_r", "listings_w"] }) });
   return { service, store, client, state, photoFiles, confirm: () => service.confirm({ workspaceId: "w", userId: "u", id: ID, revision: 1, confirmed: true }) };
 }
 const refuse = new EtsyWriteError("refused", { reason: "Bad photo" });
@@ -137,15 +137,5 @@ describe("sending Etsy photos", () => {
     const { editing } = await setup({ after: [{ upload: UPLOAD, alt: "" }] }).service.getListing({ workspaceId: "w", userId: "u", listingId: "42" });
     expect(editing).toMatchObject({ photoNote: null, changes: [{ changes: [{ after: [{ upload: UPLOAD, url: `https://files/${UPLOAD}` }] }] }] });
     expect(editing.fields.find((field) => field.id === "photos").value).toHaveLength(3);
-  });
-  it("leaves listings customers can see alone while photos are being tested", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const active = setup({ after: [photo(1)], photosOnDraftsOnly: true });
-    await expect(active.confirm()).rejects.toThrow("only on draft listings");
-    await expect(active.service.prepare({ workspaceId: "w", userId: "u", listingId: "42", fields: { photos: [{ id: "1" }] } })).rejects.toThrow("only on draft listings");
-    const { editing, images } = await active.service.getListing({ workspaceId: "w", userId: "u", listingId: "42" });
-    expect([editing.photoNote.includes("only on draft"), editing.fields.some((field) => field.id === "photos"), images.length]).toEqual([true, false, 3]);
-    expect(active.client.updateListing).not.toHaveBeenCalled();
-    expect((await setup({ after: [photo(1)], photosOnDraftsOnly: true, state: "draft" }).confirm()).status).toBe("applied");
   });
 });

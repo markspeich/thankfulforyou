@@ -18,7 +18,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDIT_SCOPE = "listings_w";
 const CONFIRM_DENIED = "Your sign-in can prepare Etsy changes but not send them. Ask someone who can confirm Etsy changes to review this one.";
 export const EDIT_RECONNECT = "Etsy has not given this app permission to edit listings yet. Reconnect Etsy once and approve it there.";
-const PHOTOS_ON_DRAFTS_ONLY = "Changing photos here works only on draft listings while it is being tested. Change this listing's photos on Etsy for now.";
 const READ_ERRORS = {
   reauthorize: [409, "Etsy needs to be reconnected."],
   rate_limited: [503, "Etsy is limiting requests. Wait a minute and try again."],
@@ -36,11 +35,8 @@ export function createEtsyListingChangeService({
   createClient = createEtsyClient,
   photoFiles = null,
   clock = () => new Date(),
-  // Until photo changes have been tested on a real draft, listings that customers can see are left alone.
-  photosOnDraftsOnly = true,
 } = {}) {
   const files = () => (photoFiles ||= createEtsyPhotoFiles());
-  const photosLocked = (listing) => photosOnDraftsOnly && listing.state !== "draft";
   async function connect({ workspaceId }) {
     const connection = await getConnection({ workspaceId });
     if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy needs to be reconnected.");
@@ -75,7 +71,6 @@ export function createEtsyListingChangeService({
     return inventory;
   }
   async function withPhotos({ client, listing }) {
-    if (photosLocked(listing)) throw listingError(409, PHOTOS_ON_DRAFTS_ONLY);
     try { return { ...listing, images: await client.getListingImages({ listingId: String(listing.listing_id) }) }; } catch { throw listingError(502, "Etsy did not share this listing's photos, so nothing was sent. Try again in a few minutes."); }
   }
   async function requireConfirmer({ workspaceId, userId }) {
@@ -110,10 +105,9 @@ export function createEtsyListingChangeService({
     // New photos are private files until Etsy has them, so each needs a link to be shown.
     const showPhotos = async (entry) => (entry.kind === PHOTOS.kind ? { ...entry, after: await Promise.all(entry.after.map(async (photo) => (photo.upload ? { ...photo, url: await files().link(photo.upload) } : photo))) } : entry);
     const shown = await Promise.all(changes.map(async (change) => ({ ...change, changes: await Promise.all(change.changes.map(showPhotos)) })));
-    const locked = photosLocked(listing);
     const emails = new Map(members.map((member) => [member.userId, member.email]));
     return {
-      fields: readEditableFields(locked ? { ...listing, images: null } : listing, inventory), photoNote: locked ? PHOTOS_ON_DRAFTS_ONLY : listing.images ? null : "Etsy did not share this listing's photos, so they can't be changed here right now.", priceNote: readPriceFields(inventory).note, canConfirm, reconnect: canEdit ? null : EDIT_RECONNECT,
+      fields: readEditableFields(listing, inventory), photoNote: listing.images ? null : "Etsy did not share this listing's photos, so they can't be changed here right now.", priceNote: readPriceFields(inventory).note, canConfirm, reconnect: canEdit ? null : EDIT_RECONNECT,
       changes: shown.map(({ createdBy, confirmedBy, ...change }) => ({ ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null })),
     };
   }
