@@ -55,7 +55,7 @@ describe("Etsy listing prices", () => {
     other.products.pop();
     other.products[0].sku = "";
     other.products[1].offerings[0].price.amount = 900;
-    expect(unexpectedDifferences(sent, other)).toEqual(["Color: Red, Size: Small has SKU none instead of SKU-1", "Color: Mom's Blue, Size: Small has price 9 instead of 10", "Color: Mom's Blue, Size: Large is missing"]);
+    expect(unexpectedDifferences(sent, other)).toEqual(["Size: Small, Color: Red has SKU none instead of SKU-1", "Size: Small, Color: Mom's Blue has price 9 instead of 10", "Size: Large, Color: Mom's Blue is missing"]);
     expect(unexpectedDifferences(sent, { ...other, products: [...other.products, other.products[0]] }, { ignorePrices: true })).toHaveLength(2);
   });
 });
@@ -110,7 +110,7 @@ describe("sending Etsy prices", () => {
   it("reports when Etsy changed more than the price, and keeps the old inventory", async () => {
     const { confirm, store } = setup({ put: (state) => { state.inventory.products.pop(); } });
     expect((await confirm()).status).toBe("incomplete");
-    expect(store.finishChange.mock.lastCall[0].issues[0]).toMatchObject({ message: expect.stringContaining("Size: Large is missing"), before: { products: { length: 4 } } });
+    expect(store.finishChange.mock.lastCall[0].issues[0]).toMatchObject({ message: expect.stringContaining("Size: Large, Color: Mom's Blue is missing"), before: { products: { length: 4 } } });
   });
   it("sends prices before text, and says when only the prices went through", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});

@@ -168,3 +168,61 @@ test("photos are added, replaced, moved, described and removed before a review",
   await page.locator("[data-etsy-photos]").scrollIntoViewIfNeeded();
   await shot(page, testInfo, "photos-phone");
 });
+
+test("options and choices are edited, with a photo for a choice", async ({ page }, testInfo) => {
+  const svg = (color) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="${color}"/></svg>`)}`;
+  const choice = (name, values = {}) => ({ name, isOn: true, photoId: null, photoUrl: null, ...values });
+  const before = [
+    { propertyId: 513, name: "Name Color", isCustom: true, setsPrice: false, choices: [choice("Red", { photoId: "1", photoUrl: svg("red") }), choice("Blue", { isOn: null })] },
+    { propertyId: 200, name: "Primary color", isCustom: false, setsPrice: true, choices: [choice("Reel"), choice("Topper only")] },
+  ];
+  const photos = { id: "photos", label: "Photos", kind: "photos", group: "photos", maxLength: null, maxItems: null, value: [{ id: "1", url: svg("red"), alt: "" }, { id: "2", url: svg("navy"), alt: "" }] };
+  const field = { id: "options", label: "Options", kind: "options", group: "options", maxLength: null, maxItems: null, value: before };
+  const text = [{ id: "title", label: "Title", kind: "text", maxLength: 140, maxItems: null, value: TITLE }, { id: "description", label: "Description", kind: "longText", maxLength: 50000, maxItems: null, value: DESCRIPTION }, { id: "tags", label: "Tags", kind: "list", maxLength: null, maxItems: 13, maxItemLength: 20, value: TAGS }];
+  const after = [{ ...before[0], name: "Text Color", choices: [before[0].choices[0], choice("Navy", { photoId: "2", photoUrl: svg("navy"), isOn: false })] }, { ...before[1], choices: [...before[1].choices, choice("Lanyard", { priceCents: 2150 })] }];
+  const edit = [{ propertyId: 513, isNew: false, name: "Text Color", choices: [{ from: "Red", name: "Red", isOn: true, photoId: "1" }, { from: "Blue", name: "Navy", isOn: false, photoId: "2" }] }, { propertyId: 200, isNew: false, name: "Primary color", choices: [{ from: "Reel", name: "Reel", isOn: true, photoId: null }, { from: "Topper only", name: "Topper only", isOn: true, photoId: null }, { from: null, name: "Lanyard", isOn: true, photoId: null, priceCents: 2150 }] }];
+  const waiting = change({ changes: [{ field: "options", label: "Options", kind: "options", before, after, edit }], issues: [{ message: '"Lanyard" will have no SKU.' }] });
+  const { posts } = await open(page, "/listings/etsy%3A42", { fields: [...text, photos, field] }, {
+    prepareEtsyChange: (route, state) => { state.changes = [waiting]; return route.fulfill({ json: { changeId: "c1" } }); },
+    confirmEtsyChange: (route, state) => { state.changes = [{ ...waiting, status: "applied", appliedAt: "2026-12-29T18:00:01Z" }]; return route.fulfill({ json: { changeId: "c1", status: "applied" } }); },
+    discardEtsyChange: (route, state) => { state.changes = []; return route.fulfill({ json: { changeId: "c1", status: "discarded" } }); },
+  });
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  await expect(page.getByLabel("Name of the option").nth(1)).toBeDisabled();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await expect(page.locator("[data-etsy-error]")).toHaveText("Nothing has changed yet.");
+  await page.getByLabel("Name of the option").first().fill("Text Color");
+  await page.getByLabel("Name of choice 2 of Name Color").fill("Navy");
+  await page.getByLabel("Offered: Blue").selectOption("off");
+  await expect(page.getByLabel("Offered: Navy")).toBeFocused();
+  await page.getByLabel("Photo for Navy").selectOption("2");
+  await page.getByRole("button", { name: "Add choice" }).nth(1).click();
+  await expect(page.getByLabel("Name of choice 3 of Primary color")).toBeFocused();
+  await page.keyboard.type("Lanyard");
+  await page.getByPlaceholder("Price").fill("21.50");
+  await page.getByRole("button", { name: "Add option" }).click();
+  await expect(page.getByLabel("Name of the option").nth(2)).toBeFocused();
+  await expect(page.getByRole("button", { name: "Add option" })).toBeDisabled();
+  await page.getByRole("button", { name: "Remove option New option" }).click();
+  await page.locator("[data-etsy-options]").evaluate((node) => node.scrollIntoView());
+  await shot(page, testInfo, "options");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Send this change to Etsy?" });
+  await expect(dialog).toContainText("will have no SKU");
+  await expect(dialog).toContainText("Lanyard, $21.50");
+  await expect(page.locator("[data-etsy-error]")).toHaveCount(0);
+  await shot(page, testInfo, "options-review");
+  const sent = { options: [{ propertyId: 513, name: "Text Color", choices: [{ from: "Red", name: "Red", isOn: true, photoId: "1" }, { from: "Blue", name: "Navy", isOn: false, photoId: "2" }] }, { propertyId: 200, name: "Primary color", choices: [{ from: "Reel", name: "Reel", isOn: true, photoId: null }, { from: "Topper only", name: "Topper only", isOn: true, photoId: null }, { from: null, name: "Lanyard", isOn: true, photoId: null, price: "21.50" }] }] };
+  expect(posts.at(-1).fields).toEqual(sent);
+  // Editing the waiting change brings the same values back into the form.
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByPlaceholder("Price")).toHaveValue("21.50");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("[data-etsy-options]").evaluate((node) => node.scrollIntoView());
+  await shot(page, testInfo, "options-phone");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  expect(posts.at(-1).fields).toEqual(sent);
+  await page.getByRole("button", { name: "Confirm and send" }).click();
+  await page.getByRole("button", { name: "Change back" }).click();
+  await expect.poll(() => posts.at(-1).fields).toEqual({ options: { undo: "c1" } });
+});

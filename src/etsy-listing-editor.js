@@ -11,12 +11,22 @@ const STATUS = {
   incomplete: ["Not complete", "bad"], failed: ["Not accepted", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
 };
 const MAX_PHOTOS = 20;
+const MAX_OPTIONS = 3;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const SEND_NOTE = "Nothing is sent to Etsy until the change is confirmed.";
 const HISTORY_FOCUS = '[data-etsy-action="start"]';
 
+/** Options as the server takes them. `from` is the name a choice has on Etsy now, and is missing for a new one. */
+const sentOptions = (options) => options.map(({ propertyId, name, choices }) => ({ propertyId: propertyId ?? null, name: name.trim(), choices: choices.map(({ from, name: choice, isOn, photoId, price }) => ({ from: from ?? null, name: choice.trim() || "", isOn, photoId: photoId || null, ...(price ? { price } : {}) })) }));
+const toOptionEdit = (options) => options.map((option) => ({ ...option, choices: option.choices.map((choice) => ({ ...choice, from: choice.name })) }));
 /** Photos as the server takes them: only what identifies each one, and its alt text. */
 const sentPhotos = (list) => list.map(({ id, upload, alt }) => ({ ...(id ? { id } : { upload }), alt: alt.trim() }));
+
+/** A waiting change's options, as the form edits them. */
+const fromOptionEdit = (options, current) => options.map((option) => {
+  const known = current.find((entry) => entry.propertyId === option.propertyId);
+  return { propertyId: known ? option.propertyId : null, name: option.name, isCustom: known?.isCustom ?? true, setsPrice: known?.setsPrice ?? false, choices: option.choices.map(({ priceCents, ...choice }) => ({ ...choice, ...(priceCents ? { price: (priceCents / 100).toFixed(2) } : {}) })) };
+});
 
 /** How much of a field's limit is used, such as "118 of 140 characters". */
 export function limitText(field, value) {
@@ -62,6 +72,52 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     node.innerHTML = photoListMarkup();
     if (focus) node.querySelector(focus)?.focus();
   }
+  const clearError = () => { if (error) { error = ""; showError({ focus: false }); } };
+  const optionField = () => editing().fields.find((field) => field.id === "options");
+  const options = () => edit.values.options || toOptionEdit(optionField().value);
+  const optionsChanged = () => JSON.stringify(sentOptions(options())) !== JSON.stringify(sentOptions(toOptionEdit(optionField().value)));
+  function optionsMarkup() {
+    const onListing = editing().fields.find((field) => field.id === "photos")?.value || [];
+    const list = options();
+    const choiceRow = (option, place, choice, index) => {
+      const target = `data-option="${place}" data-choice="${index}"`;
+      const label = choice.name || `choice ${index + 1}`;
+      const photo = onListing.find((entry) => entry.id === choice.photoId);
+      return `<li><span class="etsy-choice-photo">${photo ? `<img src="${escapeHtml(photo.url)}" alt="" />` : ""}</span>
+        <input ${target} data-option-part="name" aria-label="Name of choice ${index + 1} of ${escapeHtml(option.name || "the new option")}" autocomplete="off" value="${escapeHtml(choice.name)}" />
+        <select ${target} data-option-part="isOn" aria-label="Offered: ${escapeHtml(label)}">${choice.isOn === null ? '<option value="partly" selected>Partly off</option>' : ""}<option value="on" ${choice.isOn === true ? "selected" : ""}>On</option><option value="off" ${choice.isOn === false ? "selected" : ""}>Off</option></select>
+        <select ${target} data-option-part="photoId" aria-label="Photo for ${escapeHtml(label)}"><option value="">No photo</option>${onListing.map((entry, position) => `<option value="${escapeHtml(entry.id)}" ${entry.id === choice.photoId ? "selected" : ""}>Photo ${position + 1}</option>`).join("")}</select>
+        ${!choice.from && option.setsPrice ? `<input ${target} data-option-part="price" inputmode="decimal" autocomplete="off" placeholder="Price" aria-label="Price of ${escapeHtml(label)} (USD)" value="${escapeHtml(choice.price || "")}" />` : ""}
+        <button type="button" class="catalog-button" ${target} data-option-action="remove-choice" aria-label="Remove ${escapeHtml(label)}" ${option.choices.length > 1 ? "" : "disabled"}>Remove</button></li>`;
+    };
+    return `${list.map((option, place) => `<fieldset class="etsy-option"><legend>${escapeHtml(option.name || "New option")}</legend>
+        <div class="amazon-edit-field"><label for="etsy-option-${place}">Name of the option</label><input id="etsy-option-${place}" data-option="${place}" data-option-part="name" autocomplete="off" value="${escapeHtml(option.name)}" ${option.propertyId && !option.isCustom ? "disabled" : ""} />${option.propertyId && !option.isCustom ? '<p class="catalog-muted">This is one of Etsy\'s own options, so its name can\'t be changed.</p>' : ""}</div>
+        <ul class="etsy-choices">${option.choices.map((choice, index) => choiceRow(option, place, choice, index)).join("")}</ul>
+        <div class="etsy-photo-actions"><button type="button" class="catalog-button" data-option="${place}" data-option-action="add-choice">Add choice</button><button type="button" class="catalog-button" data-option="${place}" data-option-action="remove-option" aria-label="Remove option ${escapeHtml(option.name || "New option")}">Remove option</button></div></fieldset>`).join("")}
+      <div class="etsy-photo-actions"><button type="button" class="catalog-button" data-option-action="add-option" ${list.length >= MAX_OPTIONS ? "disabled" : ""}>Add option</button></div>
+      <p class="catalog-muted">A new choice starts with the price and quantity of the first one${list.some((option) => option.setsPrice) ? ", unless you enter its price" : ""}. Etsy shows photos for the choices of one option only. Send options apart from price and photo changes.</p>`;
+  }
+  function drawOptions(focus = "") {
+    const node = view.querySelector("[data-etsy-options]");
+    if (!node) return;
+    node.innerHTML = optionsMarkup();
+    if (focus) node.querySelector(focus)?.focus();
+  }
+  /** Changes a copy, so the listing's own values stay as they are on Etsy. */
+  function updateOptions(change, focus = null) {
+    clearError();
+    const list = structuredClone(options());
+    change(list);
+    edit.values.options = list;
+    if (focus !== null) drawOptions(focus);
+  }
+  function runOptionAction({ optionAction: action, option, choice }) {
+    const place = Number(option);
+    if (action === "add-option") updateOptions((list) => list.push({ propertyId: null, name: "", isCustom: true, setsPrice: false, choices: [{ name: "", isOn: true, photoId: null }] }), `#etsy-option-${options().length}`);
+    else if (action === "remove-option") updateOptions((list) => list.splice(place, 1), '[data-option-action="add-option"]');
+    else if (action === "add-choice") updateOptions((list) => list[place].choices.push({ name: "", isOn: true, photoId: null }), `[data-option="${place}"][data-choice="${options()[place].choices.length}"]`);
+    else if (action === "remove-choice") updateOptions((list) => list[place].choices.splice(Number(choice), 1), `[data-option="${place}"][data-option-action="add-choice"]`);
+  }
   /** Uploads the files and puts them in the list, at `replace` or at the end. */
   async function addPhotos(files, replace = null) {
     const { listingId } = getListing();
@@ -83,11 +139,11 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     drawPhotos(focus);
   }
   function formMarkup() {
-    const { fields, priceNote, photoNote } = editing();
+    const { fields, priceNote, photoNote, optionNote } = editing();
     const prices = fields.filter((field) => field.group === "price");
     const card = (title, list) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${list.map(fieldMarkup).join("")}</section>`;
     return `<form class="amazon-edit-form" data-etsy-form novalidate>
-      <div class="catalog-detail"><div>${card("Title and description", fields.filter((field) => ["title", "description"].includes(field.id)))}${fields.some((field) => field.id === "photos") ? `<section class="catalog-card catalog-section"><h2>Photos</h2><div data-etsy-photos>${photoListMarkup()}</div></section>` : photoNote ? `<section class="catalog-card catalog-section"><h2>Photos</h2><p class="catalog-muted">${escapeHtml(photoNote)}</p></section>` : ""}</div><div>${prices.length ? card(prices.length > 1 ? "Prices" : "Price", prices) : ""}${priceNote ? `<section class="catalog-card catalog-section"><h2>Price</h2><p class="catalog-muted">${escapeHtml(priceNote)}</p></section>` : ""}${card("Tags", fields.filter((field) => field.id === "tags"))}</div></div>
+      <div class="catalog-detail"><div>${card("Title and description", fields.filter((field) => ["title", "description"].includes(field.id)))}${fields.some((field) => field.id === "photos") ? `<section class="catalog-card catalog-section"><h2>Photos</h2><div data-etsy-photos>${photoListMarkup()}</div></section>` : photoNote ? `<section class="catalog-card catalog-section"><h2>Photos</h2><p class="catalog-muted">${escapeHtml(photoNote)}</p></section>` : ""}${optionField() ? `<section class="catalog-card catalog-section"><h2>Options</h2><div data-etsy-options>${optionsMarkup()}</div></section>` : optionNote ? `<section class="catalog-card catalog-section"><h2>Options</h2><p class="catalog-muted">${escapeHtml(optionNote)}</p></section>` : ""}</div><div>${prices.length ? card(prices.length > 1 ? "Prices" : "Price", prices) : ""}${priceNote ? `<section class="catalog-card catalog-section"><h2>Price</h2><p class="catalog-muted">${escapeHtml(priceNote)}</p></section>` : ""}${card("Tags", fields.filter((field) => field.id === "tags"))}</div></div>
       <div class="amazon-edit-actions"><p class="catalog-error" role="alert" data-etsy-error ${error ? "" : "hidden"}>${escapeHtml(error)}</p><p class="catalog-muted">${SEND_NOTE}</p>
         <button type="button" class="catalog-button" data-etsy-action="cancel">Cancel</button><button type="submit" class="catalog-button is-primary" data-etsy-action="review">Review changes</button></div></form>`;
   }
@@ -121,7 +177,7 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     const change = findChange(id);
     if (!change) return;
     const isBlocked = Boolean(editing().reconnect);
-    const { dialog, close } = openEditDialog({ root, view, className: "amazon-review-dialog", title: "Send this change to Etsy?", returnFocus: `[data-etsy-action="open-review"][data-change="${id}"]`, content: `<p>Listing ${escapeHtml(change.listingId)}. This changes the live listing right away. Only the fields below ${change.changes.some((entry) => entry.kind === "money") ? "change. Etsy takes prices together with all options, quantities, and SKUs, so those are read again and sent back as they are" : "are sent"}.</p>
+    const { dialog, close } = openEditDialog({ root, view, className: "amazon-review-dialog", title: "Send this change to Etsy?", returnFocus: `[data-etsy-action="open-review"][data-change="${id}"]`, content: `<p>Listing ${escapeHtml(change.listingId)}. This changes the live listing right away. Only the fields below ${change.changes.some((entry) => ["money", "options"].includes(entry.kind)) ? "change. Etsy takes all prices, options, quantities, and SKUs together, so the rest is read again and sent back as it is" : "are sent"}.</p>
       <div class="amazon-review-body">${comparison(change)}</div>${issueList(change.issues)}${isBlocked ? `<p>${escapeHtml(editing().reconnect)} This change keeps waiting.</p>` : ""}
       <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-dialog-cancel autofocus>Not now</button><button type="button" class="catalog-button" data-dialog-edit>Edit</button><button type="submit" class="catalog-button is-primary" data-dialog-send ${isBlocked ? "disabled" : ""}>Confirm and send</button></div>` });
     dialog.querySelector("[data-dialog-edit]").addEventListener("click", () => { close({ focus: false }); void editChange(id); });
@@ -160,8 +216,8 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     else { message = "The change is saved for review. Nothing was sent to Etsy."; render(); }
   }
   async function review() {
-    const { photos: edited, ...values } = edit.values;
-    const fields = { ...editedFields(editing().fields, values), ...(edited && photosChanged() ? { photos: sentPhotos(edited) } : {}) };
+    const { photos: edited, options: editedOptions, ...values } = edit.values;
+    const fields = { ...editedFields(editing().fields, values), ...(edited && photosChanged() ? { photos: sentPhotos(edited) } : {}), ...(editedOptions && optionsChanged() ? { options: sentOptions(editedOptions) } : {}) };
     if (!Object.keys(fields).length) { error = "Nothing has changed yet."; showError(); return; }
     error = "";
     await prepare(fields, '[data-etsy-action="review"]', (failure) => { error = failure.message; showError({ focus: false }); });
@@ -182,7 +238,7 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     const change = findChange(id);
     if (!change || !await discard(id) || !await reload()) return;
     const fields = new Map(editing().fields.map((field) => [field.id, field]));
-    start(Object.fromEntries(change.changes.filter((entry) => fields.has(entry.field)).map((entry) => [entry.field, entry.kind === "photos" ? entry.after : toFormValue(fields.get(entry.field), entry.after)])));
+    start(Object.fromEntries(change.changes.filter((entry) => fields.has(entry.field)).map((entry) => [entry.field, entry.kind === "options" ? fromOptionEdit(entry.edit, fields.get("options").value) : entry.kind === "photos" ? entry.after : toFormValue(fields.get(entry.field), entry.after)])));
   }
 
   async function openConfirmers() {
@@ -204,19 +260,26 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
   }
 
   view.addEventListener("input", (event) => {
-    const { photoAlt } = event.target.dataset;
+    const { photoAlt, optionPart, option, choice } = event.target.dataset;
+    if (edit && ["name", "price"].includes(optionPart)) updateOptions((list) => { (choice === undefined ? list[Number(option)] : list[Number(option)].choices[Number(choice)])[optionPart] = event.target.value; });
+    if (edit && photoAlt) clearError();
     if (edit && photoAlt) edit.values.photos = photos().map((photo, index) => (index === Number(photoAlt) ? { ...photo, alt: event.target.value } : photo));
     const { etsyField } = event.target.dataset;
     if (!edit || !etsyField) return;
-    if (error) { error = ""; showError({ focus: false }); }
+    clearError();
     edit.values[etsyField] = event.target.value;
     const limit = view.querySelector(`[data-etsy-limit="${CSS.escape(etsyField)}"]`);
     if (limit) limit.textContent = limitText(editing().fields.find((field) => field.id === etsyField), event.target.value);
   });
   view.addEventListener("change", (event) => {
-    const { photoPlace, photoReplace, photoAdd } = event.target.dataset;
+    const { photoPlace, photoReplace, photoAdd, optionPart, option, choice } = event.target.dataset;
     if (!edit) return;
+    if (["isOn", "photoId"].includes(optionPart)) {
+      const { value } = event.target;
+      updateOptions((list) => { list[Number(option)].choices[Number(choice)][optionPart] = optionPart === "photoId" ? value || null : value === "partly" ? null : value === "on"; }, `[data-option="${option}"][data-choice="${choice}"][data-option-part="${optionPart}"]`);
+    }
     if (photoPlace) {
+      clearError();
       const list = [...photos()];
       const [moved] = list.splice(Number(photoPlace), 1);
       list.splice(Number(event.target.value), 0, moved);
@@ -225,8 +288,13 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     } else if ((photoReplace || photoAdd !== undefined) && event.target.files.length) void addPhotos([...event.target.files], photoReplace ? Number(photoReplace) : null);
   });
   view.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-option-action]");
+    if (edit && button) runOptionAction(button.dataset);
+  });
+  view.addEventListener("click", (event) => {
     const button = event.target.closest("[data-photo-remove]");
     if (!edit || !button) return;
+    clearError();
     const position = Number(button.dataset.photoRemove);
     edit.values.photos = photos().filter((_photo, index) => index !== position);
     drawPhotos(`[data-photo-remove="${Math.min(position, photos().length - 1)}"]`);
@@ -242,7 +310,7 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     else if (action === "edit-change") void editChange(id);
     else if (action === "discard") void discard(id).then((result) => result && reload());
     // The old values go through the same review as any other change.
-    else if (action === "change-back") void prepare(Object.fromEntries(findChange(id).changes.map((entry) => [entry.field, entry.before])), `[data-etsy-action="change-back"][data-change="${id}"]`);
+    else if (action === "change-back") void prepare(Object.fromEntries(findChange(id).changes.map((entry) => [entry.field, entry.kind === "options" ? { undo: id } : entry.before])), `[data-etsy-action="change-back"][data-change="${id}"]`);
     else if (action === "confirmers") void openConfirmers();
     else if (action === "check") void reload();
     else if (action === "reconnect") void reconnect();

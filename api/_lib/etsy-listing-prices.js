@@ -76,25 +76,27 @@ export const variationCount = (inventory) => Math.max(0, ...present(inventory.pr
 
 function describe(update, ignorePrices) {
   const products = update.products.map((product) => {
-    const options = product.property_values.map((property) => `${property.property_name}: ${property.values.join("/")}`).sort().join(", ") || "the listing";
-    return [options, product];
+    const properties = [...product.property_values].sort((a, b) => a.property_id - b.property_id);
+    const options = properties.map((property) => `${property.property_name}: ${property.values.join("/")}`).join(", ") || "the listing";
+    // Etsy may word the name of its own options differently, but keeps their numbers.
+    return [properties.map((property) => `${property.property_id}=${property.values.join("/")}`).join("|"), options, product];
   });
-  return new Map(products.map(([options, { sku, offerings }]) => [options, {
+  return new Map(products.map(([key, options, { sku, offerings }]) => [key, { options, values: {
     SKU: sku, quantity: offerings.map((offering) => offering.quantity).join("/"), visibility: offerings.map((offering) => offering.is_enabled).join("/"),
     "processing time": offerings.map((offering) => offering.readiness_state_id).join("/"), ...(ignorePrices ? {} : { price: offerings.map((offering) => offering.price).join("/") }),
-  }]));
+  } }]));
 }
 /** What Etsy has now that differs from what was sent, in words. Empty when it kept everything. */
 export function unexpectedDifferences(sent, inventory, { ignorePrices = false } = {}) {
   const before = describe(sent, ignorePrices);
   const after = describe(toInventoryUpdate(inventory, []), ignorePrices);
   const differences = [];
-  for (const [options, values] of before) {
-    const now = after.get(options);
+  for (const [key, { options, values }] of before) {
+    const now = after.get(key)?.values;
     if (!now) { differences.push(`${options} is missing`); continue; }
     // Etsy may fill in a processing time that it did not share before.
     for (const [name, value] of Object.entries(values)) if (value !== now[name] && !(name === "processing time" && !value.replace(/\//g, ""))) differences.push(`${options} has ${name} ${now[name] || "none"} instead of ${value || "none"}`);
   }
-  for (const options of after.keys()) if (!before.has(options)) differences.push(`${options} is new`);
+  for (const [key, { options }] of after) if (!before.has(key)) differences.push(`${options} is new`);
   return differences;
 }

@@ -6524,6 +6524,18 @@ img.database-order-row-thumbnail {
 .etsy-photo-actions label.catalog-button { position: relative; overflow: hidden; padding: 0 16px; }
 .etsy-photo-actions label.catalog-button:focus-within { outline: 2px solid var(--button-focus); outline-offset: 2px; }
 .etsy-photo-actions label.catalog-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.etsy-option { min-width: 0; margin: 0 0 16px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+.etsy-option legend { padding: 0 6px; font-weight: 700; }
+.catalog-section .etsy-choices { display: grid; gap: 10px; margin: 12px 0; padding: 0; list-style: none; }
+.catalog-section .etsy-choices li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.etsy-choice-photo { flex: none; width: 40px; height: 40px; }
+.etsy-choice-photo img { display: block; width: 40px; height: 40px; box-sizing: border-box; object-fit: contain; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.etsy-choices :is(input, select) { min-height: 40px; box-sizing: border-box; padding: 0 10px; border: 1px solid #b9c4cd; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; }
+.etsy-choices input { flex: 1 1 160px; min-width: 0; }
+.etsy-choices input[data-option-part="price"] { flex: 0 0 90px; }
+.change-options + .change-options { margin-top: 10px; }
+.change-options p { margin: 0 0 4px; }
+.change-options li img { width: 28px; height: 28px; vertical-align: middle; object-fit: contain; border-radius: 4px; background: #fff; }
 .change-photos { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .change-photos li { width: 76px; margin: 0 !important; padding: 4px; border-radius: 8px; font-size: 0.8rem; }
 .change-photos img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; background: #fff; }

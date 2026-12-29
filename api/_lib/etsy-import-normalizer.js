@@ -48,6 +48,15 @@ function imageUrl(image) {
   return "";
 }
 
+/** What order import reads from an option with this name, or null when it keeps it only as text. */
+export function optionMeaning(name) {
+  const label = text(name).toLowerCase();
+  if (COLOR_LABEL_ALIASES.has(label) || PATTERN_LABEL_PATTERN.test(label)) return "color";
+  if (TEXT_COLOR_LABEL_PATTERN.test(label)) return "text color";
+  if (["badge reel", "badge reel type"].includes(label)) return "badge reel type";
+  return FONT_LABEL_PATTERN.test(label) && !COLOR_WORD_PATTERN.test(label) ? "font" : null;
+}
+
 function classifyPersonalizationVariation(variation) {
   const propertyId = id(variation.property_id);
   const valueId = nullableId(variation.value_id);
