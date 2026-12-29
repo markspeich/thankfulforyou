@@ -15,6 +15,19 @@ function normalizeJsonValue(value, fallback) {
   return value == null ? fallback : value;
 }
 
+// The label only describes the dimensions, so two guides can share it (a named guide and
+// an unnamed one of the same size). size_guides.name is unique per workspace, so the
+// guide's id is stored with the label and taken off again on load. Rows saved before
+// this have a plain label.
+function toStoredSizeGuideName(guide) {
+  return `${guide.label} #${guide.id}`;
+}
+
+function sizeGuideLabelFromRow(row) {
+  const suffix = ` #${row.id}`;
+  return row.name.endsWith(suffix) ? row.name.slice(0, -suffix.length) : row.name;
+}
+
 async function resolveWorkspaceId(supabase, workspaceKey) {
   if (UUID_PATTERN.test(workspaceKey)) {
     return workspaceKey;
@@ -100,7 +113,7 @@ function buildPresetSnapshot({ presets, lineRules, assignments, sizeGuides }) {
     defaultPresetId: defaultPreset?.id || "",
     sizePresets: (sizeGuides || []).map((guide) => ({
       id: guide.id,
-      label: guide.name,
+      label: sizeGuideLabelFromRow(guide),
       ...(guide.display_name ? { name: guide.display_name } : {}),
       max: {
         widthIn: guide.max_width_in,
@@ -269,7 +282,7 @@ export async function savePresetSnapshot(workspaceKey, snapshot) {
   const sizeGuides = (snapshot.sizePresets || []).map((guide) => ({
     id: guide.id,
     workspace_id: workspaceId,
-    name: guide.label,
+    name: toStoredSizeGuideName(guide),
     display_name: typeof guide.name === "string" && guide.name.trim() ? guide.name.trim() : null,
     max_width_in: guide.max?.widthIn,
     max_height_in: guide.max?.heightIn,

@@ -61,8 +61,10 @@ export default async function handler(req, res) {
     res.setHeader("Allow", "GET, PUT");
     res.status(405).json({ error: "Method not allowed." });
   } catch (error) {
+    // Supabase errors are plain objects, not Error instances.
+    console.error("Preset snapshot request failed", { method: req.method, code: error?.code, message: error?.message });
     res.status(500).json({
-      error: error instanceof Error ? error.message : "Unexpected preset snapshot error.",
+      error: error?.message || "Unexpected preset snapshot error.",
     });
   }
 }

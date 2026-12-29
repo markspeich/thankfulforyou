@@ -91,4 +91,19 @@ describe("preset snapshot api", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body.snapshot).toEqual(snapshot);
   });
+
+  it("reports the database's message when a save fails with a plain error object", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    savePresetSnapshotMock.mockRejectedValue({ code: "23505", message: "duplicate key value" });
+    const { default: handler } = await import("../../api/preset-snapshot.js");
+    const response = createResponseRecorder();
+
+    await handler({
+      method: "PUT",
+      body: { workspaceKey: "primary", snapshot: { version: 1, defaultPresetId: "preset-a", presets: [] } },
+    }, response);
+
+    expect(response.statusCode).toBe(500);
+    expect(response.body).toEqual({ error: "duplicate key value" });
+  });
 });
