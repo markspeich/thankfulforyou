@@ -1,5 +1,5 @@
 import { createSupabaseAdminClient } from "./supabase-admin.js";
-import { NO_SIZE_GUIDE_ID } from "../../src/bounding-size-presets.js";
+import { DEFAULT_BOUNDING_SIZE_PRESET_ID, NO_SIZE_GUIDE_ID } from "../../src/bounding-size-presets.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -392,4 +392,53 @@ export async function savePresetSnapshot(workspaceKey, snapshot) {
     snapshot,
     updatedAt: savedAt,
   };
+}
+
+async function countRowsUsingSizeGuide(supabase, { table, column, workspaceId, sizeGuideId }) {
+  const { count, error } = await supabase
+    .from(table)
+    .select("id", { count: "exact", head: true })
+    .eq("workspace_id", workspaceId)
+    .eq(column, sizeGuideId);
+
+  if (error) {
+    throw error;
+  }
+
+  return count || 0;
+}
+
+// Presets and designs lose their guide when its row goes (on delete set null), so a
+// guide still in use is refused, including by designs the browser has not loaded.
+export async function deleteSizeGuide(workspaceId, sizeGuideId) {
+  const supabase = createSupabaseAdminClient();
+  const refuse = (message) => {
+    throw Object.assign(new Error(message), { statusCode: 409, expose: true });
+  };
+
+  if (sizeGuideId === DEFAULT_BOUNDING_SIZE_PRESET_ID) {
+    refuse("The default size guide cannot be deleted.");
+  }
+
+  const [presetCount, designCount] = await Promise.all([
+    countRowsUsingSizeGuide(supabase, { table: "presets", column: "default_size_guide_id", workspaceId, sizeGuideId }),
+    countRowsUsingSizeGuide(supabase, { table: "designs", column: "size_guide_id", workspaceId, sizeGuideId }),
+  ]);
+  const uses = [
+    presetCount ? `${presetCount} preset${presetCount === 1 ? "" : "s"}` : "",
+    designCount ? `${designCount} saved design${designCount === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
+  if (uses.length) {
+    refuse(`Size guide is used by ${uses.join(" and ")} and cannot be deleted.`);
+  }
+
+  const { error } = await supabase
+    .from("size_guides")
+    .delete()
+    .eq("workspace_id", workspaceId)
+    .eq("id", sizeGuideId);
+
+  if (error) {
+    throw error;
+  }
 }

@@ -6,13 +6,20 @@ const tables = {};
 // In-memory tables with the database's unique (workspace_id, name) rule on size_guides.
 function from(name) {
   const rows = tables[name] ||= new Map();
-  const result = { data: [...rows.values()], error: null };
+  const filters = [];
+  let deleting = false;
   const query = {
     select: () => query,
-    eq: () => query,
+    eq: (column, value) => {
+      filters.push((row) => row[column] === undefined || row[column] === value);
+      return query;
+    },
     in: () => query,
     order: () => query,
-    delete: () => query,
+    delete: () => {
+      deleting = true;
+      return query;
+    },
     insert: async () => ({ error: null }),
     upsert: async (incoming) => {
       const next = new Map(rows);
@@ -25,14 +32,18 @@ function from(name) {
       next.forEach((row, id) => rows.set(id, row));
       return { error: null };
     },
-    then: (resolve) => resolve(result),
+    then: (resolve) => {
+      const data = [...rows.values()].filter((row) => filters.every((matches) => matches(row)));
+      if (deleting) data.forEach((row) => rows.delete(row.id));
+      resolve({ data, count: data.length, error: null });
+    },
   };
   return query;
 }
 
 vi.mock("../../api/_lib/supabase-admin.js", () => ({ createSupabaseAdminClient: () => ({ from }) }));
 
-const { loadPresetSnapshot, savePresetSnapshot } = await import("../../api/_lib/preset-store.js");
+const { deleteSizeGuide, loadPresetSnapshot, savePresetSnapshot } = await import("../../api/_lib/preset-store.js");
 
 function guide(id, label, name) {
   const [widthIn, heightIn] = label.split(" x ").map(Number);
@@ -67,4 +78,20 @@ it("loads the plain label of a guide saved before the id was stored with it", as
   ]);
 
   expect((await loadPresetSnapshot(WORKSPACE_ID)).snapshot.sizePresets[0].label).toBe("2 x 0.6");
+});
+
+it("deletes an unused size guide and refuses one that presets or designs use", async () => {
+  await savePresetSnapshot(WORKSPACE_ID, {
+    ...snapshot([guide("size-a", "1 x 1"), guide("size-b", "2 x 1"), guide("size-c", "3 x 1")]),
+    presets: [{ id: "preset-a", name: "A", globalDefaults: { boundingSizePresetId: "size-a" } }],
+  });
+  await from("designs").upsert([{ id: "design-1", workspace_id: WORKSPACE_ID, size_guide_id: "size-b" }]);
+
+  await expect(deleteSizeGuide(WORKSPACE_ID, "size-a")).rejects.toThrow("used by 1 preset and");
+  await expect(deleteSizeGuide(WORKSPACE_ID, "size-b")).rejects.toThrow("used by 1 saved design and");
+  await expect(deleteSizeGuide(WORKSPACE_ID, "size-2-2x1-5")).rejects.toThrow("default size guide");
+  await deleteSizeGuide(WORKSPACE_ID, "size-c");
+
+  const { sizePresets } = (await loadPresetSnapshot(WORKSPACE_ID)).snapshot;
+  expect(sizePresets.map((preset) => preset.id)).toEqual(["size-a", "size-b"]);
 });

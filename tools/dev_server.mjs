@@ -353,20 +353,29 @@ const server = createServer(async (request, response) => {
         if (
           !payload
           || typeof payload !== "object"
-          || typeof payload.workspaceKey !== "string"
           || !payload.snapshot
           || typeof payload.snapshot !== "object"
         ) {
-          sendJson(response, 400, { error: "Preset snapshot payload must include a workspaceKey and snapshot." });
+          sendJson(response, 400, { error: "Preset snapshot payload must include a snapshot." });
           return;
         }
 
-        presetSnapshots.set(payload.workspaceKey, payload.snapshot);
+        presetSnapshots.set(workspaceKey, payload.snapshot);
         sendJson(response, 200, {
-          workspaceKey: payload.workspaceKey,
+          workspaceKey,
           snapshot: payload.snapshot,
         });
       });
+      return;
+    }
+
+    if (request.method === "DELETE") {
+      const snapshot = presetSnapshots.get(workspaceKey);
+      const sizeGuideId = requestUrl.searchParams.get("sizeGuideId");
+      if (snapshot) {
+        snapshot.sizePresets = (snapshot.sizePresets || []).filter((guide) => guide.id !== sizeGuideId);
+      }
+      sendJson(response, 200, { deletedSizeGuideId: sizeGuideId });
       return;
     }
 

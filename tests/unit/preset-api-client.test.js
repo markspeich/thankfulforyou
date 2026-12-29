@@ -37,4 +37,17 @@ describe("preset api client", () => {
     expect(fetchMock.mock.calls[0][1].headers.Accept).toContain("application/json");
     expect(fetchMock.mock.calls[1][1].method).toBe("PUT");
   });
+
+  it("refuses to save when the saved presets never loaded", async () => {
+    vi.resetModules();
+    const client = await import("../../src/preset-api.js");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({ error: "Down." }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(client.fetchRemotePresetSnapshot({ accessToken: "token-1" })).rejects.toMatchObject({ status: 503 });
+    await expect(client.savePresetSnapshot({ presets: [] })).rejects.toThrow("nothing was saved");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer token-1");
+  });
 });

@@ -46,7 +46,7 @@ import {
   savePresetDefinitionLocally,
   upsertListingAssignment,
 } from "./presets.js";
-import { savePresetSnapshot } from "./preset-api.js";
+import { deleteSizeGuide, savePresetSnapshot as sendPresetSnapshot } from "./preset-api.js";
 import { computeLineMaskMetrics } from "./text-metrics.js";
 import { DEFAULT_TEXT_COLOR, resolveTextColorName } from "./text-color.js";
 import { buildFontCoverageSummary, formatUnsupportedCharacters } from "./font-coverage.js";
@@ -1136,6 +1136,10 @@ async function runProductionBatchRequestWithSessionRefresh(request, accessToken 
       productionBatchAccessToken = refreshedToken;
     },
   });
+}
+
+function savePresetSnapshot(snapshot) {
+  return runProductionBatchRequestWithSessionRefresh((accessToken) => sendPresetSnapshot(snapshot, { accessToken }));
 }
 
 function handleProductionBatchAuthenticationRequired(detail = "Production batch session expired. Sign in again to continue.") {
@@ -5473,19 +5477,20 @@ async function deleteSelectedSizePreset() {
 
     const deletedDefinition = getBoundingSizePresetDefinitionsForEditor()
       .find((definition) => definition.id === selectedSizePresetId);
-    const result = deleteBoundingSizePresetDefinitionLocally(selectedSizePresetId);
+    const { deletedPresetId } = deleteBoundingSizePresetDefinitionLocally(selectedSizePresetId);
     clearSizePresetEditor();
     refreshBoundingSizePresetUi(DEFAULT_BOUNDING_SIZE_PRESET_ID);
 
     try {
-      await savePresetSnapshot(result.snapshot);
+      await runProductionBatchRequestWithSessionRefresh((accessToken) => deleteSizeGuide(deletedPresetId, { accessToken }));
       setSizePresetEditorStatus(`Deleted ${deletedDefinition ? formatBoundingSizePresetDisplayLabel(deletedDefinition) : "size guide"}.`, "success");
     } catch (error) {
+      saveBoundingSizePresetDefinitionLocally({ preset: deletedDefinition });
+      refreshBoundingSizePresetUi();
+      selectSizePresetForEditing(deletedPresetId);
       setSizePresetEditorStatus(
-        error instanceof Error
-          ? `Supabase delete failed: ${error.message}`
-          : "Supabase delete failed.",
-        "warning",
+        `Size guide was not deleted: ${error instanceof Error ? error.message : "Unknown error."}`,
+        "error",
       );
     }
   } catch (error) {
@@ -7972,7 +7977,7 @@ async function refreshWorkspaceData({ source = "orders" } = {}) {
       ordersResult,
       dashboardResult,
     ] = await Promise.allSettled([
-      loadPresetRegistry(undefined, { preserveExistingOnError: true }),
+      loadPresetRegistry(undefined, { preserveExistingOnError: true, runRequest: runProductionBatchRequestWithSessionRefresh }),
       refreshWorkspaceFonts(productionBatchAccessToken, { preserveExistingOnError: true }),
       acrylicBatchId
         ? runProductionBatchRequestWithSessionRefresh(
@@ -17002,7 +17007,10 @@ consumeEtsyOAuthReturnStatus();
 setActiveWorkspace(activeWorkspace, { updateRoute: false });
 setNavCollapsed(navCollapsed);
 renderProductionBatchLogoutButton();
-await loadPresetRegistry();
+productionBatchAccessToken = await bootstrapProductionBatchAccess();
+if (productionBatchAccessToken) {
+  await loadPresetRegistry(undefined, { runRequest: runProductionBatchRequestWithSessionRefresh });
+}
 renderPresetOptions();
 renderBoundingSizePresetOptions(boundingSizePresetInput);
 renderBoundingSizePresetOptions(presetBoundingSizePresetInput);
@@ -17010,7 +17018,6 @@ renderSizePresetList();
 renderSizePresetEditorPreview();
 renderPresetEditorDraft();
 updateBackingOutput();
-productionBatchAccessToken = await bootstrapProductionBatchAccess();
 await refreshWorkspaceFonts(productionBatchAccessToken);
 const startupTasks = [
   productionBatchAccessToken

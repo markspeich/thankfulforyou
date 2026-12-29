@@ -2397,3 +2397,43 @@ test("deletes a saved preset only after confirmation and migrates active uses aw
   await expect(page.locator("#presetInput")).not.toHaveValue(createdPresetId);
   await expect(page.locator(`#presetInput option[value="${createdPresetId}"]`)).toHaveCount(0);
 });
+
+test("deletes a size guide from the workspace and restores it when the delete is refused", async ({ page }) => {
+  await installPresetRoutes(page);
+  const guides = ["size-free", "size-used"].map((id, index) => ({
+    id,
+    label: `${index + 3} x 1`,
+    max: { widthIn: index + 3, heightIn: 1 },
+    min: { widthIn: index + 3, heightIn: 1 },
+  }));
+  const deletes = [];
+  await page.route("**/api/preset-snapshot**", async (route) => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      const response = await page.request.get("/public/presets/manifest.json");
+      const manifest = await response.json();
+      const presets = await Promise.all(manifest.presets.map(async (entry) => (
+        (await page.request.get(`/${entry.path}`)).json()
+      )));
+      await route.fulfill({ json: { snapshot: { version: 1, defaultPresetId: manifest.defaultPresetId, sizePresets: guides, presets } } });
+      return;
+    }
+    const id = new URL(request.url()).searchParams.get("sizeGuideId");
+    deletes.push([request.method(), id, request.headers().authorization]);
+    await route.fulfill(id === "size-used"
+      ? { status: 409, json: { error: "Size guide is used by 2 saved designs and cannot be deleted." } }
+      : { json: { deletedSizeGuideId: id } });
+  });
+  const status = page.locator("#sizePresetEditorStatus");
+
+  await page.goto("/size-guides/size-free");
+  await page.getByRole("button", { name: "Delete Guide" }).click();
+  await expect(status).toContainText("Deleted 3 x 1.");
+  await expect(page.locator(".size-preset-row", { hasText: "3 x 1" })).toHaveCount(0);
+
+  await page.locator(".size-preset-row", { hasText: "4 x 1" }).click();
+  await page.getByRole("button", { name: "Delete Guide" }).click();
+  await expect(status).toContainText("used by 2 saved designs");
+  await expect(page.locator(".size-preset-row", { hasText: "4 x 1" })).toHaveCount(1);
+  expect(deletes).toEqual([["DELETE", "size-free", "Bearer token-1"], ["DELETE", "size-used", "Bearer token-1"]]);
+});

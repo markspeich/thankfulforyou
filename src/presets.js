@@ -517,10 +517,10 @@ async function loadBundledPresetSnapshot(manifestUrl = PRESET_MANIFEST_URL) {
 }
 
 export async function loadPresetRegistry(manifestUrl = PRESET_MANIFEST_URL, options = {}) {
-  const { preserveExistingOnError = false } = options;
+  const { preserveExistingOnError = false, runRequest = (request) => request(null) } = options;
   try {
     const { fetchRemotePresetSnapshot } = await import("./preset-api.js");
-    const remoteSnapshot = await fetchRemotePresetSnapshot();
+    const remoteSnapshot = await runRequest((accessToken) => fetchRemotePresetSnapshot({ accessToken }));
     const remoteRegistry = createPresetRegistryFromSnapshot(remoteSnapshot);
 
     if (remoteRegistry?.options.length) {
