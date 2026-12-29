@@ -97,3 +97,35 @@ test("without Etsy's permission or the confirm permission nothing can be sent", 
   await expect(page.getByRole("button", { name: "Discard" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Review and confirm" })).toHaveCount(0);
 });
+
+test("each option's price is edited, reviewed and sent", async ({ page }, testInfo) => {
+  const price = (name, value) => ({ id: `price:1=${name}`, label: `Price: ${name}`, kind: "money", group: "price", maxLength: null, maxItems: null, value });
+  const prices = [price("Reel only", 1299), price('Reel "and" lanyard', 1899)];
+  const fields = [{ id: "title", label: "Title", kind: "text", maxLength: 140, maxItems: null, value: TITLE }, { id: "description", label: "Description", kind: "longText", maxLength: 50000, maxItems: null, value: DESCRIPTION }, { id: "tags", label: "Tags", kind: "list", maxLength: null, maxItems: 13, maxItemLength: 20, value: TAGS }, ...prices];
+  const sent = change({ changes: [{ field: prices[1].id, label: prices[1].label, kind: "money", before: 1899, after: 1999 }] });
+  const { posts } = await open(page, "/listings/etsy%3A42", { fields, priceNote: null }, {
+    prepareEtsyChange: (route, state) => { state.changes = [sent]; return route.fulfill({ json: { changeId: "c1" } }); },
+    confirmEtsyChange: (route, state) => { state.changes = [{ ...sent, status: "incomplete", issues: [{ message: "More than the price changed on Etsy." }] }]; return route.fulfill({ json: { changeId: "c1", status: "incomplete" } }); },
+  });
+  await expect(page.getByText("$12.99")).toBeVisible();
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  await page.getByLabel('Price: Reel "and" lanyard (USD)').fill("19.99");
+  await shot(page, testInfo, "prices");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Send this change to Etsy?" });
+  await expect(dialog).toContainText("$18.99");
+  await expect(dialog).toContainText("$19.99");
+  await shot(page, testInfo, "price-review");
+  expect(posts).toEqual([{ action: "prepareEtsyChange", etsyListingId: "42", fields: { [prices[1].id]: "19.99" } }]);
+  await dialog.getByRole("button", { name: "Confirm and send" }).click();
+  await expect(page.getByRole("dialog")).toContainText("More than the price changed on Etsy.");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).first().click();
+  await expect(page.getByText("Not complete")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change back" })).toBeVisible();
+});
+
+test("a listing whose prices can't be changed says why", async ({ page }) => {
+  await open(page, "/listings/etsy%3A42", { priceNote: "Etsy did not share this listing's prices." });
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  await expect(page.getByText("Etsy did not share this listing's prices.")).toBeVisible();
+});

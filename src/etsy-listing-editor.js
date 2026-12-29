@@ -33,16 +33,18 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
   const findChange = (id) => editing()?.changes.find((change) => change.id === id) || null;
 
   function fieldMarkup(field) {
-    const id = `etsy-edit-${field.id}`;
+    const id = `etsy-edit-${encodeURIComponent(field.id)}`;
     const value = edit.values[field.id] ?? toFormValue(field);
+    if (field.kind === "money") return `<div class="amazon-edit-field"><label for="${escapeHtml(id)}">${escapeHtml(field.label)} (USD)</label><input id="${escapeHtml(id)}" inputmode="decimal" autocomplete="off" data-etsy-field="${escapeHtml(field.id)}" value="${escapeHtml(value)}" /></div>`;
     const rows = { title: 3, description: 18, tags: 13 }[field.id] || 3;
     return `<div class="amazon-edit-field"><label for="${id}">${escapeHtml(field.label)}</label><textarea id="${id}" rows="${rows}" data-etsy-field="${field.id}" aria-describedby="${id}-note">${escapeHtml(value)}</textarea><p class="catalog-muted" id="${id}-note" data-etsy-limit="${field.id}">${escapeHtml(limitText(field, value))}</p></div>`;
   }
   function formMarkup() {
-    const { fields } = editing();
+    const { fields, priceNote } = editing();
+    const prices = fields.filter((field) => field.group === "price");
     const card = (title, list) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${list.map(fieldMarkup).join("")}</section>`;
     return `<form class="amazon-edit-form" data-etsy-form novalidate>
-      <div class="catalog-detail"><div>${card("Title and description", fields.filter((field) => field.id !== "tags"))}</div><div>${card("Tags", fields.filter((field) => field.id === "tags"))}</div></div>
+      <div class="catalog-detail"><div>${card("Title and description", fields.filter((field) => field.id !== "tags" && field.group !== "price"))}</div><div>${prices.length ? card(prices.length > 1 ? "Prices" : "Price", prices) : ""}${priceNote ? `<section class="catalog-card catalog-section"><h2>Price</h2><p class="catalog-muted">${escapeHtml(priceNote)}</p></section>` : ""}${card("Tags", fields.filter((field) => field.id === "tags"))}</div></div>
       <div class="amazon-edit-actions"><p class="catalog-error" role="alert" data-etsy-error ${error ? "" : "hidden"}>${escapeHtml(error)}</p><p class="catalog-muted">${SEND_NOTE}</p>
         <button type="button" class="catalog-button" data-etsy-action="cancel">Cancel</button><button type="submit" class="catalog-button is-primary" data-etsy-action="review">Review changes</button></div></form>`;
   }
@@ -54,7 +56,7 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     const waiting = change.status === "ready";
     return `<li class="amazon-change"><p><span class="catalog-pill is-${tone}">${label}</span> <strong>${escapeHtml(change.changes.map((entry) => entry.label).join(", "))}</strong></p><p class="catalog-muted">${escapeHtml(people)}.</p>
       ${waiting ? `${comparison(change)}${issueList(change.issues)}<div class="catalog-actions">${editing().canConfirm ? button("open-review", "Review and confirm", true) : ""}${button("edit-change", "Edit")}${button("discard", "Discard")}</div>`
-        : `${issueList(change.issues)}<details><summary>Old and new values</summary>${comparison(change)}</details>${change.status === "applied" ? `<div class="catalog-actions">${button("change-back", "Change back")}</div>` : ""}`}</li>`;
+        : `${issueList(change.issues)}<details><summary>Old and new values</summary>${comparison(change)}</details>${["applied", "incomplete"].includes(change.status) ? `<div class="catalog-actions">${button("change-back", "Change back")}</div>` : ""}`}</li>`;
   }
 
   function parts() {
@@ -76,7 +78,7 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     const change = findChange(id);
     if (!change) return;
     const isBlocked = Boolean(editing().reconnect);
-    const { dialog, close } = openEditDialog({ root, view, className: "amazon-review-dialog", title: "Send this change to Etsy?", returnFocus: `[data-etsy-action="open-review"][data-change="${id}"]`, content: `<p>Listing ${escapeHtml(change.listingId)}. This changes the live listing right away. Only the fields below are sent.</p>
+    const { dialog, close } = openEditDialog({ root, view, className: "amazon-review-dialog", title: "Send this change to Etsy?", returnFocus: `[data-etsy-action="open-review"][data-change="${id}"]`, content: `<p>Listing ${escapeHtml(change.listingId)}. This changes the live listing right away. Only the fields below ${change.changes.some((entry) => entry.kind === "money") ? "change. Etsy takes prices together with all options, quantities, and SKUs, so those are read again and sent back as they are" : "are sent"}.</p>
       <div class="amazon-review-body">${comparison(change)}</div>${isBlocked ? `<p>${escapeHtml(editing().reconnect)} This change keeps waiting.</p>` : ""}
       <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-dialog-cancel autofocus>Not now</button><button type="button" class="catalog-button" data-dialog-edit>Edit</button><button type="submit" class="catalog-button is-primary" data-dialog-send ${isBlocked ? "disabled" : ""}>Confirm and send</button></div>` });
     dialog.querySelector("[data-dialog-edit]").addEventListener("click", () => { close({ focus: false }); void editChange(id); });
@@ -88,9 +90,9 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
         (accessToken) => runCatalogAction({ action: "confirmEtsyChange", id, revision: change.revision, confirmEtsyChange: true, accessToken }));
       if (!result) return;
       await reload({ quiet: true });
-      if (["failed", "unknown"].includes(result.status)) {
+      if (["failed", "unknown", "incomplete"].includes(result.status)) {
         message = "";
-        dialogs.error?.(new Error(`${result.status === "failed" ? "Etsy did not accept the change." : "It is not clear whether Etsy got this change."} ${(findChange(id)?.issues || []).map((issue) => issue.message).join(" ")}`.trim()), "Unable to send the change.");
+        dialogs.error?.(new Error(`${result.status === "failed" ? "Etsy did not accept the change." : result.status === "incomplete" ? "Etsy did not take the change as it was sent." : "It is not clear whether Etsy got this change."} ${(findChange(id)?.issues || []).map((issue) => issue.message).join(" ")}`.trim()), "Unable to send the change.");
       } else message = result.status === "applied" ? "The change is on Etsy." : "Etsy took the change but does not show it yet. The app checks again every hour.";
       render();
     });
@@ -162,7 +164,8 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     if (!edit || !etsyField) return;
     if (error) { error = ""; showError({ focus: false }); }
     edit.values[etsyField] = event.target.value;
-    view.querySelector(`[data-etsy-limit="${etsyField}"]`).textContent = limitText(editing().fields.find((field) => field.id === etsyField), event.target.value);
+    const limit = view.querySelector(`[data-etsy-limit="${CSS.escape(etsyField)}"]`);
+    if (limit) limit.textContent = limitText(editing().fields.find((field) => field.id === etsyField), event.target.value);
   });
   view.addEventListener("submit", (event) => { if (event.target.matches("[data-etsy-form]")) { event.preventDefault(); void review(); } });
   view.addEventListener("click", (event) => {

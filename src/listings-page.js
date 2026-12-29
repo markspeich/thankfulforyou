@@ -440,7 +440,8 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const section = (title, content) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${content}</section>`;
     const none = (message) => `<p class="catalog-muted">${message}</p>`;
     const edit = etsyEditor.parts();
-    const facts = [["Price", live.priceCents == null ? "Not given" : `${live.hasVariations ? "From " : ""}${money(live.priceCents)}`], ["Quantity", live.quantity ?? "Not given"], ["SKU", live.skus.join(", ") || "None"], ["Listing number", live.listingId]];
+    const prices = (live.editing?.fields || []).filter((field) => field.group === "price");
+    const facts = [...(prices.length > 1 ? prices.map((field) => [field.label, money(field.value)]) : [["Price", live.priceCents == null ? "Not given" : `${live.hasVariations ? "From " : ""}${money(live.priceCents)}`]]), ["Quantity", live.quantity ?? "Not given"], ["SKU", live.skus.join(", ") || "None"], ["Listing number", live.listingId]];
     views.etsy.innerHTML = `${back}<header class="catalog-header"><div><p class="eyebrow">${isActive ? "Live on Etsy" : "On Etsy, not for sale"}</p><h1>${escapeHtml(live.title || "Untitled listing")}</h1><p>${pill(isActive ? "For sale" : "Not for sale", isActive ? "good" : "neutral")} Read from Etsy ${escapeHtml(formatTime(live.checkedAt))}.</p></div>
       <div class="catalog-actions">${edit.actions}<a class="catalog-button" href="${escapeHtml(live.url)}" target="_blank" rel="noopener noreferrer">View on Etsy</a></div></header>
       ${etsyListingError ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(etsyListingError)}</p></div>` : ""}
@@ -451,7 +452,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         ${edit.history}
       </div><div>
         ${section("Tags", live.tags.length ? `<ul>${live.tags.map((tag) => `<li>${escapeHtml(tag)}</li>`).join("")}</ul>` : none("None on this listing."))}
-        ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>${none("Prices, photos, and variations can't be changed here yet. Change them on Etsy.")}`)}
+        ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>${none("Photos and variations can't be changed here yet. Change them on Etsy.")}`)}
       </div></div>`}`;
   }
 

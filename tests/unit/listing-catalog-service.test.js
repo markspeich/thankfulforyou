@@ -61,7 +61,7 @@ describe("listing catalog refresh", () => {
     const { service, etsyChanges } = setup();
     const { rows } = await service.refresh({ workspaceId: "w" });
     expect(rows.find((row) => row.etsy?.listingId === "1").etsyChangesToConfirm).toBe(3);
-    expect(etsyChanges.recordLive).toHaveBeenCalledWith({ workspaceId: "w", listings: [expect.objectContaining({ listing_id: 1 })] });
+    expect(etsyChanges.recordLive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "w", listings: [expect.objectContaining({ listing_id: 1 })] }));
     etsyChanges.recordLive.mockRejectedValue(new Error("database"));
     etsyChanges.countWaiting.mockRejectedValue(new Error("database"));
     const later = await service.refresh({ workspaceId: "w" });

@@ -1,6 +1,7 @@
 // The parts of an Etsy listing the app can change, and the rules Etsy documents for them.
 // Etsy has no check-only request, so what can be known beforehand is checked here.
 import { normalizeImportedText } from "../../src/etsy-import.js";
+import { cleanPrice, isPriceField, readPriceFields } from "./etsy-listing-prices.js";
 import { listingError } from "./listing-store.js";
 
 const TITLE = { id: "title", label: "Title", kind: "text", maxLength: 140 };
@@ -18,9 +19,11 @@ function currentValue(listing, field) {
   if (field === TAGS) return (Array.isArray(listing.tags) ? listing.tags : []).map((tag) => normalizeImportedText(tag)).filter(Boolean);
   return plain(normalizeImportedText(listing[field.id]));
 }
-export function readEditableFields(listing) {
-  return [...FIELDS.values()].map((field) => ({ maxLength: null, maxItems: null, ...field, value: currentValue(listing, field) }));
+/** `inventory` adds the listing's prices. It is read apart from the listing, so it can be missing. */
+export function readEditableFields(listing, inventory = null) {
+  return [...[...FIELDS.values()].map((field) => ({ maxLength: null, maxItems: null, ...field, value: currentValue(listing, field) })), ...(inventory ? readPriceFields(inventory).fields : [])];
 }
+const findField = (listing, inventory, id) => readEditableFields(listing, inventory).find((field) => field.id === id) || null;
 
 const characters = (value, allowed) => [...new Set([...value].filter((character) => !allowed.test(character)))];
 function refuseCharacters(label, value, allowed) {
@@ -55,23 +58,31 @@ function cleanTags(value) {
 }
 
 /** The submitted values that differ from what Etsy has, each with its old and new value. */
-export function buildChanges(listing, submitted) {
+export function buildChanges(listing, submitted, inventory = null) {
   if (!submitted || typeof submitted !== "object" || Array.isArray(submitted)) throw listingError(400, "Choose what to change.");
   return Object.entries(submitted).flatMap(([id, value]) => {
-    const field = FIELDS.get(id);
-    if (!field) throw listingError(400, "That part of the listing can't be changed here.");
-    const after = field === TAGS ? cleanTags(value) : cleanText(field, value);
-    const before = currentValue(listing, field);
+    const field = findField(listing, inventory, id);
+    if (!field) throw isPriceField(id) ? listingError(409, "That option is not on this listing any more, or its price can't be changed here. Reload the listing.") : listingError(400, "That part of the listing can't be changed here.");
+    const after = isPriceField(id) ? cleanPrice(field.label, value) : id === TAGS.id ? cleanTags(value) : cleanText(FIELDS.get(id), value);
+    const before = field.value;
     return sameValue(before, after) ? [] : [{ field: id, label: field.label, kind: field.kind, before, after }];
   });
 }
 /** The same changes against what Etsy has now. `moved` means the old values someone reviewed are out of date. */
-export function rebaseChanges(listing, changes) {
-  const current = (change) => currentValue(listing, FIELDS.get(change.field));
+export function rebaseChanges(listing, changes, inventory = null) {
+  const current = (change) => {
+    const field = findField(listing, inventory, change.field);
+    if (!field) throw listingError(409, `The options of this listing changed on Etsy, and "${change.label}" is not one of its prices any more. Nothing was sent. Discard this change and prepare a new one.`);
+    return field.value;
+  };
   return {
     moved: changes.some((change) => !sameValue(change.before, current(change))),
     changes: changes.map((change) => ({ ...change, before: current(change) })).filter((change) => !sameValue(change.before, change.after)),
   };
 }
-export const toListingUpdate = (changes) => Object.fromEntries(changes.map((change) => [change.field, change.after]));
-export const isApplied = (listing, change) => FIELDS.has(change.field) && sameValue(currentValue(listing, FIELDS.get(change.field)), change.after);
+/** The changes Etsy keeps on the listing itself. Prices are sent with its inventory. */
+export const toListingUpdate = (changes) => Object.fromEntries(changes.filter((change) => !isPriceField(change.field)).map((change) => [change.field, change.after]));
+export function isApplied(listing, change, inventory = null) {
+  const field = findField(listing, inventory, change.field);
+  return Boolean(field) && sameValue(field.value, change.after);
+}

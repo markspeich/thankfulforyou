@@ -26,6 +26,7 @@ function optionalType(object, key, type) { return object[key] == null || typeof 
 function assertReceipt(value) { assertObject(value); if (!usableId(value.receipt_id) || !["is_paid", "is_shipped", "is_gift"].every((key) => optionalType(value, key, "boolean")) || !optionalType(value, "status", "string")) throw new EtsyApiError("invalid_response"); return value; }
 function assertTransaction(value) { assertObject(value); if (!usableId(value.transaction_id) || !usableId(value.listing_id) || !usableId(value.quantity) || !Array.isArray(value.variations) || value.variations.some((item) => !item || typeof item !== "object" || Array.isArray(item))) throw new EtsyApiError("invalid_response"); return value; }
 function assertListing(value) { assertObject(value); if (!usableId(value.listing_id) || typeof value.title !== "string") throw new EtsyApiError("invalid_response"); return value; }
+function assertInventory(value) { assertObject(value); if (!Array.isArray(value.products)) throw new EtsyApiError("invalid_response"); return value; }
 function assertImage(value) { assertObject(value); if (!["url_75x75", "url_170x135", "url_570xN", "url_fullxfull"].some((key) => typeof value[key] === "string" && value[key].trim())) throw new EtsyApiError("invalid_response"); return value; }
 
 function combinedSignal(callerSignal, timeoutSignal) {
@@ -78,11 +79,11 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
     }
   }
   // A change is sent once. When the answer is lost, Etsy may still have made it, so it is never repeated here.
-  async function sendForm(method, path, values, validate) {
+  async function send(method, path, { type, body }, validate) {
     const token = await getAccessToken().catch(() => { throw new EtsyWriteError("reauthorize"); });
     let response;
     try {
-      response = await fetchImpl(`${baseUrl}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "x-api-key": apiKey(env), Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" }, body: new URLSearchParams(values).toString(), signal: createTimeoutSignal(TIMEOUT_MS) });
+      response = await fetchImpl(`${baseUrl}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "x-api-key": apiKey(env), Accept: "application/json", "Content-Type": type }, body, signal: createTimeoutSignal(TIMEOUT_MS) });
     } catch { throw new EtsyWriteError("temporary", { uncertain: true }); }
     if (!response.ok) {
       const reason = (await readRejection(response)).slice(0, 500);
@@ -91,6 +92,8 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
     }
     try { return validate(await response.json()); } catch { throw new EtsyWriteError("invalid_response", { uncertain: true }); }
   }
+  const sendForm = (method, path, values, validate) => send(method, path, { type: "application/x-www-form-urlencoded; charset=utf-8", body: new URLSearchParams(values).toString() }, validate);
+  const sendJson = (method, path, value, validate) => send(method, path, { type: "application/json", body: JSON.stringify(value) }, validate);
   async function* iterateReceiptPages({ shopId, signal, ...filters }) {
     const pageSignatures = new Set(); let offset = 0;
     for (let pageNumber = 0; pageNumber < maxReceiptPages; pageNumber += 1) {
@@ -126,7 +129,11 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   const updateListing = ({ shopId, listingId, values }) => sendForm("PATCH", `/shops/${encodeURIComponent(shopId)}/listings/${encodeURIComponent(listingId)}`, Object.fromEntries(Object.entries(values).map(([name, value]) => [name, Array.isArray(value) ? value.join(",") : value])), assertListing);
   const getListingImages = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/images`, (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertImage); return payload.results; }, signal);
   /** Every combination of a listing's options, each with its values and SKU. */
-  const getListingInventory = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/inventory`, (payload) => { assertObject(payload); if (!Array.isArray(payload.products)) throw new EtsyApiError("invalid_response"); return payload.products.filter((product) => product && typeof product === "object" && !product.is_deleted); }, signal);
+  const getListingInventory = async ({ listingId, signal }) => (await getInventoryRecord({ listingId, signal })).products.filter((product) => product && typeof product === "object" && !product.is_deleted);
+  /** The same, as Etsy sends it, with which options set the price, quantity and SKU. */
+  const getInventoryRecord = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/inventory`, assertInventory, signal);
+  /** Replaces every option, price, quantity and SKU of a listing. `inventory` has to be complete. */
+  const updateInventory = ({ listingId, inventory, variations = 0 }) => sendJson("PUT", `/listings/${encodeURIComponent(listingId)}/inventory${variations > 2 ? "?max_variations_supported=3" : ""}`, inventory, assertInventory);
   // One incomplete listing must not hide the rest of the shop, so unusable entries are skipped.
   const listingResults = (payload) => {
     if (!payload || !Array.isArray(payload.results)) throw new EtsyApiError("invalid_response", "HTTP 200: no results list");
@@ -163,5 +170,5 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   const listActiveListings = ({ shopId, ownerAccess, signal, maxPages }) => listShopListings({ shopId, ownerAccess, signal, maxPages });
   const listEndedListings = ({ shopId, state, signal }) => listShopListings({ shopId, ownerAccess: true, state, signal });
   const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, getListingInventory, listActiveListings, listEndedListings, getListingsWithImages });
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, getListingInventory, getInventoryRecord, updateInventory, listActiveListings, listEndedListings, getListingsWithImages });
 }

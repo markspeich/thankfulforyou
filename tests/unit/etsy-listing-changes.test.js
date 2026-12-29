@@ -56,7 +56,7 @@ function setup({ change = {}, live = listing(), scopes = ["listings_r", "listing
     listByStatus: vi.fn(async ({ statuses }) => (statuses.includes(saved.status) ? [saved] : [])), expireSending: vi.fn(async () => {}), recordCheck: vi.fn(async () => {}), isConfirmer: vi.fn(async () => isConfirmer),
     claimChange: vi.fn(async () => true), reviseChange: vi.fn(async () => true), discardChange: vi.fn(async () => true), finishChange: vi.fn(async () => {}), setConfirmer: vi.fn(async () => {}),
   };
-  const client = { getListing: vi.fn(async () => state.live), getListingImages: vi.fn(async () => [{ url_fullxfull: "https://i.etsystatic.com/a.jpg" }]), updateListing: vi.fn(update || (async ({ values }) => { state.live = { ...state.live, ...values }; })) };
+  const client = { getListing: vi.fn(async () => state.live), getInventoryRecord: vi.fn(async () => { throw new Error("none"); }), getListingImages: vi.fn(async () => [{ url_fullxfull: "https://i.etsystatic.com/a.jpg" }]), updateListing: vi.fn(update || (async ({ values }) => { state.live = { ...state.live, ...values }; })) };
   const service = createEtsyListingChangeService({ store, markReconnect: vi.fn(), createClient: () => client, getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z", scopes }) });
   const confirm = (values = {}) => service.confirm({ workspaceId: "w", userId: "u", id: ID, revision: 1, confirmed: true, ...values });
   return { service, store, client, confirm };

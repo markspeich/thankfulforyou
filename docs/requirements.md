@@ -1355,7 +1355,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 
 ### Editing Live Etsy Listings (Added December 29, 2026)
 
-- The operator approved editing Etsy listings from the app (To-Do item 59), released in four parts: titles, descriptions, and tags; prices; photos; variations. Only the first part is built. The rest of a listing is shown as it is on Etsy.
+- The operator approved editing Etsy listings from the app (To-Do item 59), released in four parts: titles, descriptions, and tags; prices; photos; variations. The first two parts are built; prices can be changed only on draft listings until they have been tested on a real draft. The rest of a listing is shown as it is on Etsy.
 - `Edit Etsy listing` under the Etsy status on Listings opens the live listing at `/listings/etsy:<listing number>`. It works like Amazon editing: `Edit listing`, `Review changes` with old and new side by side, `Confirm and send`, and a change log. One listing at a time; no bulk edits.
 - Only fields that differ are sent. A change is live on Etsy right away. Etsy has no check-only request, so the app checks Etsy's documented rules itself: a title of 1 to 140 characters without symbols Etsy refuses, `%`, `:`, `&`, and `+` at most once each, a description that is not empty, and 1 to 13 tags of at most 20 characters. The order of tags does not count as a change.
 - The listing is read again right before sending. If it changed on Etsy in between, nothing is sent and the change needs a new review. After sending it is read once more, and only what it then shows counts as `On Etsy`. The page and the hourly refresh check sent changes again. A send without a clear answer shows `Result unknown` and is never repeated automatically.
@@ -1363,7 +1363,10 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Any signed-in user can prepare changes. Only people under `Who can confirm` can send them. This permission is separate from Amazon's and starts with the people who can confirm ad changes, which is only the operator.
 - Editing needs Etsy's `listings_w` permission. A shop connected before it was requested keeps working for reading listings and importing orders, and changes can be prepared; the listing's page explains that Etsy has to be reconnected once before anything can be sent. The app does not ask for permission to delete listings (`listings_d`).
 - Not offered: Etsy sales and coupons (Etsy's API has none), SKUs (ShipStation and the Amazon matching use them), personalization questions, and creating, renewing, or deleting listings.
-- Assumption to confirm with the first real change: tags are sent as one comma-separated value.
+- Prices: one field for the whole listing, or one for each option (or combination) that sets a price on Etsy, whichever the listing uses. Prices are $0.20 to $50,000. A listing whose prices Etsy does not share, or that are not in US dollars, says so and has no price fields. Which options set the price is changed on Etsy.
+  - Etsy takes prices only together with every option, quantity, SKU, and processing time of the listing, and replaces all of it. So the app reads all of it again right before sending and sends it back unchanged except for the new prices. If an option that is being priced is gone, nothing is sent.
+  - After sending, the app compares everything Etsy has with what was sent. If more than the price is different, the change shows `Not complete` with what differs, and the old inventory is kept with it. A sale in the same moment can cause this for a quantity.
+  - When a change has prices and text, prices are sent first. If Etsy then refuses the text, the change shows `Not complete`.
 - Stored in `etsy_listing_changes` and `etsy_change_confirmers`.
 
 ## Amazon Ads

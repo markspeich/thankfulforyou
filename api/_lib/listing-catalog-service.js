@@ -106,7 +106,7 @@ export function createListingCatalogService({
       }
       const client = createEtsy({ getAccessToken: async () => token });
       const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, ownerAccess: hasListingsScope(connection), signal });
-      await withoutChangeFailure(() => etsyChanges.recordLive({ workspaceId, listings }), undefined, "Etsy");
+      await withoutChangeFailure(() => etsyChanges.recordLive({ workspaceId, listings, client }), undefined, "Etsy");
       const images = new Map();
       for (let start = 0; start < listings.length; start += LISTING_BATCH_SIZE) {
         const listingIds = listings.slice(start, start + LISTING_BATCH_SIZE).map((listing) => String(listing.listing_id));
