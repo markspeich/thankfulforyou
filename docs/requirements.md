@@ -1328,7 +1328,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - Etsy private listings (made for one buyer) are hidden, along with their ShipStation products, including after they sell or end. One stays visible only if it has an Amazon listing or a draft. Etsy stops returning most private listings once they end, so a ShipStation product whose Etsy listing ID Etsy no longer returns in any state is hidden the same way (operator approved December 23, 2026; this also hides regular listings that were deleted). Nothing is hidden as missing when Etsy could not be fully checked. They are not offered in `Match to Etsy`. Order imports are unaffected.
 - When Etsy returns a listing without a SKU, SKUs from that listing's past orders in the sales ledger are used.
 - A listing Etsy sends without a title is kept, and a refused later page keeps the earlier ones; the page warns when Etsy shares fewer listings than it reports.
-- The page lists only active Etsy listings. Sold-out, inactive, and expired ones are read too, only to tell ended listings from ones Etsy no longer has. Reading all of them, with SKUs, needs the `listings_r` permission: without it Etsy shares only the first 100 and no SKUs. A shop connected before this permission was requested sees why and a `Reconnect Etsy` button. After the operator approves on Etsy, they return to Listings and it refreshes by itself. Order imports keep working whether or not they reconnect. Ended Etsy listings show as `Not for sale`.
+- The page lists only active Etsy listings. Sold-out, inactive, and expired ones are read too, only to tell ended listings from ones Etsy no longer has. Reading all of them, with SKUs, needs the `listings_r` permission (editing needs `listings_w` too, see Editing Live Etsy Listings): without it Etsy shares only the first 100 and no SKUs. A shop connected before this permission was requested sees why and a `Reconnect Etsy` button. After the operator approves on Etsy, they return to Listings and it refreshes by itself. Order imports keep working whether or not they reconnect. Ended Etsy listings show as `Not for sale`.
 - Amazon's listing search returns at most 1,000 SKUs. The page warns when the account has more.
 - A listing that Amazon reports as buyable is shown as `For sale`, not as an error.
 - On wide screens the product rows scroll inside the table, so the page header, filters, and column names stay visible (operator, December 23, 2026). On phones the page scrolls, because each product is a card.
@@ -1352,6 +1352,19 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
 - The change log keeps who prepared and confirmed each change, the old and new values, and Amazon's answer. The app reads the listing again after sending, whenever its page opens, and at each hourly refresh, and marks the change `On Amazon` once the new values are there. A send with no clear answer shows `Result unknown` and is never repeated automatically.
 - Listings has a `Changes to confirm` filter, and shows the count on each row.
 - Stored in `amazon_listing_changes` and `amazon_change_confirmers`.
+
+### Editing Live Etsy Listings (Added December 29, 2026)
+
+- The operator approved editing Etsy listings from the app (To-Do item 59), released in four parts: titles, descriptions, and tags; prices; photos; variations. Only the first part is built. The rest of a listing is shown as it is on Etsy.
+- `Edit Etsy listing` under the Etsy status on Listings opens the live listing at `/listings/etsy:<listing number>`. It works like Amazon editing: `Edit listing`, `Review changes` with old and new side by side, `Confirm and send`, and a change log. One listing at a time; no bulk edits.
+- Only fields that differ are sent. A change is live on Etsy right away. Etsy has no check-only request, so the app checks Etsy's documented rules itself: a title of 1 to 140 characters without symbols Etsy refuses, `%`, `:`, `&`, and `+` at most once each, a description that is not empty, and 1 to 13 tags of at most 20 characters. The order of tags does not count as a change.
+- The listing is read again right before sending. If it changed on Etsy in between, nothing is sent and the change needs a new review. After sending it is read once more, and only what it then shows counts as `On Etsy`. The page and the hourly refresh check sent changes again. A send without a clear answer shows `Result unknown` and is never repeated automatically.
+- Etsy has no undo. The change log keeps the old values, and `Change back` prepares them as a new change with its own review.
+- Any signed-in user can prepare changes. Only people under `Who can confirm` can send them. This permission is separate from Amazon's and starts with the people who can confirm ad changes, which is only the operator.
+- Editing needs Etsy's `listings_w` permission. A shop connected before it was requested keeps working for reading listings and importing orders, and changes can be prepared; the listing's page explains that Etsy has to be reconnected once before anything can be sent. The app does not ask for permission to delete listings (`listings_d`).
+- Not offered: Etsy sales and coupons (Etsy's API has none), SKUs (ShipStation and the Amazon matching use them), personalization questions, and creating, renewing, or deleting listings.
+- Assumption to confirm with the first real change: tags are sent as one comma-separated value.
+- Stored in `etsy_listing_changes` and `etsy_change_confirmers`.
 
 ## Amazon Ads
 

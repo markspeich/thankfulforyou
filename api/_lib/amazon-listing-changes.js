@@ -6,6 +6,7 @@ import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
 import { amazonProblemEntries, normalizeAmazonDetail, saleState } from "./listing-catalog.js";
+import { settleSentChanges } from "./listing-change-store.js";
 import { listingError } from "./listing-store.js";
 
 const SENDING_TIMEOUT_MS = 5 * 60_000;
@@ -53,25 +54,14 @@ export function createAmazonListingChangeService({
 
   /** Marks sent changes as applied once the listing shows them. `items` are listings as Amazon returned them. */
   async function recordLive({ workspaceId, items }) {
-    await store.expireSending({ workspaceId, before: new Date(clock().getTime() - SENDING_TIMEOUT_MS).toISOString() });
-    const open = await store.listByStatus({ workspaceId, statuses: ["accepted", "unknown"] });
-    const itemBySku = new Map(items.map((item) => [item.sku, item]));
-    for (const sku of new Set(open.map((change) => change.sku))) {
-      const item = itemBySku.get(sku);
-      if (!item) continue;
-      // A later change to the same field replaces an earlier one, so only the latest can still show.
-      const replaced = new Set();
-      for (const change of await store.listChanges({ workspaceId, sku })) {
-        if (!["accepted", "unknown", "applied"].includes(change.status)) continue;
-        const current = change.changes.filter(({ field }) => !replaced.has(field));
-        for (const { field } of change.changes) replaced.add(field);
-        if (change.status === "applied") continue;
+    await settleSentChanges({
+      store, key: "sku", workspaceId, listings: new Map(items.map((item) => [item.sku, item])), isApplied,
+      sendingBefore: new Date(clock().getTime() - SENDING_TIMEOUT_MS).toISOString(),
+      issuesFor: (item, change) => {
         const attributes = new Set(attributeNames(change.changes));
-        const issues = (Array.isArray(item.issues) ? item.issues : []).filter((issue) => issue?.message && (issue.attributeNames || []).some((name) => attributes.has(name))).map(toIssue);
-        const applied = current.every((entry) => isApplied(item, entry));
-        await store.recordCheck({ workspaceId, id: change.id, status: applied ? "applied" : change.status, issues });
-      }
-    }
+        return (Array.isArray(item.issues) ? item.issues : []).filter((issue) => issue?.message && (issue.attributeNames || []).some((name) => attributes.has(name))).map(toIssue);
+      },
+    });
   }
 
   async function describe({ workspaceId, userId, sku, item }) {
@@ -230,9 +220,9 @@ export function createAmazonListingChangeService({
 }
 
 /** Listing pages keep working when the change log can't be read. */
-export async function withoutChangeFailure(operation, fallback) {
+export async function withoutChangeFailure(operation, fallback, marketplace = "Amazon") {
   try { return await operation(); } catch (error) {
-    console.error("Amazon listing changes unavailable", error?.name || "Error", ...databaseErrorLogArgs(error));
+    console.error(`${marketplace} listing changes unavailable`, error?.name || "Error", ...databaseErrorLogArgs(error));
     return fallback;
   }
 }

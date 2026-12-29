@@ -1,13 +1,15 @@
 import { beginEtsyAuthorization } from "./etsy-api.js";
 import { CUSTOMIZATION_TYPES } from "./customization-types.js";
-import { fetchAmazonListing, fetchDraftCustomization, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
+import { fetchAmazonListing, fetchDraftCustomization, fetchEtsyListing, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
+import { createEtsyListingEditor } from "./etsy-listing-editor.js";
 import { formatSaleDate } from "./amazon-ready-checklist.js";
 import { createListingsWorkspace } from "./listings-workspace.js";
 import { createPhotoViewer, photoButtonMarkup, photoGalleryMarkup } from "./photo-viewer.js";
 import { isAuthenticationError, runAuthenticatedRequest } from "./authenticated-request.js";
 
 const AMAZON_ROUTE_PREFIX = "amazon:";
+const ETSY_ROUTE_PREFIX = "etsy:";
 // The import form used to live here; old bookmarks open the Listings table.
 const RETIRED_DRAFTS_ROUTE = "drafts";
 const ETSY_RETURN_KEY = "listings-etsy-reconnect";
@@ -22,7 +24,7 @@ export const CATALOG_FILTERS = Object.freeze([
   { id: "notOnAmazon", label: "Not on Amazon", test: (row) => !row.amazon && !row.draft && !row.isInactive && !row.isAddOn },
   { id: "drafts", label: "Drafts", test: (row) => !row.amazon && Boolean(row.draft) },
   { id: "attention", label: "Needs attention", test: (row) => row.needsAttention },
-  { id: "confirm", label: "Changes to confirm", test: (row) => Boolean(row.changesToConfirm) },
+  { id: "confirm", label: "Changes to confirm", test: (row) => Boolean(row.changesToConfirm || row.etsyChangesToConfirm) },
   { id: "matching", label: "Needs matching", test: (row) => row.matchState === "needed" },
   { id: "inactive", label: "Not for sale", test: (row) => row.isInactive },
 ]);
@@ -100,6 +102,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   root.innerHTML = `
     <section class="catalog-view catalog-list" data-view="catalog" aria-label="Listings"></section>
     <section class="catalog-view" data-view="amazon" aria-label="Live Amazon listing" hidden></section>
+    <section class="catalog-view" data-view="etsy" aria-label="Live Etsy listing" hidden></section>
     <div class="catalog-draft-view" data-view="draft" hidden><h1 class="catalog-visually-hidden">Amazon draft</h1><div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a><div data-draft-customization></div></div><div data-editor></div></div>`;
   const views = Object.fromEntries([...root.querySelectorAll("[data-view]")].map((node) => [node.dataset.view, node]));
   const editor = createEditor({ root: root.querySelector("[data-editor]"), getAccessToken, onAccessToken, onAuthenticationRequired, onDeleted: showDeletedDraft });
@@ -109,6 +112,8 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   let catalogError = "";
   let listing = null;
   let listingError = "";
+  let etsyListing = null;
+  let etsyListingError = "";
   // The open draft's setting: undefined while loading.
   let draftCustomization;
   let draftCustomizationError = "";
@@ -122,6 +127,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   let catalogVersion = 0; // goes up when an action returns a newer list than one still being read
   let reloading = false; // the round-arrow button is working
 
+  const isEtsyRoute = (id) => typeof id === "string" && id.startsWith(ETSY_ROUTE_PREFIX);
   const isAmazonRoute = (id) => typeof id === "string" && id.startsWith(AMAZON_ROUTE_PREFIX);
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
 
@@ -152,10 +158,11 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
 
   function show() {
     photoViewer.close();
-    const view = !itemId ? "catalog" : isAmazonRoute(itemId) ? "amazon" : "draft";
+    const view = !itemId ? "catalog" : isAmazonRoute(itemId) ? "amazon" : isEtsyRoute(itemId) ? "etsy" : "draft";
     for (const [name, node] of Object.entries(views)) node.hidden = name !== view;
     if (view === "catalog") { renderCatalog(); void loadCatalog(); }
     if (view === "amazon") void loadAmazonListing(itemId.slice(AMAZON_ROUTE_PREFIX.length));
+    if (view === "etsy") void loadEtsyListing(itemId.slice(ETSY_ROUTE_PREFIX.length));
     if (view === "draft") { void editor.open(itemId); void loadDraftCustomization(itemId); }
   }
 
@@ -219,7 +226,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   }
 
   async function reconnectEtsy() {
-    const authorizeUrl = await runAction({ title: "Opening Etsy", description: "Etsy will ask you to let this app read your listings, then bring you back here.", progressLabel: "Opening Etsy...", failure: "Unable to open Etsy.", focus: '[data-action="reconnect-etsy"]' },
+    const authorizeUrl = await runAction({ title: "Opening Etsy", description: "Etsy will ask you to let this app read and edit your listings, then bring you back to Listings.", progressLabel: "Opening Etsy...", failure: "Unable to open Etsy.", focus: '.catalog-view:not([hidden]) :is([data-action="reconnect-etsy"], [data-etsy-action="reconnect"])' },
       (accessToken) => beginEtsyAuthorization({ accessToken, returnTo: "listings" }));
     if (!authorizeUrl) return;
     sessionStorage.setItem(ETSY_RETURN_KEY, "1");
@@ -248,7 +255,9 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       ? `<a href="${escapeHtml(row.etsy.url)}" target="_blank" rel="noopener noreferrer" aria-label="Etsy: ${label}. Opens the Etsy listing in a new tab">${pill(label, row.etsy.forSale ? "good" : "neutral")}</a>`
       : pill(label, "neutral");
     const change = ["saved", "not_on_etsy"].includes(row.matchState) ? `<button type="button" class="catalog-link-button" data-match="${escapeHtml(row.amazon.sku)}">Change match</button>` : "";
-    return status + change;
+    const waiting = row.etsyChangesToConfirm;
+    const edit = row.etsy && (row.etsy.forSale || waiting) ? `<a class="catalog-link-button" href="/listings/${encodeURIComponent(ETSY_ROUTE_PREFIX + row.etsy.listingId)}" data-route="${escapeHtml(ETSY_ROUTE_PREFIX + row.etsy.listingId)}" aria-label="Edit Etsy listing: ${escapeHtml(row.title)}">Edit Etsy listing</a>${waiting ? `<span class="catalog-sku">${waiting === 1 ? "1 change" : `${waiting} changes`} to confirm</span>` : ""}` : "";
+    return status + edit + change;
   }
   function amazonCell(row) {
     if (row.amazon) return `<a href="/listings/${encodeURIComponent(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" data-route="${escapeHtml(AMAZON_ROUTE_PREFIX + row.amazon.sku)}" aria-label="Amazon: ${amazonLabel(row)}. View the live listing">${pill(amazonLabel(row), row.amazon.buyable ? "good" : row.amazon.isVariationParent ? "neutral" : "bad")}</a>${row.changesToConfirm ? `<span class="catalog-sku">${row.changesToConfirm === 1 ? "1 change" : `${row.changesToConfirm} changes`} to confirm</span>` : ""}${TABLE_TYPE_LABELS[row.customizationType] ? `<span class="catalog-sku">${TABLE_TYPE_LABELS[row.customizationType]}</span>` : ""}`;
@@ -385,6 +394,67 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   const amazonEditor = createAmazonListingEditor({ root, view: views.amazon, getListing: () => listing, runAction, reload: reloadAmazonListing, render: () => renderAmazonListing(), dialogs });
   const photoViewer = createPhotoViewer({ root });
 
+  async function loadEtsyListing(listingId) {
+    const requestEpoch = epoch;
+    const current = () => requestEpoch === epoch && itemId === ETSY_ROUTE_PREFIX + listingId;
+    if (etsyListing?.listingId !== listingId) etsyListing = null;
+    etsyEditor.clearMessage();
+    etsyListingError = "";
+    renderEtsyListing();
+    try {
+      const payload = await send((accessToken) => fetchEtsyListing({ listingId, accessToken }));
+      if (!current()) return;
+      etsyListing = payload.listing;
+    } catch (error) {
+      if (!current()) return;
+      if (isAuthenticationError(error)) { onAuthenticationRequired(error.message); return; }
+      etsyListingError = error.message;
+    }
+    renderEtsyListing();
+  }
+  // Reads the open listing again after an edit. Quiet when another dialog is already showing.
+  async function reloadEtsyListing({ quiet = false } = {}) {
+    const openedId = itemId;
+    if (!isEtsyRoute(openedId)) return false;
+    const read = (accessToken) => fetchEtsyListing({ listingId: openedId.slice(ETSY_ROUTE_PREFIX.length), accessToken });
+    const requestEpoch = epoch;
+    const payload = quiet ? await send(read).catch(() => null) : await runAction({ title: "Reading Listing", description: "Reading the live listing from Etsy.", progressLabel: "Reading from Etsy...", failure: "Unable to read the listing.", focus: '[data-etsy-action="start"]' }, read);
+    if (!payload || requestEpoch !== epoch || itemId !== openedId) return false;
+    etsyListing = payload.listing;
+    etsyListingError = "";
+    renderEtsyListing();
+    return true;
+  }
+  const etsyEditor = createEtsyListingEditor({ root, view: views.etsy, getListing: () => etsyListing, runAction, reload: reloadEtsyListing, render: () => renderEtsyListing(), reconnect: reconnectEtsy, dialogs });
+
+  function renderEtsyListing() {
+    const back = '<div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div>';
+    if (!etsyListing) {
+      views.etsy.innerHTML = back + (etsyListingError
+        ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(etsyListingError)}</p></div><button type="button" class="catalog-button" data-action="reload-etsy">Try again</button>`
+        : '<p class="catalog-empty" role="status">Loading the live listing from Etsy...</p>');
+      return;
+    }
+    const live = etsyListing;
+    const isActive = live.state === "active";
+    const section = (title, content) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${content}</section>`;
+    const none = (message) => `<p class="catalog-muted">${message}</p>`;
+    const edit = etsyEditor.parts();
+    const facts = [["Price", live.priceCents == null ? "Not given" : `${live.hasVariations ? "From " : ""}${money(live.priceCents)}`], ["Quantity", live.quantity ?? "Not given"], ["SKU", live.skus.join(", ") || "None"], ["Listing number", live.listingId]];
+    views.etsy.innerHTML = `${back}<header class="catalog-header"><div><p class="eyebrow">${isActive ? "Live on Etsy" : "On Etsy, not for sale"}</p><h1>${escapeHtml(live.title || "Untitled listing")}</h1><p>${pill(isActive ? "For sale" : "Not for sale", isActive ? "good" : "neutral")} Read from Etsy ${escapeHtml(formatTime(live.checkedAt))}.</p></div>
+      <div class="catalog-actions">${edit.actions}<a class="catalog-button" href="${escapeHtml(live.url)}" target="_blank" rel="noopener noreferrer">View on Etsy</a></div></header>
+      ${etsyListingError ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(etsyListingError)}</p></div>` : ""}
+      ${edit.banner}
+      ${edit.form || `<div class="catalog-detail"><div>
+        ${section("Description", live.description ? `<p class="catalog-description">${escapeHtml(live.description)}</p>` : none("None on this listing."))}
+        ${section("Photos", live.images === null ? none("Etsy did not share the photos right now.") : live.images.length ? photoGalleryMarkup(live.images) : none("None on this listing."))}
+        ${edit.history}
+      </div><div>
+        ${section("Tags", live.tags.length ? `<ul>${live.tags.map((tag) => `<li>${escapeHtml(tag)}</li>`).join("")}</ul>` : none("None on this listing."))}
+        ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>${none("Prices, photos, and variations can't be changed here yet. Change them on Etsy.")}`)}
+      </div></div>`}`;
+  }
+
   function renderAmazonListing() {
     const back = '<div class="catalog-back"><a href="/listings" data-route="">Back to Listings</a></div>';
     if (!listing) {
@@ -514,7 +584,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     else if (control.dataset.action === "refresh") void refreshCatalog();
     else if (control.dataset.action === "csv") downloadCsv();
     else if (control.dataset.action === "reconnect-etsy") void reconnectEtsy();
-    else if (control.dataset.action === "reload-amazon") show();
+    else if (["reload-amazon", "reload-etsy"].includes(control.dataset.action)) show();
   });
 
   return {
@@ -524,11 +594,13 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     async refresh() { await Promise.all([catalog && !busy ? loadCatalog() : null, editor.refresh()]); },
     reset() {
       epoch += 1;
-      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null; reloading = false;
+      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; etsyListing = null; etsyListingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null; reloading = false;
       root.querySelector(".catalog-match-dialog")?.remove();
       photoViewer.close();
       amazonEditor.reset();
+      etsyEditor.reset();
       views.amazon.innerHTML = "";
+      views.etsy.innerHTML = "";
       renderCatalog();
       editor.reset();
     },

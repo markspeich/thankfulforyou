@@ -4,7 +4,7 @@ import { updateEtsyTokens } from "./etsy-connection-store.js";
 
 const AUTHORIZE_URL = "https://www.etsy.com/oauth/connect";
 const TOKEN_URL = "https://api.etsy.com/v3/public/oauth/token";
-export const ETSY_SCOPES = "transactions_r shops_r listings_r";
+export const ETSY_SCOPES = "transactions_r shops_r listings_r listings_w";
 export const OAUTH_STATE_MAX_AGE_SECONDS = 900;
 export const ETSY_REQUEST_TIMEOUT_MS = 15000;
 export const REFRESH_TOKEN_LIFETIME_MS = 90 * 86400000;

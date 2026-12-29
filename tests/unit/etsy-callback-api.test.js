@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ open: vi.fn(), key: vi.fn(), validate: vi.fn(), exchange: vi.fn(), save: vi.fn() }));
 vi.mock("../../api/_lib/etsy-token-crypto.js", () => ({ openEtsyOAuthState: mocks.open, readEtsyTokenEncryptionKey: mocks.key }));
-vi.mock("../../api/_lib/etsy-oauth.js", () => ({ ETSY_SCOPES: "transactions_r shops_r listings_r", openEtsyAuthorizationContext: mocks.validate, exchangeEtsyCallback: mocks.exchange }));
+vi.mock("../../api/_lib/etsy-oauth.js", () => ({ ETSY_SCOPES: "transactions_r shops_r listings_r listings_w", openEtsyAuthorizationContext: mocks.validate, exchangeEtsyCallback: mocks.exchange }));
 vi.mock("../../api/_lib/etsy-connection-store.js", () => ({ saveEtsyConnection: mocks.save }));
 import handler from "../../api/etsy-callback.js";
 function response() { return { headers: {}, status(v) { this.statusCode = v; return this; }, setHeader(k, v) { this.headers[k] = v; }, redirect(v) { this.location = v; }, json(v) { this.body = v; } }; }
@@ -13,7 +13,7 @@ describe("Etsy callback API", () => {
     const req = { method: "GET", headers: { cookie: "etsy_oauth=sealed" }, query: { code: "code", state: "state" } };
     let res = response(); await handler(req, res);
     expect(res.location).toBe("/listings?etsy=connected");
-    expect(mocks.save.mock.lastCall[0].scopes).toEqual(["transactions_r", "shops_r", "listings_r"]);
+    expect(mocks.save.mock.lastCall[0].scopes).toEqual(["transactions_r", "shops_r", "listings_r", "listings_w"]);
     vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.exchange.mockRejectedValueOnce(new Error("refused"));
     res = response(); await handler(req, res);

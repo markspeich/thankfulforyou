@@ -1,0 +1,99 @@
+import { expect, test } from "playwright/test";
+
+const TITLE = "Nurse Badge Reel, Personalized Acrylic Name";
+const DESCRIPTION = "A personalized badge reel for nurses.\n\nMade from two layers of laser-cut acrylic.";
+const TAGS = ["badge reel", "nurse gift", "rn badge holder"];
+const change = (values = {}) => ({
+  id: "c1", listingId: "42", revision: 1, status: "ready", issues: [], preparedBy: "assistant@example.com", confirmedBy: null, createdAt: "2026-12-29T16:00:00Z", confirmedAt: null, appliedAt: null,
+  changes: [{ field: "title", label: "Title", kind: "text", before: TITLE, after: "RN Badge Reel" }, { field: "tags", label: "Tags", kind: "list", before: TAGS, after: ["badge reel", "nurse gift", "rn gift"] }], ...values,
+});
+
+async function open(page, path, editing = {}, respond = {}) {
+  const posts = [];
+  const state = { canConfirm: true, reconnect: null, changes: [], fields: [
+    { id: "title", label: "Title", kind: "text", maxLength: 140, maxItems: null, value: TITLE }, { id: "description", label: "Description", kind: "longText", maxLength: 50000, maxItems: null, value: DESCRIPTION },
+    { id: "tags", label: "Tags", kind: "list", maxLength: null, maxItems: 13, maxItemLength: 20, value: TAGS },
+  ], ...editing };
+  await page.addInitScript(() => { window.__TFU_TEST_PRODUCTION_BATCH_ACCESS_TOKEN__ = "test-access-token"; });
+  await page.route("**/api/**", (route) => route.fulfill({ json: {} }));
+  await page.route("**/api/batch-session", (route) => route.fulfill({ json: { workspace: { id: "w" }, batch: { id: "b", workspaceId: "w" } } }));
+  await page.route("**/api/production-batch**", (route) => route.fulfill({ json: { batch: { id: "b", workspaceId: "w" }, orderItems: [] } }));
+  await page.route("**/api/listings**", (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === "POST") { const body = route.request().postDataJSON(); posts.push(body); return respond[body.action](route, state, body); }
+    if (url.searchParams.get("view") === "catalog") {
+      const row = { key: "etsy:42", title: TITLE, sku: "42", otherSkus: [], imageUrl: null, etsy: { listingId: "42", url: "https://www.etsy.com/listing/42", forSale: true }, etsyChangesToConfirm: 1, amazon: null, draft: null, problems: [], suggestions: [], matchState: null, etsyUnitsSold: 4 };
+      return route.fulfill({ json: { rows: [row], etsyListings: [], sources: [{ source: "etsy", fetchedAt: "2026-12-29T16:00:00Z", error: null }], warnings: [] } });
+    }
+    return route.fulfill({ json: { listing: { listingId: "42", url: "https://www.etsy.com/listing/42", title: TITLE, description: DESCRIPTION, tags: TAGS, state: "active", priceCents: 1999, quantity: 25, skus: [], hasVariations: true, images: [], checkedAt: "2026-12-29T18:00:00Z", editing: state } } });
+  });
+  await page.goto(path);
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+  return { posts, state };
+}
+const shot = async (page, testInfo, name) => { await page.waitForTimeout(250); await page.screenshot({ path: testInfo.outputPath(`${name}.png`) }); };
+
+test("an Etsy listing opens from the table, and only edited fields are reviewed and sent", async ({ page }, testInfo) => {
+  const { posts } = await open(page, "/listings", {}, {
+    prepareEtsyChange: (route, state) => { state.changes = [change()]; return route.fulfill({ json: { changeId: "c1" } }); },
+    confirmEtsyChange: (route, state) => { state.changes = [change({ status: "applied", confirmedBy: "mark@example.com", confirmedAt: "2026-12-29T18:00:00Z", appliedAt: "2026-12-29T18:00:01Z" })]; return route.fulfill({ json: { changeId: "c1", status: "applied" } }); },
+  });
+  await expect(page.getByRole("button", { name: "Changes to confirm 1" })).toBeVisible();
+  await shot(page, testInfo, "table");
+  await page.getByRole("link", { name: `Edit Etsy listing: ${TITLE}` }).click();
+  await expect(page).toHaveURL(/\/listings\/etsy(:|%3A)42$/);
+  await expect(page.getByRole("heading", { name: TITLE })).toBeVisible();
+  await shot(page, testInfo, "listing");
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  await expect(page.getByLabel("Title", { exact: true })).toBeFocused();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Nothing has changed yet.");
+  await page.getByLabel("Title", { exact: true }).fill("RN Badge Reel");
+  await expect(page.getByText("13 of 140 characters.")).toBeVisible();
+  await page.getByLabel("Tags", { exact: true }).fill("badge reel\nnurse gift\nrn gift");
+  await shot(page, testInfo, "form");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Send this change to Etsy?" });
+  await expect(dialog.getByRole("button", { name: "Not now" })).toBeFocused();
+  expect(posts).toEqual([{ action: "prepareEtsyChange", etsyListingId: "42", fields: { title: "RN Badge Reel", tags: ["badge reel", "nurse gift", "rn gift"] } }]);
+  await shot(page, testInfo, "review");
+  await dialog.getByRole("button", { name: "Confirm and send" }).click();
+  await expect(page.getByText("The change is on Etsy.")).toBeVisible();
+  expect(posts.at(-1)).toEqual({ action: "confirmEtsyChange", id: "c1", revision: 1, confirmEtsyChange: true });
+  await shot(page, testInfo, "sent");
+  await page.getByRole("button", { name: "Change back" }).click();
+  await expect(page.getByRole("dialog", { name: "Send this change to Etsy?" }).or(page.getByRole("dialog"))).toBeVisible();
+  expect(posts.at(-1)).toEqual({ action: "prepareEtsyChange", etsyListingId: "42", fields: { title: TITLE, tags: TAGS } });
+});
+
+test("a refused change shows Etsy's reason, and a refused edit keeps the form", async ({ page }) => {
+  await open(page, "/listings/etsy%3A42", { changes: [change()] }, {
+    confirmEtsyChange: (route, state) => { state.changes = [change({ status: "failed", issues: [{ message: "Etsy said: Title is bad" }] })]; return route.fulfill({ json: { changeId: "c1", status: "failed" } }); },
+    prepareEtsyChange: (route) => route.fulfill({ status: 422, json: { error: "Title: Etsy allows & only once." } }),
+  });
+  await page.getByRole("button", { name: "Review and confirm" }).click();
+  await page.getByRole("button", { name: "Confirm and send" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Etsy did not accept the change. Etsy said: Title is bad");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).first().click();
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  await page.getByLabel("Title", { exact: true }).fill("A & B & C");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Etsy allows & only once.");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).first().click();
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("A & B & C");
+  await expect(page.locator("[data-etsy-error]")).toHaveText("Title: Etsy allows & only once.");
+});
+
+test("without Etsy's permission or the confirm permission nothing can be sent", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "/listings/etsy%3A42", { changes: [change()], reconnect: "Etsy has not given this app permission to edit listings yet. Reconnect Etsy once and approve it there." });
+  await expect(page.getByRole("button", { name: "Reconnect Etsy" })).toBeVisible();
+  await page.getByRole("button", { name: "Review and confirm" }).click();
+  await expect(page.getByRole("button", { name: "Confirm and send" })).toBeDisabled();
+  await page.getByRole("button", { name: "Not now" }).click();
+  await shot(page, testInfo, "phone");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await open(page, "/listings/etsy%3A42", { changes: [change()], canConfirm: false });
+  await expect(page.getByRole("button", { name: "Discard" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review and confirm" })).toHaveCount(0);
+});

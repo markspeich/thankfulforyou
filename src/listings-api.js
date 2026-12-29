@@ -44,6 +44,12 @@ export async function fetchAmazonListing({ sku, accessToken = null }) {
 export async function fetchAmazonConfirmers({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=amazonConfirmers", { headers: headers(accessToken) }), "Unable to load who can confirm Amazon changes.");
 }
+export async function fetchEtsyListing({ listingId, accessToken = null }) {
+  return responseJson(await fetch(`/api/listings?etsyListing=${encodeURIComponent(listingId)}`, { headers: headers(accessToken) }), "Unable to load the Etsy listing.");
+}
+export async function fetchEtsyConfirmers({ accessToken = null } = {}) {
+  return responseJson(await fetch("/api/listings?view=etsyConfirmers", { headers: headers(accessToken) }), "Unable to load who can confirm Etsy changes.");
+}
 export async function fetchAlerts({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=alerts", { headers: headers(accessToken) }), "Unable to load alerts.");
 }

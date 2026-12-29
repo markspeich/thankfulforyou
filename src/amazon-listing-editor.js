@@ -52,6 +52,18 @@ export function comparison(change) {
 }
 export const issueList = (issues) => (issues.length ? `<ul class="catalog-issues">${issues.map((issue) => `<li>${escapeHtml(issue.message)}</li>`).join("")}</ul>` : "");
 
+/** A dialog with the app's shared look. Closing it returns focus to the button that opened it. */
+export function openEditDialog({ root, view, className = "", title, content, returnFocus }) {
+  root.querySelector(".amazon-edit-dialog")?.remove();
+  root.insertAdjacentHTML("beforeend", `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog ${className}" aria-labelledby="amazon-edit-dialog-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="amazon-edit-dialog-title">${escapeHtml(title)}</h2><button type="button" class="listings-error-dialog-close" data-dialog-cancel aria-label="Close">&#215;</button></header>${content}</form></dialog>`);
+  const dialog = root.querySelector(".amazon-edit-dialog");
+  const close = ({ focus = true } = {}) => { dialog.close(); dialog.remove(); if (focus) view.querySelector(returnFocus)?.focus({ preventScroll: true }); };
+  dialog.querySelectorAll("[data-dialog-cancel]").forEach((button) => button.addEventListener("click", () => close()));
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+  dialog.showModal();
+  return { dialog, close };
+}
+
 /**
  * `runAction` shows the working and error dialogs, `reload` reads the listing again,
  * and `render` draws the page. `getListing` returns the open listing.
@@ -124,17 +136,7 @@ export function createAmazonListingEditor({ root, view, getListing, runAction, r
     };
   }
 
-  // Dialogs use the app's shared look and return focus to the button that opened them.
-  function openDialog(className, title, content, returnFocus) {
-    root.querySelector(".amazon-edit-dialog")?.remove();
-    root.insertAdjacentHTML("beforeend", `<dialog class="listings-error-dialog listings-confirm-dialog amazon-edit-dialog ${className}" aria-labelledby="amazon-edit-dialog-title"><form class="listings-error-dialog-card" method="dialog" novalidate><header><h2 id="amazon-edit-dialog-title">${escapeHtml(title)}</h2><button type="button" class="listings-error-dialog-close" data-dialog-cancel aria-label="Close">&#215;</button></header>${content}</form></dialog>`);
-    const dialog = root.querySelector(".amazon-edit-dialog");
-    const close = ({ focus = true } = {}) => { dialog.close(); dialog.remove(); if (focus) view.querySelector(returnFocus)?.focus({ preventScroll: true }); };
-    dialog.querySelectorAll("[data-dialog-cancel]").forEach((button) => button.addEventListener("click", () => close()));
-    dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
-    dialog.showModal();
-    return { dialog, close };
-  }
+  const openDialog = (className, title, content, returnFocus) => openEditDialog({ root, view, className, title, content, returnFocus });
 
   function openReview(id) {
     const change = findChange(id);

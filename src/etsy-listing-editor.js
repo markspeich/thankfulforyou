@@ -1,0 +1,189 @@
+import { comparison, editedFields, issueList, openEditDialog, toFormValue } from "./amazon-listing-editor.js";
+import { fetchEtsyConfirmers, runCatalogAction } from "./listings-api.js";
+
+// Editing a live Etsy listing: the form, the old and new comparison, Confirm, and the
+// change log. The Listings page owns the listing and shows these parts.
+
+const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const formatTime = (value) => new Date(value).toLocaleString("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+const STATUS = {
+  ready: ["Waiting for Confirm", "draft"], sending: ["Sending", "draft"], accepted: ["Sent, not showing yet", "draft"], applied: ["On Etsy", "good"],
+  incomplete: ["Not complete", "bad"], failed: ["Not accepted", "bad"], unknown: ["Result unknown", "bad"], discarded: ["Discarded", "neutral"],
+};
+const SEND_NOTE = "Nothing is sent to Etsy until the change is confirmed.";
+const HISTORY_FOCUS = '[data-etsy-action="start"]';
+
+/** How much of a field's limit is used, such as "118 of 140 characters". */
+export function limitText(field, value) {
+  if (field.maxItems) return `${value.split("\n").filter((entry) => entry.trim()).length} of ${field.maxItems} tags. Put each tag on its own line, up to ${field.maxItemLength} characters each.`;
+  return field.kind === "text" ? `${value.trim().length} of ${field.maxLength} characters.` : "";
+}
+
+/**
+ * `runAction` shows the working and error dialogs, `reload` reads the listing again, `render` draws the page,
+ * and `reconnect` opens Etsy's permission page. `getListing` returns the open listing.
+ */
+export function createEtsyListingEditor({ root, view, getListing, runAction, reload, render, reconnect, dialogs = {} }) {
+  let edit = null;
+  let error = "";
+  let message = "";
+
+  const editing = () => getListing()?.editing || null;
+  const isOpen = () => Boolean(edit && editing() && edit.listingId === getListing().listingId);
+  const findChange = (id) => editing()?.changes.find((change) => change.id === id) || null;
+
+  function fieldMarkup(field) {
+    const id = `etsy-edit-${field.id}`;
+    const value = edit.values[field.id] ?? toFormValue(field);
+    const rows = { title: 3, description: 18, tags: 13 }[field.id] || 3;
+    return `<div class="amazon-edit-field"><label for="${id}">${escapeHtml(field.label)}</label><textarea id="${id}" rows="${rows}" data-etsy-field="${field.id}" aria-describedby="${id}-note">${escapeHtml(value)}</textarea><p class="catalog-muted" id="${id}-note" data-etsy-limit="${field.id}">${escapeHtml(limitText(field, value))}</p></div>`;
+  }
+  function formMarkup() {
+    const { fields } = editing();
+    const card = (title, list) => `<section class="catalog-card catalog-section"><h2>${title}</h2>${list.map(fieldMarkup).join("")}</section>`;
+    return `<form class="amazon-edit-form" data-etsy-form novalidate>
+      <div class="catalog-detail"><div>${card("Title and description", fields.filter((field) => field.id !== "tags"))}</div><div>${card("Tags", fields.filter((field) => field.id === "tags"))}</div></div>
+      <div class="amazon-edit-actions"><p class="catalog-error" role="alert" data-etsy-error ${error ? "" : "hidden"}>${escapeHtml(error)}</p><p class="catalog-muted">${SEND_NOTE}</p>
+        <button type="button" class="catalog-button" data-etsy-action="cancel">Cancel</button><button type="submit" class="catalog-button is-primary" data-etsy-action="review">Review changes</button></div></form>`;
+  }
+
+  function changeMarkup(change) {
+    const [label, tone] = STATUS[change.status] || [change.status, "neutral"];
+    const people = [`Prepared${change.preparedBy ? ` by ${change.preparedBy}` : ""} ${formatTime(change.createdAt)}`, change.confirmedAt ? `confirmed${change.confirmedBy ? ` by ${change.confirmedBy}` : ""} ${formatTime(change.confirmedAt)}` : "", change.appliedAt ? `seen on Etsy ${formatTime(change.appliedAt)}` : ""].filter(Boolean).join(", ");
+    const button = (action, text, isPrimary = false) => `<button type="button" class="catalog-button${isPrimary ? " is-primary" : ""}" data-etsy-action="${action}" data-change="${change.id}">${text}</button>`;
+    const waiting = change.status === "ready";
+    return `<li class="amazon-change"><p><span class="catalog-pill is-${tone}">${label}</span> <strong>${escapeHtml(change.changes.map((entry) => entry.label).join(", "))}</strong></p><p class="catalog-muted">${escapeHtml(people)}.</p>
+      ${waiting ? `${comparison(change)}${issueList(change.issues)}<div class="catalog-actions">${editing().canConfirm ? button("open-review", "Review and confirm", true) : ""}${button("edit-change", "Edit")}${button("discard", "Discard")}</div>`
+        : `${issueList(change.issues)}<details><summary>Old and new values</summary>${comparison(change)}</details>${change.status === "applied" ? `<div class="catalog-actions">${button("change-back", "Change back")}</div>` : ""}`}</li>`;
+  }
+
+  function parts() {
+    const state = editing();
+    if (!state) return { actions: "", banner: getListing() ? '<div class="catalog-notices" role="alert"><p>Editing is not available right now. Reload this page to try again.</p></div>' : "", form: "", history: "" };
+    const waiting = state.changes.filter((change) => change.status === "ready");
+    const past = state.changes.filter((change) => change.status !== "ready");
+    const inProgress = past.some((change) => ["sending", "accepted", "unknown"].includes(change.status));
+    return {
+      actions: isOpen() ? "" : '<button type="button" class="catalog-button is-primary" data-etsy-action="start">Edit listing</button>',
+      banner: `${state.reconnect ? `<div class="catalog-notices" role="status"><p>${escapeHtml(state.reconnect)} Until then you can prepare changes, but not send them.</p><p><button type="button" class="catalog-button" data-etsy-action="reconnect">Reconnect Etsy</button></p></div>` : ""}<p class="amazon-edit-message" role="status" ${message ? "" : "hidden"}>${escapeHtml(message)}</p>${waiting.length && !isOpen() ? `<section class="catalog-card catalog-section amazon-waiting"><h2>${waiting.length === 1 ? "1 change waiting" : `${waiting.length} changes waiting`}</h2><p class="catalog-muted">${state.canConfirm ? "Nothing here has been sent to Etsy." : "Nothing here has been sent to Etsy. Your sign-in can't confirm changes, so someone who can has to review it."}</p><ul class="amazon-changes">${waiting.map(changeMarkup).join("")}</ul></section>` : ""}`,
+      form: isOpen() ? formMarkup() : "",
+      history: `<section class="catalog-card catalog-section"><h2>Change log</h2>${past.length ? `<ul class="amazon-changes">${past.map(changeMarkup).join("")}</ul>` : '<p class="catalog-muted">No changes have been sent from this app.</p>'}
+        <div class="catalog-actions">${inProgress ? '<button type="button" class="catalog-button" data-etsy-action="check">Check Etsy again</button>' : ""}${state.canConfirm ? '<button type="button" class="catalog-button" data-etsy-action="confirmers">Who can confirm</button>' : ""}</div></section>`,
+    };
+  }
+
+  function openReview(id) {
+    const change = findChange(id);
+    if (!change) return;
+    const isBlocked = Boolean(editing().reconnect);
+    const { dialog, close } = openEditDialog({ root, view, className: "amazon-review-dialog", title: "Send this change to Etsy?", returnFocus: `[data-etsy-action="open-review"][data-change="${id}"]`, content: `<p>Listing ${escapeHtml(change.listingId)}. This changes the live listing right away. Only the fields below are sent.</p>
+      <div class="amazon-review-body">${comparison(change)}</div>${isBlocked ? `<p>${escapeHtml(editing().reconnect)} This change keeps waiting.</p>` : ""}
+      <div class="listings-error-dialog-actions"><button type="button" class="catalog-button" data-dialog-cancel autofocus>Not now</button><button type="button" class="catalog-button" data-dialog-edit>Edit</button><button type="submit" class="catalog-button is-primary" data-dialog-send ${isBlocked ? "disabled" : ""}>Confirm and send</button></div>` });
+    dialog.querySelector("[data-dialog-edit]").addEventListener("click", () => { close({ focus: false }); void editChange(id); });
+    dialog.querySelector("form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (isBlocked) return;
+      close({ focus: false });
+      const result = await runAction({ title: "Sending Change", description: "Reading the listing once more, then sending only the fields you confirmed.", progressLabel: "Sending to Etsy...", failure: "Unable to send the change.", focus: HISTORY_FOCUS, onFailure: () => reload({ quiet: true }) },
+        (accessToken) => runCatalogAction({ action: "confirmEtsyChange", id, revision: change.revision, confirmEtsyChange: true, accessToken }));
+      if (!result) return;
+      await reload({ quiet: true });
+      if (["failed", "unknown"].includes(result.status)) {
+        message = "";
+        dialogs.error?.(new Error(`${result.status === "failed" ? "Etsy did not accept the change." : "It is not clear whether Etsy got this change."} ${(findChange(id)?.issues || []).map((issue) => issue.message).join(" ")}`.trim()), "Unable to send the change.");
+      } else message = result.status === "applied" ? "The change is on Etsy." : "Etsy took the change but does not show it yet. The app checks again every hour.";
+      render();
+    });
+  }
+
+  function showError({ focus = true } = {}) {
+    const node = view.querySelector("[data-etsy-error]");
+    if (!node) return;
+    node.textContent = error;
+    node.hidden = !error;
+    if (focus) view.querySelector('[data-etsy-action="review"]')?.focus();
+  }
+  async function prepare(fields, focus, onFailure = null) {
+    const { listingId } = getListing();
+    const result = await runAction({ title: "Checking Changes", description: `Comparing the new values with the listing on Etsy. ${SEND_NOTE}`, progressLabel: "Reading from Etsy...", failure: "Unable to save the changes.", focus, onFailure },
+      (accessToken) => runCatalogAction({ action: "prepareEtsyChange", etsyListingId: listingId, fields, accessToken }));
+    if (!result) return;
+    edit = null;
+    message = "";
+    if (!await reload()) return;
+    if (editing()?.canConfirm) openReview(result.changeId);
+    else { message = "The change is saved for review. Nothing was sent to Etsy."; render(); }
+  }
+  async function review() {
+    const fields = editedFields(editing().fields, edit.values);
+    if (!Object.keys(fields).length) { error = "Nothing has changed yet."; showError(); return; }
+    error = "";
+    await prepare(fields, '[data-etsy-action="review"]', (failure) => { error = failure.message; showError({ focus: false }); });
+  }
+
+  function start(values = {}) {
+    edit = { listingId: getListing().listingId, values };
+    error = "";
+    message = "";
+    render();
+    view.scrollTop = 0;
+    view.querySelector("[data-etsy-field]")?.focus({ preventScroll: true });
+  }
+  const discard = (id) => runAction({ title: "Discarding Change", description: "Removing this change from the waiting list. Nothing changes on Etsy.", progressLabel: "Saving...", failure: "Unable to discard the change.", focus: HISTORY_FOCUS },
+    (accessToken) => runCatalogAction({ action: "discardEtsyChange", id, accessToken }));
+  // Editing replaces the waiting change, so the old version can't be confirmed by mistake.
+  async function editChange(id) {
+    const change = findChange(id);
+    if (!change || !await discard(id) || !await reload()) return;
+    const fields = new Map(editing().fields.map((field) => [field.id, field]));
+    start(Object.fromEntries(change.changes.filter((entry) => fields.has(entry.field)).map((entry) => [entry.field, toFormValue(fields.get(entry.field), entry.after)])));
+  }
+
+  async function openConfirmers() {
+    const focus = '[data-etsy-action="confirmers"]';
+    const result = await runAction({ title: "Loading Permissions", description: "Reading who can confirm Etsy changes.", progressLabel: "Loading...", failure: "Unable to load permissions.", focus }, (accessToken) => fetchEtsyConfirmers({ accessToken }));
+    if (!result) return;
+    const { dialog } = openEditDialog({ root, view, title: "Who can confirm Etsy changes", returnFocus: focus, content: '<p>Everyone can prepare changes. Only the people ticked here can send them to Etsy.</p><div class="amazon-confirmers"></div><div class="listings-error-dialog-actions"><button type="button" class="catalog-button is-primary" data-dialog-cancel>Done</button></div>' });
+    const list = dialog.querySelector(".amazon-confirmers");
+    const draw = (members) => { list.innerHTML = members.map((member) => `<label><input type="checkbox" value="${escapeHtml(member.userId)}" ${member.canConfirm ? "checked" : ""} ${member.isYou ? "disabled" : ""} /> ${escapeHtml(member.email)}${member.isYou ? " (you)" : ""}</label>`).join(""); };
+    let { members } = result;
+    draw(members);
+    list.addEventListener("change", async (event) => {
+      const memberId = event.target.value;
+      const saved = await runAction({ title: "Saving Permission", description: "Changing who can confirm Etsy changes.", progressLabel: "Saving...", failure: "Unable to save the permission." }, (accessToken) => runCatalogAction({ action: "setEtsyConfirmer", memberId, allowed: event.target.checked, accessToken }));
+      if (saved) members = saved.members;
+      draw(members);
+      list.querySelector(`[value="${CSS.escape(memberId)}"]`)?.focus();
+    });
+  }
+
+  view.addEventListener("input", (event) => {
+    const { etsyField } = event.target.dataset;
+    if (!edit || !etsyField) return;
+    if (error) { error = ""; showError({ focus: false }); }
+    edit.values[etsyField] = event.target.value;
+    view.querySelector(`[data-etsy-limit="${etsyField}"]`).textContent = limitText(editing().fields.find((field) => field.id === etsyField), event.target.value);
+  });
+  view.addEventListener("submit", (event) => { if (event.target.matches("[data-etsy-form]")) { event.preventDefault(); void review(); } });
+  view.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-etsy-action]");
+    if (!button) return;
+    const { etsyAction: action, change: id } = button.dataset;
+    if (action === "start") start();
+    else if (action === "cancel") { edit = null; error = ""; render(); view.querySelector(HISTORY_FOCUS)?.focus(); }
+    else if (action === "open-review") openReview(id);
+    else if (action === "edit-change") void editChange(id);
+    else if (action === "discard") void discard(id).then((result) => result && reload());
+    // The old values go through the same review as any other change.
+    else if (action === "change-back") void prepare(Object.fromEntries(findChange(id).changes.map((entry) => [entry.field, entry.before])), `[data-etsy-action="change-back"][data-change="${id}"]`);
+    else if (action === "confirmers") void openConfirmers();
+    else if (action === "check") void reload();
+    else if (action === "reconnect") void reconnect();
+  });
+
+  return {
+    parts,
+    clearMessage() { message = ""; },
+    reset() { edit = null; error = ""; message = ""; },
+  };
+}

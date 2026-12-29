@@ -11,6 +11,7 @@ import { hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { createListingCatalogService } from "./listing-catalog-service.js";
 import { createAmazonAlertService } from "./amazon-alerts.js";
 import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
+import { createEtsyListingChangeService } from "./etsy-listing-changes.js";
 import { hasAmazonSandboxConfig } from "./amazon-sandbox-client.js";
 import { colorsOf, photoDeletionProblem } from "../../src/amazon-colors.js";
 import { isAttributeName } from "../../src/amazon-product-details.js";
@@ -42,6 +43,7 @@ export function createListingsHandler({
   catalogService = null,
   alertService = null,
   changeService = null,
+  etsyChangeService = null,
 } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -54,6 +56,9 @@ export function createListingsHandler({
       const catalog = () => catalogService || createListingCatalogService();
       const alerts = () => alertService || createAmazonAlertService();
       const changes = () => changeService || createAmazonListingChangeService();
+      const etsyChanges = () => etsyChangeService || createEtsyListingChangeService();
+      if (req.method === "GET" && req.query?.view === "etsyConfirmers") return res.status(200).json(await etsyChanges().listConfirmers({ workspaceId, userId }));
+      if (req.method === "GET" && typeof req.query?.etsyListing === "string") return res.status(200).json({ listing: await etsyChanges().getListing({ workspaceId, userId, listingId: req.query.etsyListing }) });
       if (req.method === "GET" && req.query?.view === "amazonConfirmers") return res.status(200).json(await changes().listConfirmers({ workspaceId, userId }));
       if (req.method === "GET" && req.query?.view === "alerts") return res.status(200).json(await alerts().listAlerts({ workspaceId }));
       if (req.method === "GET" && req.query?.view === "customization") return res.status(200).json(await alerts().getCustomization({ workspaceId, draftId: req.query.draftId }));
@@ -142,6 +147,10 @@ export function createListingsHandler({
       }
       if (payload.action === "discardAmazonChange") return res.status(200).json(await changes().discard({ workspaceId, id: payload.id }));
       if (payload.action === "setAmazonConfirmer") return res.status(200).json(await changes().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));
+      if (payload.action === "prepareEtsyChange") return res.status(200).json(await etsyChanges().prepare({ workspaceId, userId, listingId: payload.etsyListingId, fields: payload.fields }));
+      if (payload.action === "confirmEtsyChange") return res.status(200).json(await etsyChanges().confirm({ workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmEtsyChange }));
+      if (payload.action === "discardEtsyChange") return res.status(200).json(await etsyChanges().discard({ workspaceId, id: payload.id }));
+      if (payload.action === "setEtsyConfirmer") return res.status(200).json(await etsyChanges().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));
       if (payload.action === "dismissAlerts") return res.status(200).json(await alerts().dismiss({ workspaceId, userId, keys: payload.keys }));
       if (payload.action === "saveCustomization") {
         const { draftId, amazonSku, customizationType } = payload;

@@ -2,6 +2,7 @@ import { createAmazonAlertService, createCustomizationLookup } from "./amazon-al
 import { createAmazonListingChangeService, withoutChangeFailure } from "./amazon-listing-changes.js";
 import { createAmazonProductionClient, hasAmazonProductionConfig } from "./amazon-production-client.js";
 import { databaseErrorLogArgs } from "./database-error-log.js";
+import { createEtsyListingChangeService } from "./etsy-listing-changes.js";
 import { createEtsyClient } from "./etsy-client.js";
 import { getEtsyConnection, getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
@@ -50,6 +51,7 @@ export function createListingCatalogService({
   store = createListingCatalogStore(),
   alerts = createAmazonAlertService({ catalogStore: store }),
   changes = createAmazonListingChangeService(),
+  etsyChanges = createEtsyListingChangeService(),
   env = process.env,
   createShipStation = () => createShipStationV1Client(readShipStationV1Config(env)),
   createEtsy = createEtsyClient,
@@ -104,6 +106,7 @@ export function createListingCatalogService({
       }
       const client = createEtsy({ getAccessToken: async () => token });
       const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, ownerAccess: hasListingsScope(connection), signal });
+      await withoutChangeFailure(() => etsyChanges.recordLive({ workspaceId, listings }), undefined, "Etsy");
       const images = new Map();
       for (let start = 0; start < listings.length; start += LISTING_BATCH_SIZE) {
         const listingIds = listings.slice(start, start + LISTING_BATCH_SIZE).map((listing) => String(listing.listing_id));
@@ -146,7 +149,7 @@ export function createListingCatalogService({
   const readers = { shipstation: readShipStation, etsy: readEtsy, amazon: readAmazon };
 
   async function describe({ workspaceId }) {
-    const [snapshots, matches, drafts, connection, settings, waiting] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId }), alerts.listCustomizationSettings({ workspaceId }), withoutChangeFailure(() => changes.countWaiting({ workspaceId }), new Map())]);
+    const [snapshots, matches, drafts, connection, settings, waiting, etsyWaiting] = await Promise.all([store.getSnapshots({ workspaceId }), store.listMatches({ workspaceId }), store.listDrafts({ workspaceId }), getConnectionStatus({ workspaceId }), alerts.listCustomizationSettings({ workspaceId }), withoutChangeFailure(() => changes.countWaiting({ workspaceId }), new Map()), withoutChangeFailure(() => etsyChanges.countWaiting({ workspaceId }), new Map(), "Etsy")]);
     const customization = createCustomizationLookup({ settings, snapshots, drafts, matches });
     const items = (source) => snapshots[source]?.items || [];
     const activeEtsy = items("etsy").filter((listing) => !listing.isEnded);
@@ -154,6 +157,7 @@ export function createListingCatalogService({
     const etsyTotal = snapshots.etsy?.totalAvailable || 0;
     return {
       rows: buildCatalogRows({ products: items("shipstation"), etsyListings: items("etsy"), amazonListings: items("amazon"), drafts, matches, etsyComplete: Boolean(snapshots.etsy?.fetchedAt) && activeEtsy.length >= etsyTotal, now: clock() })
+        .map((row) => (row.etsy ? { ...row, etsyChangesToConfirm: etsyWaiting.get(row.etsy.listingId) || 0 } : row))
         .map((row) => (row.amazon ? { ...row, customizationType: customization.forSku(row.amazon.sku), changesToConfirm: waiting.get(row.amazon.sku) || 0 } : row)),
       etsyListings: activeEtsy.filter((listing) => !listing.isPrivate).map(({ listingId, title, url, skus, priceCents, imageUrl }) => ({ listingId, title, url, skus, priceCents, imageUrl })),
       sources: CATALOG_SOURCES.map((source) => ({ source, fetchedAt: snapshots[source]?.fetchedAt || null, error: snapshots[source]?.error || null })),

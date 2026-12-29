@@ -7,10 +7,16 @@ export class EtsyApiError extends Error {
   // `detail` is for server logs only: which response was rejected and why.
   constructor(code, detail = null) { super("Unable to retrieve Etsy orders."); this.name = "EtsyApiError"; this.code = code; this.category = code; this.detail = detail; }
 }
+/** A change Etsy did not take, or may not have taken (`uncertain`). `reason` is Etsy's own explanation, for the operator. */
+export class EtsyWriteError extends EtsyApiError {
+  constructor(code, { uncertain = false, reason = "", detail = null } = {}) { super(code, detail); this.name = "EtsyWriteError"; this.message = "Unable to change the Etsy listing."; this.uncertain = uncertain; this.reason = reason; }
+}
+async function readRejection(response) {
+  try { return String((await response.json())?.error ?? "").replace(/[^\x20-\x7E]/g, " ").trim(); } catch { return ""; /* Etsy sent no readable error. */ }
+}
 async function rejectedResponseDetail(response) {
-  let message = "";
-  try { message = String((await response.json())?.error ?? ""); } catch { /* Etsy sent no readable error. */ }
-  return `HTTP ${response.status}${message ? `: ${message.replace(/[^\x20-\x7E]/g, " ").slice(0, 200)}` : ""}`;
+  const message = await readRejection(response);
+  return `HTTP ${response.status}${message ? `: ${message.slice(0, 200)}` : ""}`;
 }
 function retryDelay(value, now) { if (typeof value !== "string" || !value.trim()) return 0; const seconds = Number(value); if (Number.isFinite(seconds)) return Math.min(Math.max(seconds * 1000, 0), MAX_RETRY_AFTER_MS); const date = Date.parse(value); return Number.isFinite(date) ? Math.min(Math.max(date - now(), 0), MAX_RETRY_AFTER_MS) : 0; }
 function apiKey(env) { const key = env.ETSY_API_KEY_KEYSTRING, secret = env.ETSY_API_SHARED_SECRET; if (!key || !secret) throw new EtsyApiError("invalid_response"); return `${key}:${secret}`; }
@@ -71,6 +77,20 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
       combined.cleanup();
     }
   }
+  // A change is sent once. When the answer is lost, Etsy may still have made it, so it is never repeated here.
+  async function sendForm(method, path, values, validate) {
+    const token = await getAccessToken().catch(() => { throw new EtsyWriteError("reauthorize"); });
+    let response;
+    try {
+      response = await fetchImpl(`${baseUrl}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "x-api-key": apiKey(env), Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" }, body: new URLSearchParams(values).toString(), signal: createTimeoutSignal(TIMEOUT_MS) });
+    } catch { throw new EtsyWriteError("temporary", { uncertain: true }); }
+    if (!response.ok) {
+      const reason = (await readRejection(response)).slice(0, 500);
+      const code = [401, 403].includes(response.status) ? "reauthorize" : response.status === 429 ? "rate_limited" : response.status >= 500 ? "temporary" : "refused";
+      throw new EtsyWriteError(code, { uncertain: response.status >= 500, reason, detail: `HTTP ${response.status}` });
+    }
+    try { return validate(await response.json()); } catch { throw new EtsyWriteError("invalid_response", { uncertain: true }); }
+  }
   async function* iterateReceiptPages({ shopId, signal, ...filters }) {
     const pageSignatures = new Set(); let offset = 0;
     for (let pageNumber = 0; pageNumber < maxReceiptPages; pageNumber += 1) {
@@ -102,6 +122,8 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
     return results;
   }
   const getListing = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}`, assertListing, signal);
+  /** Changes only the given values. Lists go as comma-separated text, which no tag can contain. */
+  const updateListing = ({ shopId, listingId, values }) => sendForm("PATCH", `/shops/${encodeURIComponent(shopId)}/listings/${encodeURIComponent(listingId)}`, Object.fromEntries(Object.entries(values).map(([name, value]) => [name, Array.isArray(value) ? value.join(",") : value])), assertListing);
   const getListingImages = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/images`, (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertImage); return payload.results; }, signal);
   /** Every combination of a listing's options, each with its values and SKU. */
   const getListingInventory = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/inventory`, (payload) => { assertObject(payload); if (!Array.isArray(payload.products)) throw new EtsyApiError("invalid_response"); return payload.products.filter((product) => product && typeof product === "object" && !product.is_deleted); }, signal);
@@ -141,5 +163,5 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   const listActiveListings = ({ shopId, ownerAccess, signal, maxPages }) => listShopListings({ shopId, ownerAccess, signal, maxPages });
   const listEndedListings = ({ shopId, state, signal }) => listShopListings({ shopId, ownerAccess: true, state, signal });
   const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, getListingImages, getListingInventory, listActiveListings, listEndedListings, getListingsWithImages });
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, getListingInventory, listActiveListings, listEndedListings, getListingsWithImages });
 }

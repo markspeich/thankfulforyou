@@ -25,8 +25,9 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
   const etsyClient = { listActiveListings: vi.fn(async () => ({ listings: etsyListings, total: etsyListings.length })), getListingsWithImages: vi.fn(async () => []), listEndedListings: vi.fn(async () => ({ listings: [], total: 0 })) };
   const markReconnect = vi.fn();
   const changes = { recordLive: vi.fn(async () => {}), countWaiting: vi.fn(async () => new Map([["A", 2]])), describe: vi.fn(async () => ({ canConfirm: true })) };
+  const etsyChanges = { recordLive: vi.fn(async () => {}), countWaiting: vi.fn(async () => new Map([["1", 3]])) };
   const service = createListingCatalogService({
-    store, alerts, changes, markReconnect, amazonConfigured: () => true,
+    store, alerts, changes, etsyChanges, markReconnect, amazonConfigured: () => true,
     getConnectionStatus: async () => ({ status: "connected", scopes: ["listings_r"] }),
     getConnection: async () => ({ status: "connected", scopes: ["listings_r"], etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z" }),
     createShipStation: () => ({ listProducts: async () => [{ productId: "1", sku: "P", name: "P" }] }),
@@ -34,7 +35,7 @@ function setup({ snapshots = {}, etsyListings = [{ listing_id: 1, title: "One", 
     createAmazon: () => ({ searchAll: async () => ({ items: [amazonItem("A")], total: 1 }), read: async () => amazonItem("A") }),
     ...overrides,
   });
-  return { service, store, alerts, changes, etsyClient, markReconnect };
+  return { service, store, alerts, changes, etsyChanges, etsyClient, markReconnect };
 }
 
 describe("listing catalog refresh", () => {
@@ -54,6 +55,18 @@ describe("listing catalog refresh", () => {
     const result = await service.refresh({ workspaceId: "w" });
     expect(store.saveSnapshot.mock.calls.map(([call]) => call.source)).not.toContain("amazon");
     expect(result.sources.find((source) => source.source === "amazon").error).toContain("alerts");
+  });
+  it("counts waiting Etsy changes and settles sent ones, and keeps refreshing when the change log can't be read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { service, etsyChanges } = setup();
+    const { rows } = await service.refresh({ workspaceId: "w" });
+    expect(rows.find((row) => row.etsy?.listingId === "1").etsyChangesToConfirm).toBe(3);
+    expect(etsyChanges.recordLive).toHaveBeenCalledWith({ workspaceId: "w", listings: [expect.objectContaining({ listing_id: 1 })] });
+    etsyChanges.recordLive.mockRejectedValue(new Error("database"));
+    etsyChanges.countWaiting.mockRejectedValue(new Error("database"));
+    const later = await service.refresh({ workspaceId: "w" });
+    expect(later.sources.find((source) => source.source === "etsy").error).toBeNull();
+    expect(later.rows.find((row) => row.etsy?.listingId === "1").etsyChangesToConfirm).toBe(0);
   });
   it("gives each Amazon product its customization type", async () => {
     const { service, alerts } = setup();
