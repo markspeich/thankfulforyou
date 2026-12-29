@@ -442,3 +442,51 @@ export async function deleteSizeGuide(workspaceId, sizeGuideId) {
     throw error;
   }
 }
+
+// Designs using the preset get no preset (on delete set null), which the app shows as
+// the default preset. Its line rules and listing assignments go with it.
+export async function deletePreset(workspaceId, presetId) {
+  const supabase = createSupabaseAdminClient();
+  const { data: presets, error: presetsError } = await supabase
+    .from("presets")
+    .select("id, is_default")
+    .eq("workspace_id", workspaceId)
+    .order("name", { ascending: true });
+
+  if (presetsError) {
+    throw presetsError;
+  }
+
+  const preset = presets.find((row) => row.id === presetId);
+  if (!preset) {
+    return;
+  }
+
+  const replacement = presets.find((row) => row.id !== presetId);
+  if (!replacement) {
+    throw Object.assign(new Error("At least one preset must remain available."), { statusCode: 409, expose: true });
+  }
+
+  const { error } = await supabase
+    .from("presets")
+    .delete()
+    .eq("workspace_id", workspaceId)
+    .eq("id", presetId);
+
+  if (error) {
+    throw error;
+  }
+
+  // Only one preset per workspace can be the default, so this follows the delete.
+  if (preset.is_default) {
+    const { error: defaultError } = await supabase
+      .from("presets")
+      .update({ is_default: true })
+      .eq("workspace_id", workspaceId)
+      .eq("id", replacement.id);
+
+    if (defaultError) {
+      throw defaultError;
+    }
+  }
+}

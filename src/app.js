@@ -46,7 +46,7 @@ import {
   savePresetDefinitionLocally,
   upsertListingAssignment,
 } from "./presets.js";
-import { deleteSizeGuide, savePresetSnapshot as sendPresetSnapshot } from "./preset-api.js";
+import { deletePreset, deleteSizeGuide, savePresetSnapshot as sendPresetSnapshot } from "./preset-api.js";
 import { computeLineMaskMetrics } from "./text-metrics.js";
 import { DEFAULT_TEXT_COLOR, resolveTextColorName } from "./text-color.js";
 import { buildFontCoverageSummary, formatUnsupportedCharacters } from "./font-coverage.js";
@@ -3532,6 +3532,11 @@ async function deletePresetEditorDraft() {
   setPresetEditorStatus(`Deleting ${presetName}...`, "pending");
 
   try {
+    if (!getPresetOptions().some((preset) => preset.id !== presetId)) {
+      throw new Error("At least one preset must remain available.");
+    }
+    // The workspace comes first: if it refuses, the preset and its designs stay as they are.
+    await runProductionBatchRequestWithSessionRefresh((accessToken) => deletePreset(presetId, { accessToken }));
     const result = deletePresetDefinitionLocally(presetId);
     const replacementPresetId = result.snapshot.defaultPresetId;
     migratePresetReferences(presetId, replacementPresetId);
@@ -3543,19 +3548,9 @@ async function deletePresetEditorDraft() {
     renderOrderList();
     persistBatchState();
     render();
-    try {
-      await savePresetSnapshot(result.snapshot);
-      setPresetEditorStatus(`Deleted ${presetName}.`, "success");
-    } catch (error) {
-      setPresetEditorStatus(
-        error instanceof Error
-          ? `Supabase delete failed: ${error.message}`
-          : "Supabase delete failed.",
-        "error",
-      );
-    }
+    setPresetEditorStatus(`Deleted ${presetName}.`, "success");
   } catch (error) {
-    setPresetEditorStatus(error instanceof Error ? error.message : "Unable to delete preset.", "error");
+    setPresetEditorStatus(`Preset was not deleted: ${error instanceof Error ? error.message : "Unknown error."}`, "error");
     updatePresetSaveButtonState();
     if (deletePresetButton) {
       deletePresetButton.disabled = false;

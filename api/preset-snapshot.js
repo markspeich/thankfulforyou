@@ -1,4 +1,4 @@
-import { deleteSizeGuide, loadPresetSnapshot, savePresetSnapshot } from "./_lib/preset-store.js";
+import { deletePreset, deleteSizeGuide, loadPresetSnapshot, savePresetSnapshot } from "./_lib/preset-store.js";
 import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
 
 function readJsonBody(req) {
@@ -54,9 +54,16 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "DELETE") {
+      const presetId = typeof req.query?.presetId === "string" ? req.query.presetId.trim() : "";
+      if (presetId) {
+        await deletePreset(workspaceId, presetId);
+        res.status(200).json({ deletedPresetId: presetId });
+        return;
+      }
+
       const sizeGuideId = typeof req.query?.sizeGuideId === "string" ? req.query.sizeGuideId.trim() : "";
       if (!sizeGuideId) {
-        res.status(400).json({ error: "sizeGuideId is required." });
+        res.status(400).json({ error: "presetId or sizeGuideId is required." });
         return;
       }
 

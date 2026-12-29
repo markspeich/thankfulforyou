@@ -372,10 +372,17 @@ const server = createServer(async (request, response) => {
     if (request.method === "DELETE") {
       const snapshot = presetSnapshots.get(workspaceKey);
       const sizeGuideId = requestUrl.searchParams.get("sizeGuideId");
-      if (snapshot) {
+      const presetId = requestUrl.searchParams.get("presetId");
+      if (snapshot && presetId) {
+        snapshot.presets = (snapshot.presets || []).filter((preset) => preset.id !== presetId);
+        if (snapshot.defaultPresetId === presetId) {
+          snapshot.defaultPresetId = snapshot.presets[0]?.id || "";
+        }
+      }
+      if (snapshot && sizeGuideId) {
         snapshot.sizePresets = (snapshot.sizePresets || []).filter((guide) => guide.id !== sizeGuideId);
       }
-      sendJson(response, 200, { deletedSizeGuideId: sizeGuideId });
+      sendJson(response, 200, { deletedPresetId: presetId, deletedSizeGuideId: sizeGuideId });
       return;
     }
 

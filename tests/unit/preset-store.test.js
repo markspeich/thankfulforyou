@@ -8,6 +8,7 @@ function from(name) {
   const rows = tables[name] ||= new Map();
   const filters = [];
   let deleting = false;
+  let changes = null;
   const query = {
     select: () => query,
     eq: (column, value) => {
@@ -18,6 +19,10 @@ function from(name) {
     order: () => query,
     delete: () => {
       deleting = true;
+      return query;
+    },
+    update: (values) => {
+      changes = values;
       return query;
     },
     insert: async () => ({ error: null }),
@@ -35,6 +40,7 @@ function from(name) {
     then: (resolve) => {
       const data = [...rows.values()].filter((row) => filters.every((matches) => matches(row)));
       if (deleting) data.forEach((row) => rows.delete(row.id));
+      if (changes) data.forEach((row) => rows.set(row.id, { ...row, ...changes }));
       resolve({ data, count: data.length, error: null });
     },
   };
@@ -43,7 +49,7 @@ function from(name) {
 
 vi.mock("../../api/_lib/supabase-admin.js", () => ({ createSupabaseAdminClient: () => ({ from }) }));
 
-const { deleteSizeGuide, loadPresetSnapshot, savePresetSnapshot } = await import("../../api/_lib/preset-store.js");
+const { deletePreset, deleteSizeGuide, loadPresetSnapshot, savePresetSnapshot } = await import("../../api/_lib/preset-store.js");
 
 function guide(id, label, name) {
   const [widthIn, heightIn] = label.split(" x ").map(Number);
@@ -94,4 +100,18 @@ it("deletes an unused size guide and refuses one that presets or designs use", a
 
   const { sizePresets } = (await loadPresetSnapshot(WORKSPACE_ID)).snapshot;
   expect(sizePresets.map((preset) => preset.id)).toEqual(["size-a", "size-b"]);
+});
+
+it("deletes a preset, hands the default to another one and keeps the last preset", async () => {
+  await savePresetSnapshot(WORKSPACE_ID, {
+    ...snapshot([]),
+    presets: [{ id: "preset-a", name: "A" }, { id: "preset-b", name: "B" }],
+  });
+
+  await deletePreset(WORKSPACE_ID, "preset-a");
+
+  const saved = (await loadPresetSnapshot(WORKSPACE_ID)).snapshot;
+  expect(saved.presets.map((preset) => preset.id)).toEqual(["preset-b"]);
+  expect(tables.presets.get("preset-b").is_default).toBe(true);
+  await expect(deletePreset(WORKSPACE_ID, "preset-b")).rejects.toThrow("At least one preset");
 });

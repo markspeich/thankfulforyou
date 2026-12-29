@@ -38,10 +38,14 @@ export async function fetchRemotePresetSnapshot({ accessToken = null } = {}) {
   }
 }
 
-export async function savePresetSnapshot(snapshot, { accessToken = null } = {}) {
+function assertRemoteSnapshotLoaded(action) {
   if (remoteSnapshotLoad === "failed") {
-    throw new Error("Your saved presets and size guides did not load, so nothing was saved. Refresh the app and try again.");
+    throw new Error(`Your saved presets and size guides did not load, so nothing was ${action}. Refresh the app and try again.`);
   }
+}
+
+export async function savePresetSnapshot(snapshot, { accessToken = null } = {}) {
+  assertRemoteSnapshotLoaded("saved");
 
   const response = await fetch(PRESET_SNAPSHOT_URL, {
     method: "PUT",
@@ -56,13 +60,23 @@ export async function savePresetSnapshot(snapshot, { accessToken = null } = {}) 
   return response.json();
 }
 
-export async function deleteSizeGuide(sizeGuideId, { accessToken = null } = {}) {
-  const response = await fetch(`${PRESET_SNAPSHOT_URL}?sizeGuideId=${encodeURIComponent(sizeGuideId)}`, {
+async function deleteFromSnapshot(param, id, accessToken, fallback) {
+  assertRemoteSnapshotLoaded("deleted");
+
+  const response = await fetch(`${PRESET_SNAPSHOT_URL}?${param}=${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: buildHeaders(accessToken, { Accept: "application/json" }),
   });
 
   if (!response.ok) {
-    throw await readError(response, "Unable to delete size guide.");
+    throw await readError(response, fallback);
   }
+}
+
+export function deleteSizeGuide(sizeGuideId, { accessToken = null } = {}) {
+  return deleteFromSnapshot("sizeGuideId", sizeGuideId, accessToken, "Unable to delete size guide.");
+}
+
+export function deletePreset(presetId, { accessToken = null } = {}) {
+  return deleteFromSnapshot("presetId", presetId, accessToken, "Unable to delete preset.");
 }

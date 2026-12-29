@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const loadPresetSnapshotMock = vi.fn();
 const savePresetSnapshotMock = vi.fn();
 const deleteSizeGuideMock = vi.fn();
+const deletePresetMock = vi.fn();
 const resolveAuthMock = vi.fn();
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -10,6 +11,7 @@ vi.mock("../../api/_lib/preset-store.js", () => ({
   loadPresetSnapshot: loadPresetSnapshotMock,
   savePresetSnapshot: savePresetSnapshotMock,
   deleteSizeGuide: deleteSizeGuideMock,
+  deletePreset: deletePresetMock,
 }));
 vi.mock("../../api/_lib/production-batch-auth.js", () => ({ resolveProductionBatchAuth: resolveAuthMock }));
 
@@ -37,6 +39,7 @@ beforeEach(() => {
   loadPresetSnapshotMock.mockReset();
   savePresetSnapshotMock.mockReset();
   deleteSizeGuideMock.mockReset();
+  deletePresetMock.mockReset();
   resolveAuthMock.mockReset().mockResolvedValue({ userId: "user-1", workspaceId: WORKSPACE_ID });
 });
 
@@ -118,6 +121,7 @@ describe("preset snapshot api", () => {
     { method: "GET", query: { workspaceKey: "primary" } },
     { method: "PUT", body: { snapshot: { version: 1, defaultPresetId: "preset-a", presets: [] } } },
     { method: "DELETE", query: { sizeGuideId: "size-a" } },
+    { method: "DELETE", query: { presetId: "preset-a" } },
   ])("refuses $method without a signed-in operator", async (request) => {
     resolveAuthMock.mockRejectedValue(Object.assign(new Error("Authentication required."), { statusCode: 401, expose: true }));
     const { default: handler } = await import("../../api/preset-snapshot.js");
@@ -128,6 +132,18 @@ describe("preset snapshot api", () => {
     expect(response.statusCode).toBe(401);
     expect(loadPresetSnapshotMock).not.toHaveBeenCalled();
     expect(savePresetSnapshotMock).not.toHaveBeenCalled();
+    expect(deleteSizeGuideMock).not.toHaveBeenCalled();
+    expect(deletePresetMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes a preset in the operator's workspace", async () => {
+    const { default: handler } = await import("../../api/preset-snapshot.js");
+    const response = createResponseRecorder();
+
+    await handler({ method: "DELETE", query: { presetId: "preset-a" } }, response);
+
+    expect(response.statusCode).toBe(200);
+    expect(deletePresetMock).toHaveBeenCalledWith(WORKSPACE_ID, "preset-a");
     expect(deleteSizeGuideMock).not.toHaveBeenCalled();
   });
 

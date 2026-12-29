@@ -122,6 +122,13 @@ async function installPresetRoutes(page, options = {}) {
       return;
     }
 
+    if (method === "DELETE") {
+      const presetId = new URL(route.request().url()).searchParams.get("presetId");
+      store.snapshot.presets = store.snapshot.presets.filter((preset) => preset.id !== presetId);
+      await route.fulfill({ json: { deletedPresetId: presetId } });
+      return;
+    }
+
     await route.fulfill({
       status: 405,
       contentType: "application/json; charset=utf-8",
@@ -2386,6 +2393,16 @@ test("deletes a saved preset only after confirmation and migrates active uses aw
   await expect(dialog).not.toBeVisible();
   await expect(page.locator(".preset-library-row.is-selected")).toHaveAttribute("data-preset-id", createdPresetId);
 
+  const refuseDelete = (route) => route.request().method() === "DELETE"
+    ? route.fulfill({ status: 500, json: { error: "Database is unavailable." } })
+    : route.fallback();
+  await page.route("**/api/preset-snapshot**", refuseDelete);
+  await page.getByRole("button", { name: "Delete Preset" }).click();
+  await dialog.locator("#confirmationDialogConfirmButton").click();
+  await expect(page.locator("#presetEditorStatus")).toContainText("Preset was not deleted: Database is unavailable.");
+  await expect(page.locator(".preset-library-row.is-selected")).toHaveAttribute("data-preset-id", createdPresetId);
+  await page.unroute("**/api/preset-snapshot**", refuseDelete);
+
   await page.getByRole("button", { name: "Delete Preset" }).click();
   await expect(dialog).toBeVisible();
   await dialog.locator("#confirmationDialogConfirmButton").click();
@@ -2395,6 +2412,10 @@ test("deletes a saved preset only after confirmation and migrates active uses aw
 
   await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
   await expect(page.locator("#presetInput")).not.toHaveValue(createdPresetId);
+  await expect(page.locator(`#presetInput option[value="${createdPresetId}"]`)).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.locator("#presetInput option").first()).toBeAttached();
   await expect(page.locator(`#presetInput option[value="${createdPresetId}"]`)).toHaveCount(0);
 });
 
