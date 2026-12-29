@@ -73,9 +73,9 @@ it("puts the whole inventory as JSON, once, and allows a third variation", async
   expect(fetchImpl).toHaveBeenCalledTimes(3);
 });
 
-function setup({ inventory = optioned(), changes = [{ field: "price:1=Large", label: "Price: Large", kind: "money", before: 1550, after: 1600 }], status = "ready", put, patch, state: listingState = "active", ...options } = {}) {
+function setup({ inventory = optioned(), changes = [{ field: "price:1=Large", label: "Price: Large", kind: "money", before: 1550, after: 1600 }], status = "ready", put, patch } = {}) {
   const saved = { id: ID, listingId: "42", title: "x", revision: 1, status, changes, issues: [], createdBy: "u", confirmedBy: null };
-  const state = { live: { ...listing, state: listingState }, inventory };
+  const state = { live: listing, inventory };
   const store = {
     getChange: vi.fn(async () => saved), addChange: vi.fn(async () => saved), listChanges: vi.fn(async () => [saved]), listMembers: vi.fn(async () => []), listByStatus: vi.fn(async ({ statuses }) => (statuses.includes(status) ? [saved] : [])),
     expireSending: vi.fn(async () => {}), recordCheck: vi.fn(async () => {}), isConfirmer: vi.fn(async () => true), claimChange: vi.fn(async () => true), reviseChange: vi.fn(async () => true), discardChange: vi.fn(async () => true), finishChange: vi.fn(async () => {}),
@@ -85,7 +85,7 @@ function setup({ inventory = optioned(), changes = [{ field: "price:1=Large", la
     getListing: vi.fn(async () => state.live), getListingImages: vi.fn(async () => []), getInventoryRecord: vi.fn(async () => { if (!state.inventory) throw new Error("none"); return state.inventory; }),
     updateInventory: vi.fn(async (values) => { save(values); await put?.(state); }), updateListing: vi.fn(async ({ values }) => { await patch?.(); state.live = { ...state.live, ...values }; }),
   };
-  const service = createEtsyListingChangeService({ pricesOnDraftsOnly: false, ...options, store, markReconnect: vi.fn(), createClient: () => client, getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z", scopes: ["listings_r", "listings_w"] }) });
+  const service = createEtsyListingChangeService({ store, markReconnect: vi.fn(), createClient: () => client, getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z", scopes: ["listings_r", "listings_w"] }) });
   return { service, store, client, state, confirm: () => service.confirm({ workspaceId: "w", userId: "u", id: ID, revision: 1, confirmed: true }) };
 }
 const both = [{ field: "price:1=Large", label: "Price: Large", kind: "money", before: 1550, after: 1600 }, { field: "title", label: "Title", kind: "text", before: "Badge Reel", after: "RN Reel" }];
@@ -97,14 +97,6 @@ describe("sending Etsy prices", () => {
     expect(client.updateInventory.mock.calls[0][0]).toMatchObject({ listingId: "42", variations: 2, inventory: { products: [{ offerings: [{ price: 10 }] }, {}, { offerings: [{ price: 16 }] }, {}] } });
     expect(client.updateListing).not.toHaveBeenCalled();
     expect(store.finishChange).toHaveBeenCalledWith(expect.objectContaining({ status: "applied", issues: [] }));
-  });
-  it("leaves listings customers can see alone while prices are being tested", async () => {
-    const active = setup({ pricesOnDraftsOnly: true });
-    await expect(active.confirm()).rejects.toThrow("only on draft listings");
-    await expect(active.service.prepare({ workspaceId: "w", userId: "u", listingId: "42", fields: { "price:1=Small": "11" } })).rejects.toThrow("only on draft listings");
-    expect((await active.service.getListing({ workspaceId: "w", userId: "u", listingId: "42" })).editing.priceNote).toContain("only on draft listings");
-    expect(active.client.updateInventory).not.toHaveBeenCalled();
-    expect((await setup({ pricesOnDraftsOnly: true, state: "draft" }).confirm()).status).toBe("applied");
   });
   it("sends nothing when the price moved, the option is gone, or prices can't be read", async () => {
     const moved = optioned(); for (const entry of moved.products.slice(2)) entry.offerings[0].price.amount = 1700;

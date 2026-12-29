@@ -16,7 +16,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDIT_SCOPE = "listings_w";
 const CONFIRM_DENIED = "Your sign-in can prepare Etsy changes but not send them. Ask someone who can confirm Etsy changes to review this one.";
 export const EDIT_RECONNECT = "Etsy has not given this app permission to edit listings yet. Reconnect Etsy once and approve it there.";
-const PRICES_ON_DRAFTS_ONLY = "Changing prices here works only on draft listings while it is being tested. Change this price on Etsy for now.";
 const READ_ERRORS = {
   reauthorize: [409, "Etsy needs to be reconnected."],
   rate_limited: [503, "Etsy is limiting requests. Wait a minute and try again."],
@@ -33,10 +32,7 @@ export function createEtsyListingChangeService({
   markReconnect = markEtsyConnectionReconnectRequired,
   createClient = createEtsyClient,
   clock = () => new Date(),
-  // Until price changes have been tested on a real draft, listings that customers can see are left alone.
-  pricesOnDraftsOnly = true,
 } = {}) {
-  const pricesLocked = (listing) => pricesOnDraftsOnly && listing.state !== "draft";
   async function connect({ workspaceId }) {
     const connection = await getConnection({ workspaceId });
     if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy needs to be reconnected.");
@@ -65,9 +61,7 @@ export function createEtsyListingChangeService({
       return null;
     }
   }
-  async function requireInventory({ client, listing }) {
-    if (pricesLocked(listing)) throw listingError(409, PRICES_ON_DRAFTS_ONLY);
-    const listingId = String(listing.listing_id);
+  async function requireInventory({ client, listingId }) {
     const inventory = await readInventory({ client, listingId });
     if (!inventory) throw listingError(502, "Etsy did not share this listing's prices, so nothing was sent. Try again in a few minutes.");
     return inventory;
@@ -102,7 +96,7 @@ export function createEtsyListingChangeService({
     const [changes, canConfirm, members] = await Promise.all([store.listChanges({ workspaceId, listingId }), store.isConfirmer({ workspaceId, userId }), store.listMembers({ workspaceId })]);
     const emails = new Map(members.map((member) => [member.userId, member.email]));
     return {
-      fields: readEditableFields(listing, inventory), priceNote: pricesLocked(listing) ? PRICES_ON_DRAFTS_ONLY : readPriceFields(inventory).note, canConfirm, reconnect: canEdit ? null : EDIT_RECONNECT,
+      fields: readEditableFields(listing, inventory), priceNote: readPriceFields(inventory).note, canConfirm, reconnect: canEdit ? null : EDIT_RECONNECT,
       changes: changes.map(({ createdBy, confirmedBy, ...change }) => ({ ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null })),
     };
   }
@@ -115,7 +109,7 @@ export function createEtsyListingChangeService({
       const [images, inventory] = await Promise.all([
         // Photos are only shown here, so the page works without them.
         client.getListingImages({ listingId }).catch(() => null),
-        pricesLocked(listing) ? null : readInventory({ client, listingId }),
+        readInventory({ client, listingId }),
       ]);
       const editing = await withoutChangeFailure(() => describe({ workspaceId, userId, listing, inventory, canEdit }), null, "Etsy");
       const values = Object.fromEntries(readEditableFields(listing).map((field) => [field.id, field.value]));
@@ -136,7 +130,7 @@ export function createEtsyListingChangeService({
     async prepare({ workspaceId, userId = null, listingId, fields }) {
       const { client, shopId } = await connect({ workspaceId });
       const listing = await readLive({ workspaceId, client, shopId, listingId });
-      const inventory = Object.keys(fields || {}).some(isPriceField) ? await requireInventory({ client, listing }) : null;
+      const inventory = Object.keys(fields || {}).some(isPriceField) ? await requireInventory({ client, listingId }) : null;
       const changes = buildChanges(listing, fields, inventory);
       if (!changes.length) throw listingError(422, "Etsy already has these values, so there is nothing to change.");
       const title = readEditableFields(listing).find((field) => field.id === "title").value;
@@ -152,7 +146,7 @@ export function createEtsyListingChangeService({
       if (!canEdit) throw listingError(409, `${EDIT_RECONNECT} The change keeps waiting.`);
       const live = await readLive({ workspaceId, client, shopId, listingId });
       // Read last, so what is sent back with the new prices is as fresh as it can be.
-      const inventory = hasPrices(change.changes) ? await requireInventory({ client, listing: live }) : null;
+      const inventory = hasPrices(change.changes) ? await requireInventory({ client, listingId }) : null;
       const rebased = rebaseChanges(live, change.changes, inventory);
       if (!rebased.changes.length) {
         await store.discardChange({ workspaceId, id, issues: [{ code: "ALREADY_SET", message: "Etsy already had these values, so nothing was sent." }] });
