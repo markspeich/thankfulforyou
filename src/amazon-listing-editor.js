@@ -35,10 +35,16 @@ export function editedFields(fields, values) {
   }));
 }
 
+/** Photos in their order, marking the ones that are new, moved, or described differently on the other side. */
+function photoStrip(photos, other) {
+  const same = (photo, index) => other[index] && (photo.id || photo.upload) === (other[index].id || other[index].upload) && photo.alt === other[index].alt;
+  return `<ol class="change-photos">${photos.map((photo, index) => `<li class="${same(photo, index) ? "" : "is-changed"}">${photo.url ? `<img src="${escapeHtml(photo.url)}" alt="" loading="lazy" />` : ""}<span>${index + 1}${photo.alt ? `. ${escapeHtml(photo.alt)}` : ""}</span></li>`).join("")}</ol>`;
+}
 function valueMarkup(change, side) {
   const value = change[side];
   const empty = '<span class="catalog-muted">Not set</span>';
   if (change.kind === "money") return value == null ? empty : `<strong>${money(value)}</strong>`;
+  if (change.kind === "photos") return photoStrip(value, change[side === "after" ? "before" : "after"]);
   if (change.kind === "date") return value ? `<strong>${formatDay(value)}</strong>` : empty;
   if (Array.isArray(value)) {
     const other = change[side === "after" ? "before" : "after"] || [];

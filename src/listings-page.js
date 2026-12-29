@@ -452,7 +452,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
         ${edit.history}
       </div><div>
         ${section("Tags", live.tags.length ? `<ul>${live.tags.map((tag) => `<li>${escapeHtml(tag)}</li>`).join("")}</ul>` : none("None on this listing."))}
-        ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>${none("Photos and variations can't be changed here yet. Change them on Etsy.")}`)}
+        ${section("Price and stock", `<dl class="catalog-facts">${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>${none("Variations can't be changed here yet. Change them on Etsy.")}`)}
       </div></div>`}`;
   }
 

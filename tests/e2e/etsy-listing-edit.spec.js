@@ -129,3 +129,42 @@ test("a listing whose prices can't be changed says why", async ({ page }) => {
   await page.getByRole("button", { name: "Edit listing" }).click();
   await expect(page.getByText("Etsy did not share this listing's prices.")).toBeVisible();
 });
+
+test("photos are added, replaced, moved, described and removed before a review", async ({ page }, testInfo) => {
+  const svg = (color) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="${color}"/></svg>`)}`;
+  const photo = (id, color) => ({ id, url: svg(color), alt: "" });
+  const field = { id: "photos", label: "Photos", kind: "photos", group: "photos", maxLength: null, maxItems: null, value: [photo("1", "teal"), photo("2", "orange"), photo("3", "purple")] };
+  const { posts, state } = await open(page, "/listings/etsy%3A42", {}, {
+    startEtsyPhoto: (route) => route.fulfill({ json: { path: `up/${posts.length}.png`, upload: "/object/upload/sign/x" } }),
+    prepareEtsyChange: (route, current, body) => { current.changes = [change({ changes: [{ field: "photos", label: "Photos", kind: "photos", before: field.value, after: body.fields.photos.map((entry) => ({ ...entry, url: svg("gray") })) }], issues: [{ message: 'A photo you remove is the one shown for "Blue".' }] })]; return route.fulfill({ json: { changeId: "c1" } }); },
+  });
+  state.fields.push(field);
+  await page.route("**/storage/v1/**", (route) => route.fulfill({ json: {} }));
+  await page.reload();
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  const file = (name, mimeType = "image/png") => ({ name, mimeType, buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+  await page.getByLabel("Alt text of photo 1").fill("Teal reel");
+  await page.getByLabel("Position of photo 1").selectOption("1");
+  await expect(page.getByLabel("Position of photo 2")).toBeFocused();
+  await expect(page.getByLabel("Alt text of photo 2")).toHaveValue("Teal reel");
+  await page.getByRole("button", { name: "Remove photo 3" }).click();
+  await page.getByLabel("Replace photo 1").setInputFiles(file("new.png"));
+  await expect(page.getByAltText("Photo 1", { exact: true })).toHaveAttribute("src", /^blob:/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByLabel("Add photos").setInputFiles([file("a.png"), file("b.png")]);
+  await expect(page.getByText("4 of 20 photos.")).toBeVisible();
+  await page.getByLabel("Add photos").setInputFiles(file("c.webp", "image/webp"));
+  await expect(page.locator("[data-etsy-error]")).toHaveText("Add JPEG or PNG photos.");
+  await shot(page, testInfo, "photos");
+  await page.getByRole("button", { name: "Review changes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Send this change to Etsy?" });
+  await expect(dialog).toContainText('shown for "Blue"');
+  await shot(page, testInfo, "photo-review");
+  expect(posts.at(-1).fields).toEqual({ photos: [{ upload: "up/1.png", alt: "" }, { id: "1", alt: "Teal reel" }, { upload: "up/2.png", alt: "" }, { upload: "up/3.png", alt: "" }] });
+  await dialog.getByRole("button", { name: "Not now" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  await page.locator("[data-etsy-photos]").scrollIntoViewIfNeeded();
+  await shot(page, testInfo, "photos-phone");
+});

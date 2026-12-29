@@ -117,7 +117,7 @@ describe("sending Etsy prices", () => {
     const refuse = () => { throw new EtsyWriteError("refused", { reason: "Bad" }); };
     const late = setup({ changes: both, patch: refuse });
     expect((await late.confirm()).status).toBe("incomplete");
-    expect(late.store.finishChange.mock.lastCall[0].issues[0].message).toBe("The prices were changed, but the rest was not. Etsy said: Bad");
+    expect(late.store.finishChange.mock.lastCall[0].issues[0].message).toBe("Only part of this change is on Etsy: prices were changed, at least partly. Check the listing. Etsy said: Bad");
     const early = setup({ changes: both, put: refuse });
     expect((await early.confirm()).status).toBe("failed");
     expect(early.client.updateListing).not.toHaveBeenCalled();

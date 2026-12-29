@@ -148,6 +148,7 @@ export function createListingsHandler({
       if (payload.action === "discardAmazonChange") return res.status(200).json(await changes().discard({ workspaceId, id: payload.id }));
       if (payload.action === "setAmazonConfirmer") return res.status(200).json(await changes().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));
       if (payload.action === "prepareEtsyChange") return res.status(200).json(await etsyChanges().prepare({ workspaceId, userId, listingId: payload.etsyListingId, fields: payload.fields }));
+      if (payload.action === "startEtsyPhoto") return res.status(200).json(await etsyChanges().startPhoto({ workspaceId, listingId: payload.etsyListingId, type: payload.type, size: payload.size }));
       if (payload.action === "confirmEtsyChange") return res.status(200).json(await etsyChanges().confirm({ workspaceId, userId, id: payload.id, revision: payload.revision, confirmed: payload.confirmEtsyChange }));
       if (payload.action === "discardEtsyChange") return res.status(200).json(await etsyChanges().discard({ workspaceId, id: payload.id }));
       if (payload.action === "setEtsyConfirmer") return res.status(200).json(await etsyChanges().setConfirmer({ workspaceId, userId, memberId: payload.memberId, allowed: payload.allowed }));

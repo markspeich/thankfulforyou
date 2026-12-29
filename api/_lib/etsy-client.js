@@ -1,5 +1,6 @@
 const BASE_URL = "https://openapi.etsy.com/v3/application";
 const TIMEOUT_MS = 15000;
+const UPLOAD_TIMEOUT_MS = 45000;
 const MAX_RETRY_AFTER_MS = 30000;
 const MAX_RECEIPT_PAGES = 1000;
 
@@ -79,11 +80,11 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
     }
   }
   // A change is sent once. When the answer is lost, Etsy may still have made it, so it is never repeated here.
-  async function send(method, path, { type, body }, validate) {
+  async function send(method, path, { type, body, timeoutMs = TIMEOUT_MS }, validate) {
     const token = await getAccessToken().catch(() => { throw new EtsyWriteError("reauthorize"); });
     let response;
     try {
-      response = await fetchImpl(`${baseUrl}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "x-api-key": apiKey(env), Accept: "application/json", "Content-Type": type }, body, signal: createTimeoutSignal(TIMEOUT_MS) });
+      response = await fetchImpl(`${baseUrl}${path}`, { method, headers: { Authorization: `Bearer ${token}`, "x-api-key": apiKey(env), Accept: "application/json", ...(type ? { "Content-Type": type } : {}) }, body, signal: createTimeoutSignal(timeoutMs) });
     } catch { throw new EtsyWriteError("temporary", { uncertain: true }); }
     if (!response.ok) {
       const reason = (await readRejection(response)).slice(0, 500);
@@ -94,6 +95,8 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   }
   const sendForm = (method, path, values, validate) => send(method, path, { type: "application/x-www-form-urlencoded; charset=utf-8", body: new URLSearchParams(values).toString() }, validate);
   const sendJson = (method, path, value, validate) => send(method, path, { type: "application/json", body: JSON.stringify(value) }, validate);
+  // The form sets its own content type, with the boundary between its parts.
+  const sendFile = (method, path, body, validate) => send(method, path, { type: null, body, timeoutMs: UPLOAD_TIMEOUT_MS }, validate);
   async function* iterateReceiptPages({ shopId, signal, ...filters }) {
     const pageSignatures = new Set(); let offset = 0;
     for (let pageNumber = 0; pageNumber < maxReceiptPages; pageNumber += 1) {
@@ -128,6 +131,19 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   /** Changes only the given values. Lists go as comma-separated text, which no tag can contain. */
   const updateListing = ({ shopId, listingId, values }) => sendForm("PATCH", `/shops/${encodeURIComponent(shopId)}/listings/${encodeURIComponent(listingId)}`, Object.fromEntries(Object.entries(values).map(([name, value]) => [name, Array.isArray(value) ? value.join(",") : value])), assertListing);
   const getListingImages = ({ listingId, signal }) => request(`/listings/${encodeURIComponent(listingId)}/images`, (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); payload.results.forEach(assertImage); return payload.results; }, signal);
+  /** Adds a new photo (`file`), or puts back or updates one Etsy already has (`imageId`). */
+  const uploadListingImage = ({ shopId, listingId, rank, alt = "", file = null, imageId = null }) => {
+    const form = new FormData();
+    if (file) form.set("image", new Blob([file.bytes], { type: file.mimeType }), `photo.${file.extension}`);
+    else form.set("listing_image_id", String(imageId));
+    form.set("rank", String(rank));
+    form.set("alt_text", alt);
+    return sendFile("POST", `/shops/${encodeURIComponent(shopId)}/listings/${encodeURIComponent(listingId)}/images`, form, (payload) => { assertObject(payload); if (!usableId(payload.listing_image_id)) throw new EtsyApiError("invalid_response"); return payload; });
+  };
+  const linkResults = (payload) => { assertObject(payload); if (!Array.isArray(payload.results)) throw new EtsyApiError("invalid_response"); return payload.results; };
+  /** Which photo is shown for which option. Saving replaces all of these links. */
+  const getVariationImages = ({ shopId, listingId, signal }) => request(`/shops/${encodeURIComponent(shopId)}/listings/${encodeURIComponent(listingId)}/variation-images`, linkResults, signal);
+  const updateVariationImages = ({ shopId, listingId, links }) => sendJson("POST", `/shops/${encodeURIComponent(shopId)}/listings/${encodeURIComponent(listingId)}/variation-images`, { variation_images: links }, linkResults);
   /** Every combination of a listing's options, each with its values and SKU. */
   const getListingInventory = async ({ listingId, signal }) => (await getInventoryRecord({ listingId, signal })).products.filter((product) => product && typeof product === "object" && !product.is_deleted);
   /** The same, as Etsy sends it, with which options set the price, quantity and SKU. */
@@ -170,5 +186,5 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   const listActiveListings = ({ shopId, ownerAccess, signal, maxPages }) => listShopListings({ shopId, ownerAccess, signal, maxPages });
   const listEndedListings = ({ shopId, state, signal }) => listShopListings({ shopId, ownerAccess: true, state, signal });
   const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, getListingInventory, getInventoryRecord, updateInventory, listActiveListings, listEndedListings, getListingsWithImages });
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, uploadListingImage, getVariationImages, updateVariationImages, getListingInventory, getInventoryRecord, updateInventory, listActiveListings, listEndedListings, getListingsWithImages });
 }

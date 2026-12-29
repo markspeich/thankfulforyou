@@ -6513,6 +6513,21 @@ img.database-order-row-thumbnail {
 .amazon-comparison :is(th, td) { padding: 10px; border-top: 1px solid #edf1f5; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .amazon-comparison thead th { border-top: 0; color: var(--muted); font-size: 0.8rem; font-weight: 600; }
 .amazon-comparison th:first-child { width: 22%; }
+.etsy-photos { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.catalog-section .etsy-photos li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: start; margin: 0; }
+.etsy-photos img { display: block; width: 110px; aspect-ratio: 1; box-sizing: border-box; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.etsy-photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.etsy-photos + .etsy-photo-actions { margin-top: 14px; }
+.etsy-photo-actions label:not(.catalog-button) { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; }
+.etsy-photo-actions select { min-height: 40px; padding: 0 10px; border: 1px solid #b9c4cd; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; }
+/* The file input stays reachable by keyboard; its label is the button people see. */
+.etsy-photo-actions label.catalog-button { position: relative; overflow: hidden; padding: 0 16px; }
+.etsy-photo-actions label.catalog-button:focus-within { outline: 2px solid var(--button-focus); outline-offset: 2px; }
+.etsy-photo-actions label.catalog-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.change-photos { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.change-photos li { width: 76px; margin: 0 !important; padding: 4px; border-radius: 8px; font-size: 0.8rem; }
+.change-photos img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; background: #fff; }
+.change-photos span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .amazon-comparison ul { margin: 0; padding-left: 18px; }
 .amazon-comparison li + li { margin-top: 6px; }
 .amazon-comparison td[data-label="After"] :is(.is-changed, .amazon-change-text, strong) { background: #d9f0ec; }

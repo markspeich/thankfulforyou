@@ -46,8 +46,8 @@ export function createListingChangeStore({ changesTable, confirmersTable, key, k
       if (error?.code === "23505") return false;
       return Boolean(check({ data, error }).length);
     },
-    async finishChange({ workspaceId, id, status, issues, ...values }) {
-      check(await table().update({ status, issues, ...extraColumns(values), checked_at: now(), ...(status === "applied" ? { applied_at: now() } : {}) }).eq("workspace_id", workspaceId).eq("id", id));
+    async finishChange({ workspaceId, id, status, issues, changes, ...values }) {
+      check(await table().update({ status, issues, ...(changes ? { changes } : {}), ...extraColumns(values), checked_at: now(), ...(status === "applied" ? { applied_at: now() } : {}) }).eq("workspace_id", workspaceId).eq("id", id));
     },
     async recordCheck({ workspaceId, id, status, issues }) {
       check(await table().update({ status, issues, checked_at: now(), ...(status === "applied" ? { applied_at: now() } : {}) }).eq("workspace_id", workspaceId).eq("id", id).in("status", ["accepted", "unknown"]));

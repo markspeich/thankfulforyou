@@ -1,3 +1,5 @@
+import { sendTodoFile } from "./todo-api.js";
+
 function headers(accessToken, extra = {}) {
   return { Accept: "application/json", ...extra, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
 }
@@ -46,6 +48,12 @@ export async function fetchAmazonConfirmers({ accessToken = null } = {}) {
 }
 export async function fetchEtsyListing({ listingId, accessToken = null }) {
   return responseJson(await fetch(`/api/listings?etsyListing=${encodeURIComponent(listingId)}`, { headers: headers(accessToken) }), "Unable to load the Etsy listing.");
+}
+/** Sends a new photo straight to storage, where it waits until the change is confirmed. Returns its path there. */
+export async function uploadEtsyPhoto({ listingId, file, accessToken = null }) {
+  const { path, upload } = await runCatalogAction({ action: "startEtsyPhoto", etsyListingId: listingId, type: file.type, size: file.size, accessToken });
+  await sendTodoFile({ upload, file });
+  return path;
 }
 export async function fetchEtsyConfirmers({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=etsyConfirmers", { headers: headers(accessToken) }), "Unable to load who can confirm Etsy changes.");

@@ -4,6 +4,8 @@ import { createEtsyClient } from "./etsy-client.js";
 import { getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
 import { createEtsyListingChangeStore } from "./etsy-listing-change-store.js";
 import { buildChanges, isApplied, readEditableFields, rebaseChanges, toListingUpdate } from "./etsy-listing-fields.js";
+import { createEtsyPhotoFiles, etsyPhotoFolder } from "./etsy-photo-files.js";
+import { PHOTOS, hasPhotos, photoWarnings, sendPhotos } from "./etsy-listing-photos.js";
 import { hasPrices, isPriceField, readPriceFields, toInventoryUpdate, unexpectedDifferences, variationCount } from "./etsy-listing-prices.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
 import { normalizeEtsyListing } from "./listing-catalog.js";
@@ -16,6 +18,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDIT_SCOPE = "listings_w";
 const CONFIRM_DENIED = "Your sign-in can prepare Etsy changes but not send them. Ask someone who can confirm Etsy changes to review this one.";
 export const EDIT_RECONNECT = "Etsy has not given this app permission to edit listings yet. Reconnect Etsy once and approve it there.";
+const PHOTOS_ON_DRAFTS_ONLY = "Changing photos here works only on draft listings while it is being tested. Change this listing's photos on Etsy for now.";
 const READ_ERRORS = {
   reauthorize: [409, "Etsy needs to be reconnected."],
   rate_limited: [503, "Etsy is limiting requests. Wait a minute and try again."],
@@ -31,8 +34,13 @@ export function createEtsyListingChangeService({
   refreshAccess = refreshEtsyAuthorization,
   markReconnect = markEtsyConnectionReconnectRequired,
   createClient = createEtsyClient,
+  photoFiles = null,
   clock = () => new Date(),
+  // Until photo changes have been tested on a real draft, listings that customers can see are left alone.
+  photosOnDraftsOnly = true,
 } = {}) {
+  const files = () => (photoFiles ||= createEtsyPhotoFiles());
+  const photosLocked = (listing) => photosOnDraftsOnly && listing.state !== "draft";
   async function connect({ workspaceId }) {
     const connection = await getConnection({ workspaceId });
     if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy needs to be reconnected.");
@@ -66,6 +74,10 @@ export function createEtsyListingChangeService({
     if (!inventory) throw listingError(502, "Etsy did not share this listing's prices, so nothing was sent. Try again in a few minutes.");
     return inventory;
   }
+  async function withPhotos({ client, listing }) {
+    if (photosLocked(listing)) throw listingError(409, PHOTOS_ON_DRAFTS_ONLY);
+    try { return { ...listing, images: await client.getListingImages({ listingId: String(listing.listing_id) }) }; } catch { throw listingError(502, "Etsy did not share this listing's photos, so nothing was sent. Try again in a few minutes."); }
+  }
   async function requireConfirmer({ workspaceId, userId }) {
     if (!await store.isConfirmer({ workspaceId, userId })) throw listingError(403, CONFIRM_DENIED);
   }
@@ -77,16 +89,17 @@ export function createEtsyListingChangeService({
 
   /**
    * Marks sent changes as applied once the listing shows them. `listings` are listings as Etsy returned them, and
-   * `client` reads the prices of the ones that wait for a price to show.
+   * `client` reads the prices and photos of the ones that wait for one to show.
    */
   async function recordLive({ workspaceId, listings, client, inventories = new Map() }) {
-    const known = new Set(listings.map((listing) => String(listing.listing_id)));
+    const known = new Map(listings.map((listing) => [String(listing.listing_id), listing]));
     for (const { listingId, changes } of await store.listByStatus({ workspaceId, statuses: ["accepted", "unknown", "sending"] })) {
       if (client && hasPrices(changes) && known.has(listingId) && !inventories.has(listingId)) inventories.set(listingId, await readInventory({ client, listingId }));
+      if (client && hasPhotos(changes) && known.has(listingId)) known.set(listingId, { ...known.get(listingId), images: await client.getListingImages({ listingId }).catch(() => null) });
     }
     return settleSentChanges({
       store, key: "listingId", workspaceId, isApplied: (listing, entry) => isApplied(listing, entry, inventories.get(String(listing.listing_id))), issuesFor: (_listing, change) => change.issues,
-      listings: new Map(listings.map((listing) => [String(listing.listing_id), listing])), sendingBefore: new Date(clock().getTime() - SENDING_TIMEOUT_MS).toISOString(),
+      listings: known, sendingBefore: new Date(clock().getTime() - SENDING_TIMEOUT_MS).toISOString(),
     });
   }
 
@@ -94,10 +107,14 @@ export function createEtsyListingChangeService({
     const listingId = String(listing.listing_id);
     await recordLive({ workspaceId, listings: [listing], inventories: new Map([[listingId, inventory]]) });
     const [changes, canConfirm, members] = await Promise.all([store.listChanges({ workspaceId, listingId }), store.isConfirmer({ workspaceId, userId }), store.listMembers({ workspaceId })]);
+    // New photos are private files until Etsy has them, so each needs a link to be shown.
+    const showPhotos = async (entry) => (entry.kind === PHOTOS.kind ? { ...entry, after: await Promise.all(entry.after.map(async (photo) => (photo.upload ? { ...photo, url: await files().link(photo.upload) } : photo))) } : entry);
+    const shown = await Promise.all(changes.map(async (change) => ({ ...change, changes: await Promise.all(change.changes.map(showPhotos)) })));
+    const locked = photosLocked(listing);
     const emails = new Map(members.map((member) => [member.userId, member.email]));
     return {
-      fields: readEditableFields(listing, inventory), priceNote: readPriceFields(inventory).note, canConfirm, reconnect: canEdit ? null : EDIT_RECONNECT,
-      changes: changes.map(({ createdBy, confirmedBy, ...change }) => ({ ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null })),
+      fields: readEditableFields(locked ? { ...listing, images: null } : listing, inventory), photoNote: locked ? PHOTOS_ON_DRAFTS_ONLY : listing.images ? null : "Etsy did not share this listing's photos, so they can't be changed here right now.", priceNote: readPriceFields(inventory).note, canConfirm, reconnect: canEdit ? null : EDIT_RECONNECT,
+      changes: shown.map(({ createdBy, confirmedBy, ...change }) => ({ ...change, preparedBy: emails.get(createdBy) || null, confirmedBy: emails.get(confirmedBy) || null })),
     };
   }
 
@@ -111,8 +128,8 @@ export function createEtsyListingChangeService({
         client.getListingImages({ listingId }).catch(() => null),
         readInventory({ client, listingId }),
       ]);
-      const editing = await withoutChangeFailure(() => describe({ workspaceId, userId, listing, inventory, canEdit }), null, "Etsy");
-      const values = Object.fromEntries(readEditableFields(listing).map((field) => [field.id, field.value]));
+      const editing = await withoutChangeFailure(() => describe({ workspaceId, userId, listing: { ...listing, images }, inventory, canEdit }), null, "Etsy");
+      const values = Object.fromEntries(readEditableFields({ ...listing, images: null }).map((field) => [field.id, field.value]));
       const { priceCents, quantity, skus, url } = normalizeEtsyListing(listing);
       return {
         listingId, url, ...values, state: listing.state || null, priceCents, quantity, skus, hasVariations: listing.has_variations === true,
@@ -129,12 +146,21 @@ export function createEtsyListingChangeService({
     /** Saves a change for a confirmer. Etsy has nothing to check it with, so only the app's own rules apply. */
     async prepare({ workspaceId, userId = null, listingId, fields }) {
       const { client, shopId } = await connect({ workspaceId });
-      const listing = await readLive({ workspaceId, client, shopId, listingId });
+      let listing = await readLive({ workspaceId, client, shopId, listingId });
+      const knownPhotos = new Map();
+      if (Object.hasOwn(fields || {}, PHOTOS.id)) {
+        listing = await withPhotos({ client, listing });
+        // Etsy keeps removed photos, so any photo in this listing's change log can be put back.
+        for (const change of await store.listChanges({ workspaceId, listingId })) for (const entry of change.changes) if (entry.kind === PHOTOS.kind) for (const photo of [...entry.before, ...entry.after]) if (photo.id) knownPhotos.set(photo.id, photo);
+      }
       const inventory = Object.keys(fields || {}).some(isPriceField) ? await requireInventory({ client, listingId }) : null;
-      const changes = buildChanges(listing, fields, inventory);
+      const changes = buildChanges(listing, fields, inventory, { knownPhotos, uploadFolder: etsyPhotoFolder({ workspaceId, listingId }) });
       if (!changes.length) throw listingError(422, "Etsy already has these values, so there is nothing to change.");
+      const photos = changes.find((change) => change.kind === PHOTOS.kind);
+      for (const photo of photos?.after || []) if (photo.upload) await files().read(photo.upload);
+      const issues = photos ? photoWarnings(await client.getVariationImages({ shopId, listingId }).catch(() => []), photos.before, photos.after) : [];
       const title = readEditableFields(listing).find((field) => field.id === "title").value;
-      return { changeId: (await store.addChange({ workspaceId, userId, listingId, title, changes, issues: [] })).id };
+      return { changeId: (await store.addChange({ workspaceId, userId, listingId, title, changes, issues })).id };
     },
     async confirm({ workspaceId, userId, id, revision, confirmed }) {
       if (confirmed !== true) throw listingError(400, "Confirm this change before it is sent to Etsy.");
@@ -144,7 +170,8 @@ export function createEtsyListingChangeService({
       const { listingId } = change;
       const { client, shopId, canEdit } = await connect({ workspaceId });
       if (!canEdit) throw listingError(409, `${EDIT_RECONNECT} The change keeps waiting.`);
-      const live = await readLive({ workspaceId, client, shopId, listingId });
+      let live = await readLive({ workspaceId, client, shopId, listingId });
+      if (hasPhotos(change.changes)) live = await withPhotos({ client, listing: live });
       // Read last, so what is sent back with the new prices is as fresh as it can be.
       const inventory = hasPrices(change.changes) ? await requireInventory({ client, listingId }) : null;
       const rebased = rebaseChanges(live, change.changes, inventory);
@@ -159,16 +186,24 @@ export function createEtsyListingChangeService({
       if (!await store.claimChange({ workspaceId, id, revision, userId })) throw listingError(409, "This change was already sent, or another change to this listing is being sent. Reload the listing.");
       let status = "failed";
       let issues = [];
-      let pricesSent = false;
+      // The parts Etsy has already taken, for when a later one fails.
+      const taken = new Set();
+      let changes = change.changes;
       try {
         const sent = inventory && toInventoryUpdate(inventory, change.changes);
         const values = toListingUpdate(change.changes);
-        // Prices go first: Etsy refuses them more often, and then nothing else has changed yet.
-        if (sent) { await client.updateInventory({ listingId, inventory: sent, variations: variationCount(inventory) }); pricesSent = true; }
+        // Prices go first: when Etsy refuses them, nothing else has changed yet.
+        if (sent) { await client.updateInventory({ listingId, inventory: sent, variations: variationCount(inventory) }); taken.add("prices"); }
+        const photos = changes.find((entry) => entry.kind === PHOTOS.kind);
+        if (photos) {
+          const after = await sendPhotos({ client, shopId, listingId, before: photos.before, after: photos.after, download: (path) => files().read(path), onProgress: () => taken.add("photos") });
+          // From here on the new photos are known by the numbers Etsy gave them.
+          changes = changes.map((entry) => (entry === photos ? { ...entry, after } : entry));
+        }
         if (Object.keys(values).length) await client.updateListing({ shopId, listingId, values });
         // What counts is what the listing shows afterward, not what the answer to the update says.
-        const [after, inventoryAfter] = await Promise.all([client.getListing({ listingId }).catch(() => null), sent ? readInventory({ client, listingId }) : null]);
-        status = after && change.changes.every((entry) => isApplied(after, entry, inventoryAfter)) ? "applied" : "accepted";
+        const [after, inventoryAfter, images] = await Promise.all([client.getListing({ listingId }).catch(() => null), sent ? readInventory({ client, listingId }) : null, photos ? client.getListingImages({ listingId }).catch(() => null) : null]);
+        status = after && changes.every((entry) => isApplied({ ...after, images }, entry, inventoryAfter)) ? "applied" : "accepted";
         const differences = inventoryAfter ? unexpectedDifferences(sent, inventoryAfter, { ignorePrices: status !== "applied" }) : [];
         if (differences.length) {
           status = "incomplete";
@@ -177,15 +212,23 @@ export function createEtsyListingChangeService({
         }
       } catch (error) {
         console.error("Etsy listing update failed", error?.code || error?.name || "Error", error?.detail || "", error?.reason || "");
-        status = error?.uncertain === false ? "failed" : "unknown";
+        status = error?.uncertain === false || error?.expose ? "failed" : "unknown";
         issues = [{ code: "REQUEST_FAILED", message: status === "unknown" ? "Etsy did not answer clearly. Check the listing before sending this again." : WRITE_ERRORS[error.code] || (error.reason ? `Etsy said: ${error.reason}` : "Etsy gave no reason.") }];
-        if (pricesSent && status === "failed") {
-          status = "incomplete";
-          issues[0].message = `The prices were changed, but the rest was not. ${issues[0].message}`;
+        if (error?.statusCode && error.expose) issues[0].message = error.message;
+        if (taken.size) {
+          status = status === "failed" ? "incomplete" : status;
+          issues[0].message = `Only part of this change is on Etsy: ${[...taken].join(" and ")} were changed, at least partly. Check the listing. ${issues[0].message}`;
         }
       }
-      await store.finishChange({ workspaceId, id, status, issues });
+      await store.finishChange({ workspaceId, id, status, issues, ...(changes === change.changes ? {} : { changes }) });
+      const uploads = change.changes.flatMap((entry) => (entry.kind === PHOTOS.kind ? entry.after.flatMap((photo) => photo.upload || []) : []));
+      if (status === "applied" && uploads.length) await files().remove(uploads).catch((error) => console.warn("Etsy photo files not removed", error?.name || "Error"));
       return { changeId: id, status };
+    },
+    /** A one-time link for the browser to upload a new photo. It is sent to Etsy only with a confirmed change. */
+    async startPhoto({ workspaceId, listingId, type, size }) {
+      if (typeof listingId !== "string" || !/^\d{1,20}$/.test(listingId)) throw listingError(400, "Choose an Etsy listing.");
+      return files().start({ workspaceId, listingId, type, size });
     },
     async discard({ workspaceId, id }) {
       await getChange({ workspaceId, id });
