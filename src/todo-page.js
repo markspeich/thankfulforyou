@@ -25,13 +25,12 @@ export const needsMe = (item, me) => item.ownerId === me.id && item.status !== "
 export function sortTodoItems(items) {
   return [...items].sort((a, b) => (a.status === "done" && b.status === "done" ? String(b.doneAt).localeCompare(String(a.doneAt)) : PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.number - b.number));
 }
-/** Graphic Design also shows open work of another type while the Graphic Designer has it, such as a picture for a listing. */
-export const isOfType = (item, type, people = []) => item.type === type
-  || (type === "new_design" && item.status !== "done" && people.some((person) => person.id === item.ownerId && person.handlesType === type));
-export function filterTodoItems(items, { filter, search, me, people }) {
+/** Nobody picked means everyone, and no status picked means any status. */
+const isPicked = (picks, value) => !picks.size || picks.has(value);
+export function filterTodoItems(items, { owners = new Set(), statuses = new Set(), search = "" }) {
   const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return items.filter((item) => {
-    if (filter === "mine" ? !needsMe(item, me) : filter !== "all" && !isOfType(item, filter, people)) return false;
+    if (!isPicked(owners, item.ownerId) || !isPicked(statuses, item.status)) return false;
     const haystack = `#${item.number} ${item.title} ${item.details}`.toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
@@ -57,7 +56,6 @@ export function namePastedFiles(files, takenNames = []) {
     return new File([file], `Screenshot ${number}.${ending}`, { type: file.type, lastModified: file.lastModified });
   });
 }
-const TYPE_FILTERS = { new_design: "Graphic Design", app_change: "App changes", general_task: "General Tasks", marketing: "Marketing", other: "Other" };
 const CLOSED_PILL = '<span class="catalog-pill is-neutral">Closed, not needed</span>';
 const blankDraft = () => ({ title: "", details: "", type: "new_design", priority: "normal", files: [] });
 
@@ -75,7 +73,8 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   let details = new Map();
   let unchecked = new Set(); // items whose saved comments and files were not read again since they were opened
   let detailRead = 0; // the newest read of an open item; older ones are dropped
-  let filter = "all";
+  const picks = { owners: new Set(), statuses: new Set() };
+  let openMenu = null; // The filter dropdown that is open, if any
   let search = "";
   let view = readView();
   let draft = null; // the open Add item form
@@ -351,7 +350,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       draft = null;
       forgetPreviews(files);
       applyDetail(item);
-      filter = "all"; search = "";
+      clearPicks(); search = "";
       select(item.number, { focus: false });
       try { await uploadAll(request, requestEpoch, item.id, files); } catch (failure) {
         if (isAuthenticationError(failure)) throw failure;
@@ -486,20 +485,38 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       ${planMarkup(item)}${check}${body}</article>`;
   }
 
+  function clearPicks() { picks.owners.clear(); picks.statuses.clear(); openMenu = null; }
+  /** Two dropdowns with checkboxes. Each count follows what is picked in the other one, and leaves out done items unless Done is picked. */
+  function filterMenus() {
+    const labels = todoStatusLabels(data);
+    const count = (choice) => {
+      const chosen = { ...picks, ...choice };
+      return filterTodoItems(data.items, chosen).filter((item) => chosen.statuses.size || item.status !== "done").length;
+    };
+    const menu = (key, name, all, many, choices) => {
+      const names = choices.filter(({ id }) => picks[key].has(id)).map(({ label }) => label);
+      const box = (id, text, amount, checked) => `<label><input type="checkbox" id="todoPick-${key}-${escapeHtml(id || "all")}" data-todo-pick="${key}" value="${escapeHtml(id)}"${checked ? " checked" : ""}><span>${escapeHtml(text)} <span class="todo-pick-count">${amount}</span></span></label>`;
+      return `<details class="ads-campaign-menu todo-filter${names.length ? " is-picked" : ""}" data-todo-menu="${key}"${openMenu === key ? " open" : ""}><summary class="catalog-button" id="todoMenu-${key}"><span><span class="catalog-visually-hidden">${name}: </span>${escapeHtml(!names.length ? all : names.length > 2 ? `${names.length} ${many}` : names.join(", "))}</span></summary>
+          <div class="ads-campaign-list" role="group" aria-label="${name}">${box("", all, count({ [key]: new Set() }), !names.length)}${choices.map(({ id, label, note = "" }) => box(id, `${label}${note}`, count({ [key]: new Set([id]) }), picks[key].has(id))).join("")}</div></details>`;
+    };
+    return menu("owners", "Who has it", "Everyone", "people", data.people.map(({ id, name }) => ({ id, label: name, note: id === data.me.id ? " (you)" : "" })))
+      + menu("statuses", "Status", "Any status", "statuses", STATUS_ORDER.map((id) => ({ id, label: labels[id] })));
+  }
+
   function listMarkup() {
     const labels = todoStatusLabels(data);
     const heading = (status, count) => {
       const title = `<h2>${escapeHtml(labels[status])} <span>${count}</span></h2>`;
-      if (status !== "done" || !count) return title;
+      if (status !== "done" || !count || picks.statuses.has("done")) return title;
       const label = showDone ? "Hide" : "Show";
       return `<div class="todo-done-heading">${title}<button type="button" class="catalog-link-button" id="todoDoneToggle" data-todo-action="toggle-done" aria-expanded="${showDone}" aria-label="${label} done items">${label}</button></div>`;
     };
-    const entries = (status, items, markup) => (status === "done" && !showDone ? "" : `<ul>${items.map(markup).join("")}</ul>`);
-    const shown = sortTodoItems(filterTodoItems(data.items, { filter, search, me: data.me, people: data.people }));
+    const entries = (status, items, markup) => (status === "done" && !showDone && !picks.statuses.has("done") ? "" : `<ul>${items.map(markup).join("")}</ul>`);
+    const shown = sortTodoItems(filterTodoItems(data.items, { ...picks, search }));
     if (!data.items.length) return '<p class="catalog-empty">Nothing here yet. Choose Add item to start the list.</p>';
     if (!shown.length) return '<p class="catalog-empty">No items match.</p>';
-    if (view === "board") return `<div class="todo-board" tabindex="0" role="group" aria-label="Board">${STATUS_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return `<section>${heading(status, items.length)}${entries(status, items, card)}</section>`; }).join("")}</div>`;
-    const nothingOpen = shown.some((item) => item.status !== "done") ? "" : `<p class="catalog-empty">${search.trim() ? "No open items match." : `Nothing open${TYPE_FILTERS[filter] ? ` in ${TYPE_FILTERS[filter]}` : ""}.`}</p>`;
+    if (view === "board") return `<div class="todo-board" tabindex="0" role="group" aria-label="Board">${STATUS_ORDER.filter((status) => isPicked(picks.statuses, status)).map((status) => { const items = shown.filter((item) => item.status === status); return `<section>${heading(status, items.length)}${entries(status, items, card)}</section>`; }).join("")}</div>`;
+    const nothingOpen = picks.statuses.has("done") || shown.some((item) => item.status !== "done") ? "" : `<p class="catalog-empty">${search.trim() || picks.owners.size ? "No open items match." : "Nothing open."}</p>`;
     return nothingOpen + LIST_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return items.length ? `<section class="todo-group">${heading(status, items.length)}${entries(status, items, row)}</section>` : ""; }).join("");
   }
 
@@ -510,13 +527,10 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const focusId = focused?.id;
     const range = focused && "selectionStart" in focused && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
     const scrolls = [".todo-view", ".todo-board"].map((name) => { const node = root.querySelector(name); return [name, node?.scrollTop || 0, node?.scrollLeft || 0]; });
-    const open = data ? data.items.filter((item) => item.status !== "done") : []; // The counts leave out done items, which start hidden
-    const filters = data ? [["all", "All", open.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries(TYPE_FILTERS).map(([id, label]) => [id, label, open.filter((item) => isOfType(item, id, data.people)).length])] : [];
     root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><div class="todo-title"><h1 tabindex="-1">To-Do</h1>${refreshButton()}</div><p>Graphic design, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
       ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}${data ? " What you see below may be out of date." : ""}</p><p>${button("reload", "Try again", "", `id="todoReload"${refreshing ? " disabled" : ""}`)}</p></div>` : ""}
       ${!data ? (error ? "" : '<p class="catalog-empty" role="status">Loading the To-Do list...</p>') : `${draft ? addForm() : ""}
-      <div class="todo-toolbar"><div class="catalog-filters">${filters.map(([id, label, count]) => `<button type="button" id="todoFilter-${id}" data-todo-filter="${id}" aria-pressed="${filter === id}">${label} ${count}</button>`).join("")}</div>
-        <select id="todoFilterChoice" class="todo-filter-choice" data-todo-filter-choice aria-label="Show">${options(filters.map(([id, label, count]) => [id, `${label} ${count}`]), filter)}</select>
+      <div class="todo-toolbar">${filterMenus()}
         <label><span class="catalog-visually-hidden">Search the list</span><input id="todoSearch" type="search" placeholder="Search" data-todo-search value="${escapeHtml(search)}"></label>
         <div class="catalog-filters todo-views" role="group" aria-label="View">${[["list", "List"], ["board", "Board"]].map(([id, label]) => `<button type="button" id="todoView-${id}" data-todo-view="${id}" aria-pressed="${view === id}">${label}</button>`).join("")}</div></div>
       <div class="todo-layout"><div class="todo-list">${listMarkup()}</div>${selected != null ? detailMarkup() : ""}</div>`}</div>`;
@@ -567,10 +581,9 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     }
     const target = event.target.closest("button");
     if (!target || busy) return;
-    const { todoAction, todoOpen, todoFilter, todoView } = target.dataset;
+    const { todoAction, todoOpen, todoView } = target.dataset;
     if (todoAction) actions[todoAction](target.dataset);
     else if (todoOpen) select(Number(todoOpen));
-    else if (todoFilter) { filter = todoFilter; render(); }
     else if (todoView) { view = todoView; try { localStorage.setItem(VIEW_KEY, view); } catch { /* The choice just is not remembered. */ } render(); }
   });
   root.addEventListener("input", (event) => {
@@ -585,7 +598,11 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
   root.addEventListener("change", (event) => {
     const { target } = event;
     if (target.dataset.attachFiles !== undefined) attach(target.form.dataset.todoForm, [...target.files]);
-    else if (target.dataset.todoFilterChoice !== undefined) { filter = target.value; render(); }
+    else if (target.dataset.todoPick) {
+      const chosen = picks[target.dataset.todoPick];
+      if (!target.value) chosen.clear(); else if (target.checked) chosen.add(target.value); else chosen.delete(target.value);
+      render();
+    }
     else if (target.dataset.todoFiles !== undefined) addFiles([...target.files]);
     else if (target.dataset.todoChange) {
       const { id } = current();
@@ -597,7 +614,22 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     if (!target.isConnected) return;
     if (target.dataset?.todoHistory !== undefined) historyOpen = target.open;
     if (target.dataset?.todoPlan !== undefined) planOpen = target.open;
+    const menu = target.dataset?.todoMenu;
+    if (menu && target.open) { openMenu = menu; for (const other of root.querySelectorAll("[data-todo-menu][open]")) if (other !== target) other.open = false; }
+    else if (menu && openMenu === menu) openMenu = null;
   }, true);
+  // The filter dropdowns close like other menus: with Escape, or a click beside them.
+  root.addEventListener("keydown", (event) => {
+    const menu = event.target.closest("[data-todo-menu][open]");
+    if (event.key !== "Escape" || !menu) return;
+    menu.open = false;
+    menu.querySelector("summary").focus();
+  });
+  document.addEventListener("click", (event) => {
+    if (event.target.closest?.("[data-todo-menu]")) return;
+    openMenu = null;
+    for (const menu of root.querySelectorAll("[data-todo-menu][open]")) menu.open = false;
+  });
   root.addEventListener("paste", (event) => {
     const form = event.target.closest?.("[data-attach]")?.dataset.todoForm;
     const files = [...(event.clipboardData?.files || [])];
@@ -663,7 +695,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     },
     reset() {
       epoch += 1;
-      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; refreshing = false; selected = null; draft = null; edit = null; closing = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); filter = "all"; search = "";
+      data = null; error = ""; detailError = ""; loadedAt = 0; busy = false; loading = null; refreshing = false; selected = null; draft = null; edit = null; closing = null; sendBacks = new Map(); forgetPreviews([...previews.keys()]); clearPicks(); search = "";
       details = new Map(); unchecked = new Set(); comments = new Map(); commentError = ""; historyOpen = false; planOpen = false; showDone = false;
       root.innerHTML = "";
       onChange(0);

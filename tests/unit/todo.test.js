@@ -292,8 +292,9 @@ describe("To-Do list view", () => {
   const items = [{ number: 1, title: "Reel", details: "", type: "other", status: "new", priority: "low", ownerId: "mark" }, { number: 2, title: "Filter", details: "orders", type: "app_change", status: "new", priority: "high", ownerId: "developer" }, { number: 3, title: "Old", details: "", type: "other", status: "done", priority: "high", ownerId: "mark" }];
   const numbers = (list) => list.map((item) => item.number);
   it("filters, searches, and sorts", () => {
-    expect(numbers(filterTodoItems(items, { filter: "mine", search: "", me: mark }))).toEqual([1]);
-    expect(numbers(filterTodoItems(items, { filter: "all", search: "filter ORDERS", me: mark }))).toEqual([2]);
+    expect(numbers(filterTodoItems(items, { owners: new Set(["mark"]) }))).toEqual([1, 3]);
+    expect(numbers(filterTodoItems(items, { owners: new Set(["mark", "developer"]), statuses: new Set(["new"]) }))).toEqual([1, 2]);
+    expect(numbers(filterTodoItems(items, { search: "filter ORDERS" }))).toEqual([2]);
     expect(numbers(sortTodoItems(items.slice(0, 2)))).toEqual([2, 1]);
   });
   it("names who has to approve", () => {

@@ -48,6 +48,14 @@ async function openApp(page, path, { me = "mark", items = startingItems(), respo
   await page.goto(path);
   return state;
 }
+const menu = (page, key) => page.locator(`[data-todo-menu="${key}"]`);
+/** Ticks or clears one box of a filter dropdown, and closes the dropdown. */
+async function pick(page, key, name) {
+  await menu(page, key).locator("summary").click();
+  await menu(page, key).getByLabel(name, { exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(menu(page, key)).not.toHaveAttribute("open");
+}
 const nav = (page, name) => page.locator("#todoWorkspaceButton").and(page.getByRole("button", { name, exact: true }));
 const detail = (page) => page.locator(".todo-detail");
 const row = (page, name) => page.locator(".todo-row").filter({ hasText: name });
@@ -193,7 +201,7 @@ test("keeps an unsent comment when adding it fails", async ({ page }) => {
   await expect(detail(page).getByLabel("Write a comment")).toHaveValue("Two sheets of white");
 });
 
-test("adds a general task and filters by that type", async ({ page }) => {
+test("adds a general task", async ({ page }) => {
   const state = await openApp(page, "/to-do");
   await page.getByRole("button", { name: "Add item" }).click();
   await expect(page.getByLabel("Type", { exact: true })).toHaveValue("new_design");
@@ -201,8 +209,6 @@ test("adds a general task and filters by that type", async ({ page }) => {
   await page.getByLabel("Type", { exact: true }).selectOption({ label: "General Task" });
   await page.getByRole("button", { name: "Add to the list" }).click();
   await expect.poll(() => state.posts[0]).toMatchObject({ action: "create", type: "general_task", title: "Call the supplier" });
-  await page.getByRole("button", { name: "General Tasks 1" }).click();
-  await expect(page.locator(".todo-row")).toHaveCount(1);
   await expect(row(page, "Call the supplier")).toContainText("General Task, from you");
 });
 
@@ -213,15 +219,15 @@ test("adds a marketing item", async ({ page }) => {
   await page.getByLabel("Type", { exact: true }).selectOption({ label: "Marketing" });
   await page.getByRole("button", { name: "Add to the list" }).click();
   await expect.poll(() => state.posts[0]).toMatchObject({ action: "create", type: "marketing" });
-  await page.getByRole("button", { name: "Marketing 1" }).click();
   await expect(row(page, "Try a spring campaign")).toContainText("Marketing, from you");
 });
 
 test("filters, searches, and remembers the board", async ({ page }) => {
   await openApp(page, "/to-do");
-  await page.getByRole("button", { name: "Graphic Design 1" }).click();
+  await pick(page, "owners", "Developer 1");
   await expect(page.locator(".todo-row")).toHaveCount(1);
-  await page.getByRole("button", { name: "All 3" }).click();
+  await pick(page, "owners", "Everyone 3");
+  await expect(page.locator(".todo-row")).toHaveCount(3);
   await page.getByLabel("Search the list").pressSequentially("acrylic");
   await expect(page.locator(".todo-row")).toHaveCount(1);
   await expect(page.getByLabel("Search the list")).toBeFocused();
@@ -252,28 +258,41 @@ test("hides done items until asked, in the list and on the board", async ({ page
   await expect(row(page, "Old label fix")).toHaveCount(0);
 });
 
-test("shows what the Graphic Designer has under Graphic Design, whatever its type", async ({ page }) => {
-  const items = [...startingItems(), item(4, { title: "Finish listing", type: "other", status: "in_progress", ownerId: "designer" }), item(5, { title: "Old listing", type: "other", status: "done", ownerId: "designer", doneAt: time })];
+test("filters by who has it and by status, with several picks in each", async ({ page }) => {
+  const items = [...startingItems(), item(4, { title: "Finish listing", type: "other", status: "in_progress", ownerId: "designer" }), item(5, { title: "Spring flyer", status: "done", ownerId: "designer", doneAt: time })];
   await openApp(page, "/to-do", { items });
-  await page.getByRole("button", { name: "Graphic Design 2" }).click();
+  const owners = menu(page, "owners"), statuses = menu(page, "statuses");
+  await expect(owners.locator("summary")).toHaveText("Who has it: Everyone");
+  await owners.locator("summary").click();
+  await expect(owners.locator("label")).toHaveText(["Everyone 4", "Mark (you) 2", "Partner 0", "Developer 1", "Graphic Designer 1"]);
+  await owners.getByLabel("Graphic Designer 1").check();
+  await expect(owners.getByLabel("Graphic Designer 1")).toBeFocused();
+  await expect(owners.getByLabel("Everyone 4")).not.toBeChecked();
+  await expect(page.locator(".todo-row")).toHaveCount(1);
+  await owners.getByLabel("Developer 1").check();
+  await expect(owners).toHaveAttribute("open");
   await expect(page.locator(".todo-row")).toHaveCount(2);
-  await expect(row(page, "Finish listing")).toContainText("Graphic Designer");
-  await expect(page.getByRole("button", { name: "Show done items" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Other 2" }).click();
-  await expect(row(page, "Finish listing")).toBeVisible();
-});
-
-test("counts only open items on the filters, and says when nothing is open", async ({ page }) => {
-  const items = [...startingItems(), item(4, { title: "Spring flyer", type: "marketing", status: "done", doneAt: time })];
-  await openApp(page, "/to-do", { items });
-  await expect(page.getByRole("button", { name: "All 3" })).toBeVisible();
-  await page.getByRole("button", { name: "Marketing 0" }).click();
-  await expect(page.getByText("Nothing open in Marketing.")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Done 1" })).toBeVisible();
-  await page.getByRole("button", { name: "Show done items" }).click();
+  await expect(owners.locator("summary")).toHaveText("Who has it: Developer, Graphic Designer");
+  // Opening one closes the other, and a click beside them closes both.
+  await statuses.locator("summary").click();
+  await expect(owners).not.toHaveAttribute("open");
+  await expect(statuses.locator("label")).toHaveText(["Any status 2", "New 1", "Needs your OK 0", "Approved 0", "In progress 1", "Ready to check 0", "Done 1"]);
+  await statuses.getByLabel("In progress 1").check();
+  await expect(page.locator(".todo-row")).toHaveCount(1);
+  await statuses.getByLabel("Done 1").check();
   await expect(row(page, "Spring flyer")).toBeVisible();
-  await page.getByRole("button", { name: "All 3" }).click();
-  await expect(page.getByText("Nothing open")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show done items" })).toHaveCount(0);
+  await page.getByRole("heading", { name: "To-Do", exact: true }).click();
+  await expect(statuses).not.toHaveAttribute("open");
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await expect(page.locator(".todo-board section")).toHaveCount(2);
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await pick(page, "statuses", "Any status 2");
+  await pick(page, "owners", "Everyone 4");
+  await expect(page.locator(".todo-row")).toHaveCount(4);
+  await pick(page, "owners", "Partner 0");
+  await expect(page.getByText("No items match.")).toBeVisible();
+  await pick(page, "owners", "Everyone 4");
   await page.getByLabel("Search the list").fill("flyer");
   await expect(page.getByText("No open items match.")).toBeVisible();
 });
@@ -336,20 +355,18 @@ test("shows one thing at a time on a phone", async ({ page }) => {
   await expect(page).toHaveURL(/\/to-do$/);
 });
 
-test("fits the top into three rows on a phone, with the filters in one dropdown", async ({ page }) => {
-  const choice = page.getByLabel("Show", { exact: true });
-  const allButton = page.getByRole("button", { name: "All 3" });
+test("fits the top into three rows on a phone, with both filters side by side", async ({ page }) => {
+  const owners = menu(page, "owners"), statuses = menu(page, "statuses");
   for (const width of [320, 390, 820]) {
     await page.setViewportSize({ width, height: 844 });
     if (width === 320) await openApp(page, "/to-do");
-    await expect(choice).toBeVisible();
-    await expect(allButton).toBeHidden();
+    await expect(owners).toBeVisible();
     await expect(page.getByText("in one list.")).toBeHidden();
     const middle = async (locator) => { const box = await locator.boundingBox(); return box.y + box.height / 2; };
     const rows = [
       [page.getByRole("heading", { name: "To-Do", exact: true }), page.getByRole("button", { name: "Refresh the list" }), page.getByRole("button", { name: "Add item" })],
-      [choice, page.getByRole("button", { name: "List", exact: true }), page.getByRole("button", { name: "Board", exact: true })],
-      [page.getByLabel("Search the list")],
+      [owners.locator("summary"), statuses.locator("summary")],
+      [page.getByLabel("Search the list"), page.getByRole("button", { name: "List", exact: true }), page.getByRole("button", { name: "Board", exact: true })],
     ];
     const middles = [];
     for (const row of rows) {
@@ -360,22 +377,19 @@ test("fits the top into three rows on a phone, with the filters in one dropdown"
     }
     expect(middles[1] - middles[0]).toBeGreaterThan(30);
     expect(middles[2] - middles[1]).toBeGreaterThan(30);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const filter of [owners, statuses]) {
+      await filter.locator("summary").click();
+      const box = await filter.locator(".ads-campaign-list").boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      await page.keyboard.press("Escape");
+    }
   }
-  await expect(choice.locator("option")).toHaveText(["All 3", "Needs me 2", "Graphic Design 1", "App changes 1", "General Tasks 0", "Marketing 0", "Other 1"]);
-  await choice.focus();
-  await choice.selectOption("mine");
+  await pick(page, "owners", "Mark (you) 2");
   await expect(page.locator(".todo-row")).toHaveCount(2);
-  await expect(choice).toHaveValue("mine");
-  await expect(choice).toBeFocused();
-  await page.getByLabel("Search the list").fill("sunflower");
-  await expect(page.locator(".todo-row")).toHaveCount(1);
   await page.getByRole("button", { name: "Board", exact: true }).click();
-  await expect(choice).toHaveValue("mine");
-  await expect(page.locator(".todo-board-card")).toHaveCount(1);
-  await page.setViewportSize({ width: 1100, height: 844 });
-  await expect(choice).toBeHidden();
-  await expect(page.getByRole("button", { name: "Needs me 2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".todo-board-card")).toHaveCount(2);
 });
 
 test("says so when the list cannot load, and tries again", async ({ page }) => {
@@ -523,7 +537,8 @@ test("shows a pasted capture in a new item, on a phone", async ({ page }) => {
 test("refreshes the list and the open item, and keeps everything that is not sent yet", async ({ page }) => {
   const state = await openApp(page, "/to-do/2");
   await page.getByRole("button", { name: "Board", exact: true }).click();
-  await page.getByRole("button", { name: "Graphic Design 1" }).click();
+  await pick(page, "owners", "Mark (you) 2");
+  await pick(page, "statuses", "Ready to check 1");
   await page.getByLabel("Search the list").fill("reel");
   await page.getByRole("button", { name: "Add item" }).click();
   await page.locator("#todoNewTitle").fill("Half an item");
@@ -533,7 +548,7 @@ test("refreshes the list and the open item, and keeps everything that is not sen
   await give(page.getByLabel("What should change?"), "paste", { files: [capture] });
   await page.getByLabel("Write a comment").fill("Half a comment");
   await give(page.getByLabel("Write a comment"), "paste", { files: [capture] });
-  state.items.push(item(5, { title: "Tulip reel", type: "new_design" }));
+  state.items.push(item(5, { title: "Tulip reel", type: "new_design", status: "ready_to_check", ownerId: "mark" }));
   state.items[1].events.push({ id: "n9", personId: "developer", kind: "note", text: "Just added", createdAt: time });
   let release;
   let reads = 0;
@@ -552,7 +567,8 @@ test("refreshes the list and the open item, and keeps everything that is not sen
   await expect(page.locator(".todo-comments .todo-event")).toContainText("Just added");
   await expect(page).toHaveURL(/\/to-do\/2$/);
   await expect(page.getByRole("button", { name: "Board", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "Graphic Design 2" })).toHaveAttribute("aria-pressed", "true");
+  await expect(menu(page, "owners").locator("summary")).toHaveText("Who has it: Mark");
+  await expect(menu(page, "statuses").locator("summary")).toHaveText("Status: Ready to check");
   await expect(page.getByLabel("Search the list")).toHaveValue("reel");
   await expect(page.locator("#todoNewTitle")).toHaveValue("Half an item");
   await expect(page.getByLabel("What should change?")).toHaveValue("Half a reason");

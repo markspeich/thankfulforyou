@@ -6898,11 +6898,14 @@ img.database-order-row-thumbnail {
 .todo-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .todo-toolbar > label { flex: 1 1 160px; max-width: 280px; }
 .todo-views { margin-left: auto; }
-.todo-filter-choice { display: none; }
+.todo-filter .ads-campaign-list { right: auto; left: 0; }
+.todo-filter.is-picked summary { border-color: #007b78; background: #eef6f6; color: #006764; }
+.todo-pick-count { color: #5b6672; font-weight: 500; }
 .todo-field { display: grid; gap: 6px; min-width: 0; }
 .todo-field label { font-size: 0.86rem; font-weight: 700; }
 .todo-view :is(input:not([type="file"]), textarea, select) { width: 100%; min-height: 42px; box-sizing: border-box; padding: 8px 12px; border: 1px solid #b9c4cd; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; font-size: 0.92rem; line-height: 1.45; }
 .todo-view textarea { resize: vertical; }
+.todo-view .ads-campaign-list input[type="checkbox"] { flex: none; width: 18px; height: 18px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: #007b78; }
 .todo-view [hidden] { display: none; }
 .todo-form { display: grid; gap: 14px; }
 .catalog-card.todo-form { padding: 18px; border-color: #007b78; }
@@ -6981,9 +6984,10 @@ img.database-order-row-thumbnail {
   .todo-view :is(input:not([type="file"]), textarea, select) { font-size: 1rem; }
   .todo-view .catalog-header { flex-wrap: nowrap; align-items: center; }
   .todo-view .catalog-header p { display: none; }
-  .todo-toolbar > .catalog-filters:not(.todo-views) { display: none; }
-  .todo-filter-choice { display: block; flex: 1 1 0; min-width: 0; }
-  .todo-toolbar > label { order: 3; max-width: none; flex-basis: 100%; }
+  .todo-toolbar > .todo-filter { flex: 1 1 calc(50% - 5px); }
+  .todo-filter summary { justify-content: space-between; width: 100%; max-width: none; min-height: 42px; }
+  .todo-filter[data-todo-menu="statuses"] .ads-campaign-list { right: 0; left: auto; }
+  .todo-toolbar > label { flex: 1 1 0; max-width: none; }
   .todo-toolbar > .todo-views { flex: none; flex-wrap: nowrap; gap: 0; }
   .todo-toolbar > .todo-views button { min-height: 42px; }
   .todo-toolbar > .todo-views button:first-child { border-right: 0; border-radius: 10px 0 0 10px; }
