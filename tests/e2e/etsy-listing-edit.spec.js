@@ -226,3 +226,24 @@ test("options and choices are edited, with a photo for a choice", async ({ page 
   await page.getByRole("button", { name: "Change back" }).click();
   await expect.poll(() => posts.at(-1).fields).toEqual({ options: { undo: "c1" } });
 });
+
+test("the review marks only the choices that were changed, also when changing back", async ({ page }) => {
+  const option = (propertyId, name, choices) => ({ propertyId, name, isCustom: true, setsPrice: false, choices: choices.map(([choice, isOn]) => ({ name: choice, isOn, photoId: null, photoUrl: null })) });
+  const edit = (options, asked) => options.map((entry) => ({ propertyId: entry.propertyId, name: entry.name, choices: entry.choices.map(({ name, isOn }) => ({ from: name, name, isOn: asked[name] === undefined ? isOn : asked[name], photoId: null })) }));
+  const allOn = [option(513, "Reel", [["Belt Clip", true], ["Lanyard", true]]), option(514, "Color", [["White", true], ["Mint", true]])];
+  const clipOff = [option(513, "Reel", [["Belt Clip", false], ["Lanyard", true]]), option(514, "Color", [["White", null], ["Mint", null]])];
+  const mintAsked = [allOn[0], option(514, "Color", [["White", true], ["Mint", null]])];
+  const show = async (values, live = {}) => {
+    const waiting = change({ changes: [{ field: "options", label: "Options", kind: "options", ...values }], issues: [] });
+    await open(page, "/listings/etsy%3A42", { changes: [waiting], ...live }, {});
+    const table = page.locator(".amazon-comparison").first();
+    await expect(table).toBeVisible();
+    return { marked: await table.locator("li.is-changed").allTextContents(), all: await table.locator("li").allTextContents() };
+  };
+  const off = await show({ before: allOn, after: clipOff, edit: edit(allOn, { "Belt Clip": false }) });
+  expect(off.marked).toEqual(["Belt Clip", "Belt Clip (off)"]);
+  expect(off.all).not.toContain("White (partly off)");
+  expect((await show({ before: clipOff, after: allOn, edit: edit(allOn, {}), isUndo: true })).marked).toEqual(["Belt Clip (off)", "Belt Clip"]);
+  // Asked for by itself, so it is a change.
+  expect((await show({ before: mintAsked, after: allOn, edit: edit(allOn, {}) })).marked).toEqual(["Mint (partly off)", "Mint"]);
+});

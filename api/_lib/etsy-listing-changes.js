@@ -118,7 +118,7 @@ export function createEtsyListingChangeService({
     await recordLive({ workspaceId, listings: [listing], inventories: new Map([[listingId, inventory]]) });
     const [changes, canConfirm, members] = await Promise.all([store.listChanges({ workspaceId, listingId }), store.isConfirmer({ workspaceId, userId }), store.listMembers({ workspaceId })]);
     // New photos are private files until Etsy has them, so each needs a link to be shown.
-    const showPhotos = async ({ inventory: _inventory, previous: _previous, ...entry }) => (entry.kind === PHOTOS.kind ? { ...entry, after: await Promise.all(entry.after.map(async (photo) => (photo.upload ? { ...photo, url: await files().link(photo.upload) } : photo))) } : entry);
+    const showPhotos = async ({ inventory: _inventory, previous, ...rest }) => { const entry = previous ? { ...rest, isUndo: true } : rest; return (entry.kind === PHOTOS.kind ? { ...entry, after: await Promise.all(entry.after.map(async (photo) => (photo.upload ? { ...photo, url: await files().link(photo.upload) } : photo))) } : entry); };
     const shown = await Promise.all(changes.map(async (change) => ({ ...change, changes: await Promise.all(change.changes.map(showPhotos)) })));
     const emails = new Map(members.map((member) => [member.userId, member.email]));
     return {

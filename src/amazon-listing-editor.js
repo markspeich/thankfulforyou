@@ -40,16 +40,31 @@ function photoStrip(photos, other) {
   const same = (photo, index) => other[index] && (photo.id || photo.upload) === (other[index].id || other[index].upload) && photo.alt === other[index].alt;
   return `<ol class="change-photos">${photos.map((photo, index) => `<li class="${same(photo, index) ? "" : "is-changed"}">${photo.url ? `<img src="${escapeHtml(photo.url)}" alt="" loading="lazy" />` : ""}<span>${index + 1}${photo.alt ? `. ${escapeHtml(photo.alt)}` : ""}</span></li>`).join("")}</ol>`;
 }
+/**
+ * Turning off one reel makes every color "partly off", because each color can't be bought with that reel any more.
+ * Nobody asked for that, so it isn't marked. A choice that ends up off everywhere always is.
+ */
+function followsFromAnother(change, propertyId, from, to) {
+  if (from.isOn === to.isOn || from.isOn === false || to.isOn === false) return false;
+  const edited = change.edit?.find((option) => option.propertyId === propertyId)?.choices.find((choice) => choice.name === to.name);
+  if (!edited || (edited.isOn !== from.isOn && !change.isUndo)) return false;
+  return change.before.concat(change.after).some((option) => option.propertyId !== propertyId && option.choices.some((choice) => {
+    const [before, after] = [change.before, change.after].map((side) => side.find((entry) => entry.propertyId === option.propertyId)?.choices.find((entry) => entry.name === choice.name));
+    return !before || !after || before.isOn !== after.isOn;
+  }));
+}
 /** Options with their choices, marking the ones that are different on the other side. */
-function optionList(options, other) {
+function optionList(change, side) {
+  const [options, other] = side === "after" ? [change.after, change.before] : [change.before, change.after];
   if (!options.length) return '<span class="catalog-muted">None</span>';
   const mark = (isSame) => (isSame ? "" : ' class="is-changed"');
   return options.map((option) => {
     const match = other.find((entry) => entry.propertyId === option.propertyId);
     const choices = option.choices.map((choice) => {
       const was = match?.choices.find((entry) => entry.name === choice.name);
-      const note = choice.isOn === false ? " (off)" : choice.isOn === null ? " (partly off)" : "";
-      return `<li${mark(was && was.isOn === choice.isOn && (was.photoId || null) === (choice.photoId || null))}>${choice.photoUrl ? `<img src="${escapeHtml(choice.photoUrl)}" alt="Its photo" loading="lazy" /> ` : ""}${escapeHtml(choice.name)}${choice.priceCents ? `, ${money(choice.priceCents)}` : ""}${note}</li>`;
+      const isSideEffect = was && followsFromAnother(change, option.propertyId, ...(side === "after" ? [was, choice] : [choice, was]));
+      const note = isSideEffect ? "" : choice.isOn === false ? " (off)" : choice.isOn === null ? " (partly off)" : "";
+      return `<li${mark(was && (was.isOn === choice.isOn || isSideEffect) && (was.photoId || null) === (choice.photoId || null))}>${choice.photoUrl ? `<img src="${escapeHtml(choice.photoUrl)}" alt="Its photo" loading="lazy" /> ` : ""}${escapeHtml(choice.name)}${choice.priceCents ? `, ${money(choice.priceCents)}` : ""}${note}</li>`;
     }).join("");
     return `<div class="change-options"><p${mark(match?.name === option.name)}><b>${escapeHtml(option.name)}</b></p><ul>${choices}</ul></div>`;
   }).join("");
@@ -59,7 +74,7 @@ function valueMarkup(change, side) {
   const empty = '<span class="catalog-muted">Not set</span>';
   if (change.kind === "money") return value == null ? empty : `<strong>${money(value)}</strong>`;
   if (change.kind === "photos") return photoStrip(value, change[side === "after" ? "before" : "after"]);
-  if (change.kind === "options") return optionList(value, change[side === "after" ? "before" : "after"]);
+  if (change.kind === "options") return optionList(change, side);
   if (change.kind === "date") return value ? `<strong>${formatDay(value)}</strong>` : empty;
   if (Array.isArray(value)) {
     const other = change[side === "after" ? "before" : "after"] || [];
