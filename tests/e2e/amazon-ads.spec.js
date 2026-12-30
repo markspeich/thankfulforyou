@@ -198,6 +198,56 @@ test("picked campaigns filter the search terms, on both pages", async ({ page },
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test("paused campaigns are hidden until the checkbox is ticked", async ({ page }, testInfo) => {
+  let now = controls();
+  await openApp(page, "/amazon-ads", connected(), { controls: (route) => route.fulfill({ json: { controls: now } }) });
+  await dismiss(page);
+  const table = page.getByRole("table", { name: "Campaigns" });
+  const box = page.getByRole("checkbox", { name: /^Show paused campaigns/ });
+  const dental = table.getByRole("button", { name: "Dental <old>", exact: true });
+  const note = page.getByText("The All campaigns row also counts the paused campaigns that are hidden.");
+  await expect(box).not.toBeChecked();
+  await expect(page.getByText("Show paused campaigns (1)")).toBeVisible();
+  await expect(table.getByRole("rowheader")).toHaveCount(3);
+  await expect(dental).toHaveCount(0);
+  await expect(note).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("paused-hidden.png") });
+  await box.check();
+  await expect(box).toBeFocused();
+  await expect(dental).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("paused-shown.png") });
+  // The choice stays on the other pages, and unticking also lets go of a picked one.
+  await dental.click();
+  await go(page, "Search terms");
+  await go(page, "Campaigns");
+  await expect(box).toBeChecked();
+  await expect(dental).toHaveAttribute("aria-pressed", "true");
+  await box.uncheck();
+  await expect(dental).toHaveCount(0);
+  await expect(page.getByText("Only from Dental <old>.")).toHaveCount(0);
+  // One picked on Search terms is in the table, so it can be removed there.
+  await go(page, "Search terms");
+  await page.locator("[data-campaign-menu] summary").click();
+  await page.locator("[data-campaign-menu]").getByRole("checkbox", { name: /^Dental/ }).check();
+  await go(page, "Campaigns");
+  await expect(box).not.toBeChecked();
+  await expect(dental).toHaveAttribute("aria-pressed", "true");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("#workspaceNav")).not.toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("paused-phone.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  now = controls({ campaigns: controls().campaigns.map((campaign) => ({ ...campaign, state: "PAUSED" })) });
+  await page.reload();
+  await expect(page.getByText("Every campaign is paused.")).toBeVisible();
+  await expect(table.getByRole("rowheader")).toHaveCount(1);
+  // With nothing paused there is nothing to choose. An ended campaign is not a paused one.
+  now = controls({ campaigns: controls().campaigns.map((campaign) => ({ ...campaign, ended: campaign.id === "3" })) });
+  await page.reload();
+  await expect(dental).toBeVisible();
+  await expect(box).toHaveCount(0);
+});
+
 test("every campaign is a filter, also without search terms", async ({ page }, testInfo) => {
   const view = connected();
   // Gone from Amazon's list: one still has search terms, the other has none.
@@ -562,7 +612,7 @@ test("pauses a campaign after a review, and offers to change it back", async ({ 
   });
   await dismiss(page);
   const campaigns = page.getByRole("table", { name: "Campaigns" });
-  await expect(campaigns).toContainText("Dental <old>");
+  await expect(campaigns).toContainText("Nurse badge reels");
   await expect(page.getByText("Running campaigns can use $20.00 a day. Your limit is $30.00.")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("controls.png") });
   await page.getByRole("button", { name: "Pause Teacher badge reels" }).click();
@@ -582,6 +632,8 @@ test("pauses a campaign after a review, and offers to change it back", async ({ 
   expect(posts.at(-1)).toEqual({ action: "confirmChange", id: "c1", confirmed: true, largeChange: false });
   await go(page, "Campaigns");
   await expect(page.getByText("Amazon now shows")).toHaveCount(0);
+  await expect(campaigns).not.toContainText("Teacher badge reels");
+  await page.getByRole("checkbox", { name: "Show paused campaigns (2)" }).check();
   await expect(page.getByRole("button", { name: "Restart Teacher badge reels" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("after.png"), fullPage: true });
   await go(page, "Ad changes");

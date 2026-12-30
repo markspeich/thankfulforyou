@@ -54,6 +54,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   let days = 30;
   let search = "";
   let noOrders = false;
+  let showPaused = false;
   const pickedCampaigns = new Set();
   let allBids = false;
   // By target id. Null means Amazon has none for it.
@@ -376,14 +377,19 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
 
   function campaignCard(campaigns) {
     const canChange = controls.hasControls();
-    const rows = campaigns.map((row) => {
+    const pausedCount = campaigns.filter(({ id }) => controls.isPaused(id)).length;
+    // A picked campaign stays, because its keywords show below and a click on its row removes it again.
+    const shown = campaigns.filter(({ id }) => showPaused || !controls.isPaused(id) || pickedCampaigns.has(id));
+    const pausedBox = pausedCount ? `<label class="ads-show-paused"><input type="checkbox" data-show-paused${showPaused ? " checked" : ""} /><span>Show paused campaigns (${count(pausedCount)})</span></label>` : "";
+    const hiddenNote = shown.length < campaigns.length ? `<p class="ads-intro">${shown.length ? "" : "Every campaign is paused. "}The All campaigns row also counts the paused campaigns that are hidden.</p>` : "";
+    const rows = shown.map((row) => {
       const [budget, action] = canChange ? controls.cells(row.id) : ["", ""];
       return `<tr role="row" data-campaign-row="${escapeHtml(row.id)}"><th scope="row" role="rowheader"><button type="button" class="catalog-title ads-pick" data-pick aria-pressed="false">${escapeHtml(row.name)}</button><span class="catalog-sku">${escapeHtml(AD_TYPES[row.adType] || row.adType)}${controls.stateLabel(row.id)}</span></th>${canChange ? controls.startCell(row.id) : ""}${budget}${metricCells(row)}${action}</tr>`;
     }).join("");
     const total = `<tr role="row" class="ads-all-row"><th scope="row" role="rowheader"><span class="catalog-title">All campaigns</span></th>${canChange ? '<td role="cell"></td><td role="cell"></td>' : ""}${metricCells(period().totals)}${canChange ? '<td role="cell"></td>' : ""}</tr>`;
     const heads = `<th scope="col" role="columnheader">Campaign</th>${canChange ? '<th scope="col" role="columnheader">Date Started</th><th scope="col" role="columnheader" class="is-num">Daily budget</th>' : ""}`;
     const lastHeads = canChange ? '<th scope="col" role="columnheader"><span class="catalog-visually-hidden">Change, pause, or restart</span></th>' : "";
-    return `<section class="catalog-card"><h2 class="ads-heading">Campaigns</h2>${campaigns.length ? '<p class="ads-intro">Click a campaign to see its keywords and bids below. You can pick more than one.</p>' : ""}${controls.limit()}${campaigns.length ? table("Campaigns", heads, total + rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
+    return `<section class="catalog-card"><div class="ads-heading-row"><h2 class="ads-heading">Campaigns</h2>${pausedBox}</div>${shown.length ? '<p class="ads-intro">Click a campaign to see its keywords and bids below. You can pick more than one.</p>' : ""}${hiddenNote}${controls.limit()}${campaigns.length ? table("Campaigns", heads, total + rows, { lastHeads }) : '<p class="catalog-empty">Amazon reported no campaign activity for these days.</p>'}</section>`;
   }
 
   function periodBar() {
@@ -481,6 +487,14 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
     }
   });
   view.addEventListener("change", ({ target }) => {
+    if (target.matches("[data-show-paused]")) {
+      showPaused = target.checked;
+      // Hiding them also lets go of the picked ones, which would stay otherwise.
+      if (!showPaused) for (const id of [...pickedCampaigns]) if (controls.isPaused(id)) pickedCampaigns.delete(id);
+      render();
+      view.querySelector("[data-show-paused]")?.focus({ preventScroll: true });
+      return;
+    }
     if (!target.matches("[data-term-campaign]")) return;
     const id = target.dataset.termCampaign;
     if (!id) pickedCampaigns.clear();
@@ -520,6 +534,6 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       if (page === "changes" && data.state === "connected") await loadControls();
     },
     close() { active = false; photoViewer.close(); onWaiting(0); connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); positions.reset(); render(); },
+    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; showPaused = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); positions.reset(); render(); },
   };
 }

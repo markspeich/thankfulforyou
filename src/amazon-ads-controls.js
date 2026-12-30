@@ -101,6 +101,8 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   /** Moves the keyboard to a part of the page. The waiting list and the log are only on Ad changes, so elsewhere it goes to the notice about waiting changes or the page's name. */
   const focusOn = (selector) => (view.querySelector(selector) || view.querySelector("[data-ads-notice] a") || view.querySelector("h1"))?.focus({ preventScroll: true });
   const find = (id) => controls?.campaigns.find((campaign) => campaign.id === id);
+  // One that has ended says so instead, also when it was paused before.
+  const isPaused = (id) => { const campaign = find(id); return Boolean(campaign) && !campaign.ended && campaign.state !== "ENABLED"; };
   const findTarget = (id) => controls?.bids?.targets?.find((target) => target.id === id);
   const findProduct = (id) => (Array.isArray(controls?.products) ? controls.products.find((product) => product.id === id) : undefined);
   /** A keyword or product that was added here, while Amazon still lists it. */
@@ -566,7 +568,8 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       return [`<td role="cell" data-label="Daily budget" class="is-num"><span><button type="button" class="ads-budget" data-ads-action="budget" data-campaign="${escapeHtml(id)}" aria-label="Change daily budget of ${name}, now ${money(campaign.budgetCents)}">${money(campaign.budgetCents)}</button>${rule}</span></td>`,
         `<td role="cell" class="ads-row-actions"><span>${edit}<button type="button" class="catalog-button" data-ads-action="state" data-campaign="${escapeHtml(id)}" aria-label="${campaign.state === "ENABLED" ? "Pause" : "Restart"} ${name}">${campaign.state === "ENABLED" ? "Pause" : "Restart"}</button></span></td>`];
     },
-    stateLabel(id) { const campaign = find(id); return campaign ? ` · ${campaign.ended ? "Ended" : campaign.state !== "ENABLED" ? "Paused" : campaign.startDate > pacificToday() ? `Starts ${formatDay(campaign.startDate)}` : "Running"}${campaign.endDate && !campaign.ended ? ` · Ends ${formatDay(campaign.endDate)}` : ""}` : ""; },
+    isPaused,
+    stateLabel(id) { const campaign = find(id); return campaign ? ` · ${campaign.ended ? "Ended" : isPaused(id) ? "Paused" : campaign.startDate > pacificToday() ? `Starts ${formatDay(campaign.startDate)}` : "Running"}${campaign.endDate && !campaign.ended ? ` · Ends ${formatDay(campaign.endDate)}` : ""}` : ""; },
     /** Drops the message about the last change, which does not belong on another page. */
     clearMessage() { message = ""; },
     waitingCount: () => waiting().length,
