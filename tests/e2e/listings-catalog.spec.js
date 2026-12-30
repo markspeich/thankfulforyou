@@ -462,3 +462,29 @@ test("white buttons stay readable under the mouse", async ({ page }) => {
     await expect(button).toHaveCSS("background-color", "rgb(245, 250, 250)");
   }
 });
+
+test("downloads the full details of all listings as CSV files", async ({ page }, testInfo) => {
+  let answer = { json: { header: ["Title", "Choice"], rows: [["Nurse, RN", "MRI Safe"]], missing: 1 } };
+  await openApp(page, "/listings");
+  await page.route("**/api/listings?view=details**", async (route) => { await new Promise((resolve) => setTimeout(resolve, 300)); return route.fulfill(answer); });
+  const menu = page.getByText("Download all details");
+  await menu.click();
+  await page.screenshot({ path: testInfo.outputPath("download-menu.png") });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Etsy options" })).toBeHidden();
+  await menu.click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Etsy options" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Reading from Etsy");
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^etsy-options-\d{4}-\d{2}-\d{2}\.csv$/);
+  const chunks = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  expect(Buffer.concat(chunks).toString("utf8")).toBe('\uFEFFTitle,Choice\r\n"Nurse, RN",MRI Safe');
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.getByRole("alert")).toContainText("Etsy did not share everything about 1 listing");
+  answer = { status: 502, json: { error: "Amazon did not respond. Try again in a few minutes." } };
+  await menu.click();
+  await page.getByRole("button", { name: "Amazon listings" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Amazon did not respond.");
+});

@@ -7,6 +7,7 @@ import { createEtsyClient } from "./etsy-client.js";
 import { getEtsyConnection, getEtsyConnectionCredentials, markEtsyConnectionReconnectRequired } from "./etsy-connection-store.js";
 import { refreshEtsyAuthorization } from "./etsy-oauth.js";
 import { buildCatalogRows, normalizeAmazonDetail, normalizeAmazonListing, normalizeEtsyListing, saleState } from "./listing-catalog.js";
+import { DETAIL_FILES, buildAmazonListings, buildEtsyListings, buildEtsyOptions } from "./listing-details.js";
 import { createListingCatalogStore } from "./listing-catalog-store.js";
 import { listingError } from "./listing-store.js";
 import { createShipStationV1Client, readShipStationV1Config } from "./shipstation-v1-client.js";
@@ -16,6 +17,8 @@ const AMAZON_SEARCH_LIMIT = 1000;
 const ETSY_LISTINGS_SCOPE = "listings_r";
 const ENDED_STATES = ["sold_out", "inactive", "expired"];
 const LISTING_BATCH_SIZE = 100;
+// A listing with many options has hundreds of combinations, so fewer are read at once.
+const INVENTORY_BATCH_SIZE = 20;
 const UNITS_SOLD_DAYS = 90;
 const REFRESH_TIMEOUT_MS = 150_000;
 
@@ -95,7 +98,8 @@ export function createListingCatalogService({
     return { items, check: { complete, unknown: wanted.size, found: known.filter((listing) => !listing.isMissing).length, hidden: items.length } };
   }
 
-  async function readEtsy({ workspaceId, signal, shipStationRead }) {
+  /** Runs `read` with a working Etsy client, and remembers when Etsy wants to be connected again. */
+  async function withEtsy({ workspaceId }, read) {
     const connection = await getConnection({ workspaceId });
     if (!connection || connection.status !== "connected" || !connection.etsyShopId || !connection.accessToken) throw listingError(409, "Etsy is not connected.");
     try {
@@ -104,7 +108,17 @@ export function createListingCatalogService({
         if (!connection.refreshToken) throw Object.assign(new Error("Etsy authorization expired."), { code: "reauthorize" });
         token = (await refreshAccess({ workspaceId, refreshToken: connection.refreshToken, now: clock() })).accessToken;
       }
-      const client = createEtsy({ getAccessToken: async () => token });
+      return await read({ client: createEtsy({ getAccessToken: async () => token }), connection });
+    } catch (error) {
+      if (error?.code === "reauthorize") await markReconnect({ workspaceId });
+      throw error;
+    }
+  }
+
+  const readUnitsSold = ({ workspaceId }) => store.listEtsyUnitsSold({ workspaceId, since: new Date(clock().getTime() - UNITS_SOLD_DAYS * 86_400_000).toISOString() });
+
+  function readEtsy({ workspaceId, signal, shipStationRead }) {
+    return withEtsy({ workspaceId }, async ({ client, connection }) => {
       const { listings, total } = await client.listActiveListings({ shopId: connection.etsyShopId, ownerAccess: hasListingsScope(connection), signal });
       await withoutChangeFailure(() => etsyChanges.recordLive({ workspaceId, listings, client }), undefined, "Etsy");
       const images = new Map();
@@ -123,7 +137,7 @@ export function createListingCatalogService({
         for (const item of items) if (!item.skus.length) item.skus = [...(ordered.get(item.listingId) || [])];
       }
       try {
-        const sold = await store.listEtsyUnitsSold({ workspaceId, since: new Date(clock().getTime() - UNITS_SOLD_DAYS * 86_400_000).toISOString() });
+        const sold = await readUnitsSold({ workspaceId });
         for (const item of items) item.unitsSold = sold.get(item.listingId) || 0;
       } catch (error) {
         // Sales counts are optional: the page leaves the column blank without them.
@@ -133,10 +147,32 @@ export function createListingCatalogService({
       const ended = await readHiddenListings({ workspaceId, client, shopId: connection.etsyShopId, activeIds: new Set(items.map((item) => item.listingId)), signal });
       console.info("Etsy ended listings checked", JSON.stringify(ended.check));
       return { items: [...items, ...ended.items], totalAvailable: total, endedCheck: ended.check };
-    } catch (error) {
-      if (error?.code === "reauthorize") await markReconnect({ workspaceId });
-      throw error;
-    }
+    });
+  }
+
+  /** Reads every active listing now, then what `file` needs in batches. A batch that fails stops the download, so no file is silently short. */
+  function readEtsyDetails({ workspaceId, file, signal }) {
+    return withEtsy({ workspaceId }, async ({ client, connection }) => {
+      if (!hasListingsScope(connection)) throw listingError(409, "Etsy has not let this app read all your listings yet. Reconnect Etsy on the Listings page and approve it there.");
+      const { listings: active, total } = await client.listActiveListings({ shopId: connection.etsyShopId, ownerAccess: true, signal });
+      // Private listings are hidden on the Listings page too.
+      const listings = active.filter((listing) => listing.is_private !== true).sort((a, b) => String(a.title ?? "").localeCompare(String(b.title ?? ""), "en", { sensitivity: "base" }));
+      const missing = Math.max(0, total - active.length);
+      const readBatches = async (size, read) => {
+        const byId = new Map();
+        for (let start = 0; start < listings.length; start += size) {
+          for (const listing of await read({ listingIds: listings.slice(start, start + size).map((entry) => String(entry.listing_id)), signal })) byId.set(String(listing.listing_id), listing);
+        }
+        return byId;
+      };
+      if (file === "etsyListings") {
+        const details = await readBatches(LISTING_BATCH_SIZE, client.getListingDetails);
+        return { ...buildEtsyListings({ listings, details, unitsSold: await readUnitsSold({ workspaceId }) }), missing: missing + listings.filter((listing) => !details.has(String(listing.listing_id))).length };
+      }
+      const answers = await readBatches(INVENTORY_BATCH_SIZE, client.getListingInventories);
+      const inventories = new Map([...answers].filter(([, listing]) => Array.isArray(listing.inventory?.products)).map(([id, listing]) => [id, listing.inventory]));
+      return { ...buildEtsyOptions({ listings, inventories }), missing: missing + listings.filter((listing) => !inventories.has(String(listing.listing_id))).length };
+    });
   }
 
   async function readAmazon({ workspaceId }) {
@@ -172,6 +208,20 @@ export function createListingCatalogService({
 
   return {
     describe,
+    /** One file of `Download all details`, read from Etsy or Amazon at this moment. Nothing is saved. */
+    async readDetails({ workspaceId, file }) {
+      if (!DETAIL_FILES.includes(file)) throw listingError(400, "Choose a file to download.");
+      const source = file === "amazonListings" ? "amazon" : "etsy";
+      try {
+        if (source === "etsy") return await readEtsyDetails({ workspaceId, file, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
+        if (!amazonConfigured()) throw listingError(409, "Amazon is not connected.");
+        const [{ items, total }, { rows }] = await Promise.all([createAmazon().searchAll(), describe({ workspaceId })]);
+        return { ...buildAmazonListings({ items, catalogRows: rows }), missing: Math.max(0, total - items.length) };
+      } catch (error) {
+        console.error("Listing details download failed", file, error?.code || error?.name || "Error", error?.detail || "", ...databaseErrorLogArgs(error));
+        throw error?.expose ? error : listingError(502, sourceErrorMessage(source, error));
+      }
+    },
     async refresh({ workspaceId }) {
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
       let endedListings = null;

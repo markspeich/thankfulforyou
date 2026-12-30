@@ -40,6 +40,10 @@ export async function saveListingCopyPrompt({ prompt, accessToken = null }) {
 export async function fetchListingCatalog({ accessToken = null } = {}) {
   return responseJson(await fetch("/api/listings?view=catalog", { headers: headers(accessToken) }), "Unable to load listings.");
 }
+/** One file of `Download all details`: `{ header, rows, missing }`. */
+export async function fetchListingDetails({ file, accessToken = null }) {
+  return responseJson(await fetch(`/api/listings?view=details&file=${encodeURIComponent(file)}`, { headers: headers(accessToken) }), "Unable to read the listing details.");
+}
 export async function fetchAmazonListing({ sku, accessToken = null }) {
   return responseJson(await fetch(`/api/listings?amazonSku=${encodeURIComponent(sku)}`, { headers: headers(accessToken) }), "Unable to load the Amazon listing.");
 }

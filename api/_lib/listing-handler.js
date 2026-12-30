@@ -63,6 +63,7 @@ export function createListingsHandler({
       if (req.method === "GET" && req.query?.view === "alerts") return res.status(200).json(await alerts().listAlerts({ workspaceId }));
       if (req.method === "GET" && req.query?.view === "customization") return res.status(200).json(await alerts().getCustomization({ workspaceId, draftId: req.query.draftId }));
       if (req.method === "GET" && req.query?.view === "catalog") return res.status(200).json(await catalog().describe({ workspaceId }));
+      if (req.method === "GET" && req.query?.view === "details") return res.status(200).json(await catalog().readDetails({ workspaceId, file: req.query.file }));
       if (req.method === "GET" && typeof req.query?.amazonSku === "string") return res.status(200).json({ listing: await catalog().getAmazonListing({ workspaceId, userId, sku: req.query.amazonSku }) });
       const sandboxEnabled = sandboxService ? sandboxService.configured() : hasAmazonSandboxConfig(process.env);
       const sandbox = sandboxEnabled ? (sandboxService || createListingAmazonSandboxService()) : null;

@@ -1,6 +1,6 @@
 import { beginEtsyAuthorization } from "./etsy-api.js";
 import { CUSTOMIZATION_TYPES } from "./customization-types.js";
-import { fetchAmazonListing, fetchDraftCustomization, fetchEtsyListing, fetchListingCatalog, importEtsyListing, runCatalogAction } from "./listings-api.js";
+import { fetchAmazonListing, fetchDraftCustomization, fetchEtsyListing, fetchListingCatalog, fetchListingDetails, importEtsyListing, runCatalogAction } from "./listings-api.js";
 import { createAmazonListingEditor } from "./amazon-listing-editor.js";
 import { createEtsyListingEditor } from "./etsy-listing-editor.js";
 import { formatSaleDate } from "./amazon-ready-checklist.js";
@@ -27,6 +27,13 @@ export const CATALOG_FILTERS = Object.freeze([
   { id: "confirm", label: "Changes to confirm", test: (row) => Boolean(row.changesToConfirm || row.etsyChangesToConfirm) },
   { id: "matching", label: "Needs matching", test: (row) => row.matchState === "needed" },
   { id: "inactive", label: "Not for sale", test: (row) => row.isInactive },
+]);
+
+// `Download all details`: each file is read from the marketplace when it is asked for.
+const DETAIL_FILES = Object.freeze([
+  { id: "etsyListings", label: "Etsy listings", note: "One row for each listing", name: "etsy-listings", from: "Etsy" },
+  { id: "etsyOptions", label: "Etsy options", note: "One row for each choice, such as a reel type", name: "etsy-options", from: "Etsy" },
+  { id: "amazonListings", label: "Amazon listings", note: "One row for each SKU", name: "amazon-listings", from: "Amazon" },
 ]);
 
 const CATALOG_SORTS = Object.freeze([{ id: "name", label: "Name" }, { id: "etsySold", label: "Most sold on Etsy" }]);
@@ -77,14 +84,14 @@ function csvCell(value) {
   const cell = String(value ?? "").replace(/^([=+\-@\t\r])/, "'$1");
   return /[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
 }
+export const toCsv = (lines) => lines.map((line) => line.map(csvCell).join(",")).join("\r\n");
 export function buildCatalogCsv(rows) {
   const dollars = (cents) => (cents == null ? "" : (cents / 100).toFixed(2));
   const lines = rows.map((row) => [
     row.title, row.sku, row.otherSkus.join("; "), etsyLabel(row), row.etsy?.listingId, amazonLabel(row), row.amazon?.sku, row.amazon?.asin, row.amazon?.color,
     dollars(row.amazon?.priceCents), dollars(row.amazon?.regularPriceCents), row.amazon?.quantity, row.etsyUnitsSold, row.problems.join(" | "),
   ]);
-  return [["Product", "SKU", "Other SKUs", "Etsy", "Etsy listing ID", "Amazon", "Amazon SKU", "ASIN", "Amazon color", "Amazon price", "Regular price (when on sale)", "Amazon quantity", "Etsy units sold in 90 days", "Problems"], ...lines]
-    .map((line) => line.map(csvCell).join(",")).join("\r\n");
+  return toCsv([["Product", "SKU", "Other SKUs", "Etsy", "Etsy listing ID", "Amazon", "Amazon SKU", "ASIN", "Amazon color", "Amazon price", "Regular price (when on sale)", "Amazon quantity", "Etsy units sold in 90 days", "Problems"], ...lines]);
 }
 
 function formatTime(value) {
@@ -110,6 +117,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   let itemId = null;
   let catalog = null;
   let catalogError = "";
+  let detailsWarning = ""; // what the last downloaded file is missing
   let listing = null;
   let listingError = "";
   let etsyListing = null;
@@ -236,6 +244,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
   function notices() {
     const messages = [
       ...(catalogError ? [catalogError] : []),
+      ...(detailsWarning ? [detailsWarning] : []),
       ...(catalog?.sources || []).filter((source) => source.error).map((source) => `${SOURCE_NAMES[source.source]} could not be checked. ${source.error}${source.fetchedAt ? ` Showing what it reported ${formatTime(source.fetchedAt)}.` : ""}`),
       ...(catalog?.warnings || []),
     ];
@@ -303,7 +312,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     const selection = focusName === "search" ? [focused.selectionStart, focused.selectionEnd] : null;
     const tableLeft = views.catalog.querySelector("[data-table-scroll]")?.scrollLeft || 0;
     views.catalog.innerHTML = `<header class="catalog-header"><div><div class="catalog-heading"><h1>Listings</h1><button type="button" class="orders-refresh-button" data-action="reload" aria-label="Reload from the database" title="Reload from the database" aria-busy="${reloading}"${reloading ? " disabled" : ""}><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg></button></div><p>Products from ShipStation, plus Etsy and Amazon listings with no orders yet.${lastChecked()}</p></div>
-      <div class="catalog-actions"><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><button type="button" class="catalog-button is-primary" data-action="refresh" title="Check ShipStation, Etsy and Amazon again">Refresh</button></div></header>${notices()}${table}`;
+      <div class="catalog-actions"><button type="button" class="catalog-button" data-action="csv" disabled>Download CSV</button><details class="ads-campaign-menu" data-details-menu><summary class="catalog-button" title="Read everything about your listings from Etsy or Amazon">Download all details</summary><div class="ads-campaign-list catalog-download-list" role="group" aria-label="Files">${DETAIL_FILES.map(({ id, label, note }) => `<button type="button" data-download="${id}"><strong>${label}</strong><span>${note}</span></button>`).join("")}</div></details><button type="button" class="catalog-button is-primary" data-action="refresh" title="Check ShipStation, Etsy and Amazon again">Refresh</button></div></header>${notices()}${table}`;
     if (catalog) renderRows();
     const scroller = views.catalog.querySelector("[data-table-scroll]");
     if (scroller) { scroller.scrollTop = tableScroll; scroller.scrollLeft = tableLeft; }
@@ -556,15 +565,41 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     (views.catalog.querySelector(`[data-create="${CSS.escape(etsyListingId)}"]`) || views.catalog.querySelector("[data-search]"))?.focus();
   }
 
-  function downloadCsv() {
-    const rows = sortCatalogRows(filterCatalogRows(catalog.rows, { filter, search }), sort);
-    const url = URL.createObjectURL(new Blob([`\uFEFF${buildCatalogCsv(rows)}`], { type: "text/csv;charset=utf-8" }));
-    const link = Object.assign(document.createElement("a"), { href: url, download: `listings-${new Date().toLocaleDateString("en-CA")}.csv` });
+  function saveCsv(name, csv) {
+    const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+    const link = Object.assign(document.createElement("a"), { href: url, download: `${name}-${new Date().toLocaleDateString("en-CA")}.csv` });
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  function closeDetailsMenu({ focus = false } = {}) {
+    const menu = views.catalog.querySelector("[data-details-menu][open]");
+    if (!menu) return;
+    menu.open = false;
+    if (focus) menu.querySelector("summary").focus();
+  }
+
+  async function downloadDetails(id) {
+    const { label, name, from } = DETAIL_FILES.find((entry) => entry.id === id);
+    closeDetailsMenu();
+    const payload = await runAction({ title: `Downloading ${label}`, description: `Reading everything about your listings from ${from}. This can take a minute.`, progressLabel: `Reading from ${from}...`, failure: `Unable to download ${label}.`, focus: "[data-details-menu] summary" },
+      (accessToken) => fetchListingDetails({ file: id, accessToken }));
+    if (!payload) return;
+    saveCsv(name, toCsv([payload.header, ...payload.rows]));
+    detailsWarning = payload.missing ? `${from} did not share everything about ${payload.missing === 1 ? "1 listing" : `${payload.missing.toLocaleString("en-US")} listings`}, so the ${label} file you downloaded is not complete. Try again in a few minutes.` : "";
+    renderCatalog();
+    views.catalog.querySelector("[data-details-menu] summary").focus({ preventScroll: true });
+  }
+
+  function downloadCsv() {
+    const rows = sortCatalogRows(filterCatalogRows(catalog.rows, { filter, search }), sort);
+    saveCsv("listings", buildCatalogCsv(rows));
+  }
+
   root.addEventListener("scroll", (event) => { if (event.target.matches?.("[data-table-scroll]")) tableScroll = event.target.scrollTop; }, true);
+  root.addEventListener("focusout", (event) => { const menu = event.target.closest("[data-details-menu]"); if (menu && event.relatedTarget && !menu.contains(event.relatedTarget)) closeDetailsMenu(); });
+  root.addEventListener("keydown", (event) => { if (event.key === "Escape" && event.target.closest("[data-details-menu][open]")) closeDetailsMenu({ focus: true }); });
+  document.addEventListener("click", (event) => { if (!event.target.closest?.("[data-details-menu]")) closeDetailsMenu(); });
   root.addEventListener("input", (event) => { if (event.target.matches("[data-search]")) { search = event.target.value; showRowsFromTop(); } });
   root.addEventListener("change", (event) => { if (event.target.matches("[data-customization]")) void saveCustomization(event.target.value || null); });
   root.addEventListener("change", (event) => { if (event.target.matches("[data-sort]")) { sort = event.target.value; showRowsFromTop(); } });
@@ -576,12 +611,13 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
       navigate(route.dataset.route || null);
       return;
     }
-    const control = event.target.closest("[data-filter], [data-match], [data-create], [data-action]");
+    const control = event.target.closest("[data-filter], [data-match], [data-create], [data-download], [data-action]");
     if (control?.dataset.action === "reload-customization") { void loadDraftCustomization(itemId); return; }
     if (!control || views.draft.contains(control)) return;
     if (control.dataset.filter) { filter = control.dataset.filter; showRowsFromTop(); }
     else if (control.dataset.match) openMatchDialog(control.dataset.match);
     else if (control.dataset.create) void createDraft(control.dataset.create);
+    else if (control.dataset.download) void downloadDetails(control.dataset.download);
     else if (control.dataset.action === "reload") void reloadCatalog();
     else if (control.dataset.action === "refresh") void refreshCatalog();
     else if (control.dataset.action === "csv") downloadCsv();
@@ -596,7 +632,7 @@ export function createListingsPage({ root, getAccessToken, onAccessToken, onAuth
     async refresh() { await Promise.all([catalog && !busy ? loadCatalog() : null, editor.refresh()]); },
     reset() {
       epoch += 1;
-      itemId = null; catalog = null; catalogError = ""; listing = null; listingError = ""; etsyListing = null; etsyListingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null; reloading = false;
+      itemId = null; catalog = null; catalogError = ""; detailsWarning = ""; listing = null; listingError = ""; etsyListing = null; etsyListingError = ""; draftCustomization = undefined; draftCustomizationError = ""; filter = "all"; search = ""; sort = "name"; tableScroll = 0; busy = false; loadingCatalog = null; reloading = false;
       root.querySelector(".catalog-match-dialog")?.remove();
       photoViewer.close();
       amazonEditor.reset();

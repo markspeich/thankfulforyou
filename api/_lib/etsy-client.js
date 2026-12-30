@@ -186,5 +186,9 @@ export function createEtsyClient({ fetchImpl = fetch, getAccessToken, sleep = de
   const listActiveListings = ({ shopId, ownerAccess, signal, maxPages }) => listShopListings({ shopId, ownerAccess, signal, maxPages });
   const listEndedListings = ({ shopId, state, signal }) => listShopListings({ shopId, ownerAccess: true, state, signal });
   const getListingsWithImages = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images" })}`, listingResults, signal)).listings;
-  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, uploadListingImage, getVariationImages, updateVariationImages, getListingInventory, getInventoryRecord, updateInventory, listActiveListings, listEndedListings, getListingsWithImages });
+  /** Photos and personalization questions of up to 100 listings. */
+  const getListingDetails = async ({ listingIds, signal }) => (await request(`/listings/batch?${new URLSearchParams({ listing_ids: listingIds.join(","), includes: "Images,Personalization" })}`, listingResults, signal)).listings;
+  /** Up to 100 listings, each with its `inventory`. Etsy answers 404 when it doesn't have one of them any more. */
+  const getListingInventories = async ({ listingIds, signal }) => (await request(`/listings/batch/inventory?${new URLSearchParams({ listing_ids: listingIds.join(",") })}`, listingResults, signal)).listings;
+  return Object.freeze({ iterateReceiptPages, listReceipts, listReceiptTransactions, getListing, updateListing, getListingImages, uploadListingImage, getVariationImages, updateVariationImages, getListingInventory, getInventoryRecord, updateInventory, listActiveListings, listEndedListings, getListingsWithImages, getListingDetails, getListingInventories });
 }
