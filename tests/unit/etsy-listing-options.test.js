@@ -164,10 +164,18 @@ describe("sending Etsy options", () => {
     expect(editing.changes[0].changes[0]).not.toHaveProperty("inventory");
     expect(editing.fields.find((field) => field.id === "options").value).toHaveLength(2);
   });
-  it("leaves listings customers can see alone while options are being tested", async () => {
+  it("changes the options of a listing customers can see", async () => {
     const etsy = setup({ state: "active", value: edited((value) => { value[0].choices[0].name = "Crimson"; }) });
-    await expect(etsy.prepare()).rejects.toThrow("only on draft listings");
+    expect((await etsy.run()).status).toBe("applied");
     const { editing } = await etsy.service.getListing({ workspaceId: "w", userId: "u", listingId: "42" });
-    expect([editing.optionNote.includes("only on draft"), editing.fields.some((field) => field.id === "options")]).toEqual([true, false]);
+    expect([editing.optionNote, editing.fields.some((field) => field.id === "options")]).toEqual([null, true]);
+  });
+  it("does not call a change done when Etsy doesn't show the photo links afterward", async () => {
+    const etsy = setup({ value: edited((value) => { value[0].choices[0].name = "Crimson"; }) });
+    const read = etsy.client.getVariationImages.getMockImplementation();
+    let sent = false;
+    etsy.client.updateVariationImages.mockImplementation(async (values) => { etsy.state.links = values.links; sent = true; });
+    etsy.client.getVariationImages.mockImplementation(async (...args) => { if (sent) throw new Error("down"); return read(...args); });
+    expect((await etsy.run()).status).toBe("accepted");
   });
 });

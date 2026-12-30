@@ -82,7 +82,7 @@ function setup({ inventory = optioned(), changes = [{ field: "price:1=Large", la
   };
   const save = ({ inventory: sent }) => { state.inventory = { ...sent, products: sent.products.map((entry) => ({ ...entry, offerings: entry.offerings.map((offering) => ({ ...offering, price: { amount: Math.round(offering.price * 100), divisor: 100, currency_code: "USD" } })) })) }; };
   const client = {
-    getListing: vi.fn(async () => state.live), getListingImages: vi.fn(async () => []), getInventoryRecord: vi.fn(async () => { if (!state.inventory) throw new Error("none"); return state.inventory; }),
+    getListing: vi.fn(async () => state.live), getVariationImages: vi.fn(async () => []), getListingImages: vi.fn(async () => []), getInventoryRecord: vi.fn(async () => { if (!state.inventory) throw new Error("none"); return state.inventory; }),
     updateInventory: vi.fn(async (values) => { save(values); await put?.(state); }), updateListing: vi.fn(async ({ values }) => { await patch?.(); state.live = { ...state.live, ...values }; }),
   };
   const service = createEtsyListingChangeService({ store, markReconnect: vi.fn(), createClient: () => client, getConnection: async () => ({ status: "connected", etsyShopId: "9", accessToken: "t", accessTokenExpiresAt: "2099-01-01T00:00:00Z", scopes: ["listings_r", "listings_w"] }) });
