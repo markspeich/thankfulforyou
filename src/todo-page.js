@@ -25,10 +25,13 @@ export const needsMe = (item, me) => item.ownerId === me.id && item.status !== "
 export function sortTodoItems(items) {
   return [...items].sort((a, b) => (a.status === "done" && b.status === "done" ? String(b.doneAt).localeCompare(String(a.doneAt)) : PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.number - b.number));
 }
-export function filterTodoItems(items, { filter, search, me }) {
+/** Graphic Design also shows open work of another type while the Graphic Designer has it, such as a picture for a listing. */
+export const isOfType = (item, type, people = []) => item.type === type
+  || (type === "new_design" && item.status !== "done" && people.some((person) => person.id === item.ownerId && person.handlesType === type));
+export function filterTodoItems(items, { filter, search, me, people }) {
   const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return items.filter((item) => {
-    if (filter === "mine" ? !needsMe(item, me) : filter !== "all" && item.type !== filter) return false;
+    if (filter === "mine" ? !needsMe(item, me) : filter !== "all" && !isOfType(item, filter, people)) return false;
     const haystack = `#${item.number} ${item.title} ${item.details}`.toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
@@ -492,7 +495,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
       return `<div class="todo-done-heading">${title}<button type="button" class="catalog-link-button" id="todoDoneToggle" data-todo-action="toggle-done" aria-expanded="${showDone}" aria-label="${label} done items">${label}</button></div>`;
     };
     const entries = (status, items, markup) => (status === "done" && !showDone ? "" : `<ul>${items.map(markup).join("")}</ul>`);
-    const shown = sortTodoItems(filterTodoItems(data.items, { filter, search, me: data.me }));
+    const shown = sortTodoItems(filterTodoItems(data.items, { filter, search, me: data.me, people: data.people }));
     if (!data.items.length) return '<p class="catalog-empty">Nothing here yet. Choose Add item to start the list.</p>';
     if (!shown.length) return '<p class="catalog-empty">No items match.</p>';
     if (view === "board") return `<div class="todo-board" tabindex="0" role="group" aria-label="Board">${STATUS_ORDER.map((status) => { const items = shown.filter((item) => item.status === status); return `<section>${heading(status, items.length)}${entries(status, items, card)}</section>`; }).join("")}</div>`;
@@ -508,7 +511,7 @@ export function createTodoPage({ root, getAccessToken, onAccessToken, onAuthenti
     const range = focused && "selectionStart" in focused && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
     const scrolls = [".todo-view", ".todo-board"].map((name) => { const node = root.querySelector(name); return [name, node?.scrollTop || 0, node?.scrollLeft || 0]; });
     const open = data ? data.items.filter((item) => item.status !== "done") : []; // The counts leave out done items, which start hidden
-    const filters = data ? [["all", "All", open.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries(TYPE_FILTERS).map(([id, label]) => [id, label, open.filter((item) => item.type === id).length])] : [];
+    const filters = data ? [["all", "All", open.length], ["mine", "Needs me", data.items.filter((item) => needsMe(item, data.me)).length], ...Object.entries(TYPE_FILTERS).map(([id, label]) => [id, label, open.filter((item) => isOfType(item, id, data.people)).length])] : [];
     root.innerHTML = `<div class="catalog-view todo-view" data-has-item="${selected != null && Boolean(data)}" data-view="${view}"><header class="catalog-header"><div><div class="todo-title"><h1 tabindex="-1">To-Do</h1>${refreshButton()}</div><p>Graphic design, app changes, and everything else, in one list.</p></div>${data ? button("new", "Add item", "is-primary", `id="todoAdd" ${draft ? "hidden" : ""}`) : ""}</header>
       ${error ? `<div class="catalog-notices" role="alert"><p>${escapeHtml(error)}${data ? " What you see below may be out of date." : ""}</p><p>${button("reload", "Try again", "", `id="todoReload"${refreshing ? " disabled" : ""}`)}</p></div>` : ""}
       ${!data ? (error ? "" : '<p class="catalog-empty" role="status">Loading the To-Do list...</p>') : `${draft ? addForm() : ""}

@@ -5,6 +5,7 @@ const people = [
   { id: "mark", name: "Mark", kind: "person", canApprove: true, handlesType: null },
   { id: "partner", name: "Partner", kind: "person", canApprove: false, handlesType: null },
   { id: "developer", name: "Developer", kind: "claude", canApprove: false, handlesType: "app_change" },
+  { id: "designer", name: "Graphic Designer", kind: "claude", canApprove: false, handlesType: "new_design" },
 ];
 const item = (number, values = {}) => ({ id: `item-${number}`, number, type: "app_change", title: `Item ${number}`, details: "", status: "new", priority: "normal", ownerId: "developer", createdBy: "mark", workerId: null, plan: null, approvedBy: null, approvedAt: null, doneAt: null, closedBy: null, revision: 1, files: [], events: [{ id: "e1", personId: "mark", kind: "change", text: "Added this.", createdAt: time }], ...values });
 const startingItems = () => [
@@ -249,6 +250,17 @@ test("hides done items until asked, in the list and on the board", async ({ page
   await page.reload();
   await expect(toggle("Show")).toBeVisible();
   await expect(row(page, "Old label fix")).toHaveCount(0);
+});
+
+test("shows what the Graphic Designer has under Graphic Design, whatever its type", async ({ page }) => {
+  const items = [...startingItems(), item(4, { title: "Finish listing", type: "other", status: "in_progress", ownerId: "designer" }), item(5, { title: "Old listing", type: "other", status: "done", ownerId: "designer", doneAt: time })];
+  await openApp(page, "/to-do", { items });
+  await page.getByRole("button", { name: "Graphic Design 2" }).click();
+  await expect(page.locator(".todo-row")).toHaveCount(2);
+  await expect(row(page, "Finish listing")).toContainText("Graphic Designer");
+  await expect(page.getByRole("button", { name: "Show done items" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Other 2" }).click();
+  await expect(row(page, "Finish listing")).toBeVisible();
 });
 
 test("counts only open items on the filters, and says when nothing is open", async ({ page }) => {
