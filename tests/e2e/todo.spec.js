@@ -251,6 +251,21 @@ test("hides done items until asked, in the list and on the board", async ({ page
   await expect(row(page, "Old label fix")).toHaveCount(0);
 });
 
+test("counts only open items on the filters, and says when nothing is open", async ({ page }) => {
+  const items = [...startingItems(), item(4, { title: "Spring flyer", type: "marketing", status: "done", doneAt: time })];
+  await openApp(page, "/to-do", { items });
+  await expect(page.getByRole("button", { name: "All 3" })).toBeVisible();
+  await page.getByRole("button", { name: "Marketing 0" }).click();
+  await expect(page.getByText("Nothing open in Marketing.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Done 1" })).toBeVisible();
+  await page.getByRole("button", { name: "Show done items" }).click();
+  await expect(row(page, "Spring flyer")).toBeVisible();
+  await page.getByRole("button", { name: "All 3" }).click();
+  await expect(page.getByText("Nothing open")).toHaveCount(0);
+  await page.getByLabel("Search the list").fill("flyer");
+  await expect(page.getByText("No open items match.")).toBeVisible();
+});
+
 test("closes an item that is not needed, and reopens it", async ({ page }) => {
   const items = [...startingItems(), item(4, { title: "Old label fix", status: "in_progress", ownerId: "developer", workerId: "developer", approvedBy: "mark", approvedAt: time })];
   const state = await openApp(page, "/to-do/4", { items });
