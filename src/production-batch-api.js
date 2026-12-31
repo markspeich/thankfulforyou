@@ -49,6 +49,18 @@ export async function fetchBatchSession(accessToken = null) {
   return payload;
 }
 
+/** Units in the workspace's acrylic and 3D printed batches: { acrylic, printed }. */
+export async function fetchBatchUnitCounts(accessToken = null) {
+  const response = await fetch("/api/batch-session?view=unitCounts", {
+    headers: buildAuthHeaders(accessToken, { Accept: "application/json" }),
+  });
+  const payload = await readJsonOrFallback(response, {});
+  if (!response.ok) {
+    throw Object.assign(new Error(payload.error || "Unable to count the units in the batches."), { status: response.status });
+  }
+  return payload;
+}
+
 export async function fetchProductionBatchSnapshot(batchId, accessToken = null) {
   const response = await fetch(`/api/production-batch?batchId=${encodeURIComponent(batchId)}`, {
     headers: buildAuthHeaders(accessToken, {

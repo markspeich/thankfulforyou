@@ -68,6 +68,8 @@ async function installPrintedBatch(page, {
   shipStationTagging = null,
   extraOrders = 0,
   unmatchedOptions = [],
+  acrylicItems = [],
+  firstQuantity = "1",
 } = {}) {
   await installSupabaseSession(page);
 
@@ -77,7 +79,7 @@ async function installPrintedBatch(page, {
     batch: printedBatch,
     activeOrderItemId: "item-1a",
     orderItems: [
-      { ...buildPrintedItem({ id: "item-1a", orderNumber: "1001", buyerName: "Alice", name: "Sarah", listingId: "555" }), unmatchedOptions },
+      { ...buildPrintedItem({ id: "item-1a", orderNumber: "1001", buyerName: "Alice", name: "Sarah", listingId: "555", quantity: firstQuantity }), unmatchedOptions },
       buildPrintedItem({ id: "item-1b", orderNumber: "1001", buyerName: "Alice", name: "Mason", listingId: "555" }),
       buildPrintedItem({ id: "item-2a", orderNumber: "1002", buyerName: "Bob", name: "Chloe", listingId: "555" }),
       buildPrintedItem({ id: "item-3a", orderNumber: "1003", buyerName: "Cara", name: "Noah", listingId: "999" }),
@@ -115,7 +117,7 @@ async function installPrintedBatch(page, {
       return route.fulfill({ json: printedSnapshot });
     }
     return route.fulfill({
-      json: { batch: acrylicBatch, activeOrderItemId: null, orderItems: [] },
+      json: { batch: acrylicBatch, activeOrderItemId: null, orderItems: acrylicItems },
     });
   });
 
@@ -527,3 +529,22 @@ for (const [name, viewport] of [["computer", { width: 1300, height: 640 }], ["ph
     await page.screenshot({ path: testInfo.outputPath("menu.png") });
   });
 }
+
+test("the menu shows the units in each batch and follows removals", async ({ page }, testInfo) => {
+  let counts = { acrylic: 128, printed: 4 };
+  await page.route("**/api/batch-session?view=unitCounts", (route) => route.fulfill({ json: counts }));
+  await installPrintedBatch(page, { acrylicItems: [buildPrintedItem({ id: "a-1", orderNumber: "3001", buyerName: "Eve", name: "Eve RN", quantity: "125" }), buildPrintedItem({ id: "a-2", orderNumber: "3002", buyerName: "Finn", name: "Finn", quantity: "3" })], firstQuantity: "3" });
+  const menu = page.locator("#workspaceNav");
+  await expect(menu.getByRole("button", { name: "Acrylic Batch, 128 units" })).toContainText("128");
+  // Three of one item and one each of three more.
+  await expect(menu.getByRole("button", { name: "3D Printed Batch, 6 units" })).toContainText("6");
+  await page.screenshot({ path: testInfo.outputPath("batch-units.png"), clip: { x: 0, y: 0, width: 640, height: 1200 } });
+
+  const ws = page.locator("#printedBatchWorkspace");
+  counts = { acrylic: 128, printed: 2 };
+  await ws.locator("[data-action='toggle-order']").first().check();
+  await ws.locator(".printed-batch-queue .printed-tools-menu summary").click();
+  await ws.getByRole("menuitem", { name: "Skip", exact: true }).click();
+  await page.locator("#confirmationDialogConfirmButton").click();
+  await expect(menu.getByRole("button", { name: "3D Printed Batch, 2 units" })).toBeVisible();
+});

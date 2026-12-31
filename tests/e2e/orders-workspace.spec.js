@@ -37,7 +37,7 @@ for (const mode of ["item", "selected", "checked", "paste"]) {
       });
       await gotoAfterBatchLoads(page);
       if (mode === "paste") {
-        await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+        await page.locator("#orderWorkspaceButton").click();
         await page.getByLabel("Batch tools").click();
         await page.getByRole("button", { name: "Paste", exact: true }).click();
       } else {
@@ -69,7 +69,7 @@ for (const mode of ["item", "selected", "checked", "paste"]) {
         await expect(page.locator("#pasteSummaryDialog")).toContainText("saved");
       }
       await page.locator("#pasteSummaryDoneButton").click();
-      await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+      await page.locator("#orderWorkspaceButton").click();
       await expect(page.locator("#orderList .order-row")).toHaveCount(1);
       expect(posts).toHaveLength(1);
       expect(taggingRequests).toHaveLength(0);
@@ -585,7 +585,7 @@ test("updates the URL when switching top-level workspaces", async ({ page }) => 
 
   await gotoAfterBatchLoads(page);
 
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   await expect(page).toHaveURL(/\/production-batch$/);
 
   await page.getByRole("button", { name: "Presets", exact: true }).click();
@@ -1309,7 +1309,7 @@ test("refreshes Orders after saving a new manual production batch design", async
   await expect(ordersWorkspace.getByRole("button", { name: /Order 1001/ })).toBeVisible();
   await expect(ordersWorkspace.getByText("Manual Bob")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Add Design" }).click();
   await page.locator("#textInput").fill("Manual Bob");
@@ -1946,7 +1946,7 @@ test("pastes imported Etsy items into the active production batch", async ({ pag
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -1967,7 +1967,7 @@ test("explains invalid clipboard data without showing import counts", async ({ p
   await installOrdersWorkspaceRoutes(page);
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -1996,7 +1996,7 @@ test("imports through a manual paste fallback when clipboard permission is block
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -2025,7 +2025,7 @@ test("skips duplicate production batch clipboard items without posting to orders
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   await page.getByLabel("Batch tools").click();
   await page.getByRole("button", { name: "Paste", exact: true }).click();
 
@@ -2112,7 +2112,7 @@ test("aborts an Orders batch add when pending Production Batch edits cannot be s
   await installOrdersWorkspaceRoutes(page, { posts: orderPosts });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   saveAttempts = 0;
   failSaves = true;
   await page.locator("#textInput").fill("Unsaved batch edit");
@@ -2164,7 +2164,7 @@ test("hydrates the selected production batch item after adding from Orders", asy
   const firstItemCard = ordersWorkspace.locator(".database-order-item-card").filter({ hasText: "Ada RN" });
   await firstItemCard.getByRole("button", { name: "Item actions" }).click();
   await firstItemCard.getByRole("button", { name: "Add to Acrylic Batch" }).click();
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
 
   const productionWorkspace = page.getByRole("region", { name: "Order items workspace" });
   await expect(productionWorkspace.locator(".order-row.active")).toContainText("Personalization: Ada RN");
@@ -2279,7 +2279,7 @@ test("adds checked orders to the active production batch", async ({ page }) => {
   });
 
   await page.locator("#pasteSummaryDoneButton").click();
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
   const productionWorkspace = page.getByRole("region", { name: "Order items workspace" });
   await expect(productionWorkspace.locator(".order-row.active")).toContainText("Personalization: Ada RN");
 });
@@ -2963,7 +2963,7 @@ test("refreshes all workspace data from the Acrylic Batch header button with con
   });
 
   await gotoAfterBatchLoads(page);
-  await page.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await page.locator("#orderWorkspaceButton").click();
 
   const acrylicWorkspace = page.locator("#ordersWorkspace");
   const headingGroup = acrylicWorkspace.locator(".database-orders-heading-group");
@@ -3115,7 +3115,7 @@ test("uses a compact top bar and slide-out navigation drawer on mobile viewports
 
   // Selecting a workspace switches page, updates top bar title, and closes drawer automatically.
   await mobileToggle.click();
-  await drawer.getByRole("button", { name: "Acrylic Batch", exact: true }).click();
+  await drawer.locator("#orderWorkspaceButton").click();
   await expect(appShell).toHaveAttribute("data-workspace", "orders");
   await expect(appShell).toHaveAttribute("data-mobile-nav-open", "false");
   await expect(drawer).toBeHidden();

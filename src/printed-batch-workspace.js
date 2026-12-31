@@ -92,6 +92,7 @@ const zipStamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, ""
  *   buildKeychainMesh(design, name): Promise<{ mesh, bbox }> (3D preview)
  *   buildKeychainPrintMesh(design, name): Promise<{ mesh, bbox }> (3MF export)
  *   loadBambuProjectSettings(): optional Promise<object> (defaults to /public/keychains/bambu-project-settings.json)
+ *   onUnits(units): the batch was read or changed and now holds this many units
  *   onBatchChanged(): lets the Orders page refresh its batch column
  */
 export function createPrintedBatchWorkspace(deps) {
@@ -128,6 +129,7 @@ export function createPrintedBatchWorkspace(deps) {
   const items = () => state.snapshot?.orderItems || [];
   const groups = () => groupByOrder(items());
   const jobFor = (item) => keychainJobFor(item, state.methods);
+  const reportUnits = () => deps.onUnits?.(items().reduce((total, item) => total + jobFor(item).copies, 0));
   const visibleGroups = (list = groups()) => {
     const query = state.search.trim().toLowerCase();
     return list.filter((group) => matchesSearch(group, query));
@@ -242,6 +244,7 @@ export function createPrintedBatchWorkspace(deps) {
       state.loadError = "";
       state.snapshot = snapshot;
       state.methods = new Map(methods.map((row) => [row.listingKey, row]));
+      reportUnits();
       pruneState();
       const ids = new Set(groups().map((group) => group.id));
       if (!ids.has(state.selectedId)) state.selectedId = groups()[0]?.id || null;
@@ -657,6 +660,7 @@ export function createPrintedBatchWorkspace(deps) {
       const oldIndex = prevGroups.findIndex((group) => group.id === state.selectedId);
       const snapshot = await request(work);
       state.snapshot = { ...state.snapshot, ...snapshot, orderItems: snapshot.orderItems || [] };
+      reportUnits();
       if (clearSelection) state.checkedOrderIds.clear();
       const nextGroups = groups();
       pruneState(nextGroups);

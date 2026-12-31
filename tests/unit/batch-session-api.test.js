@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getSessionContextMock = vi.fn();
+const countBatchUnitsMock = vi.fn();
 const resolveProductionBatchAuthMock = vi.fn();
 
 vi.mock("../../api/_lib/production-batch-store.js", () => ({
+  countBatchUnits: countBatchUnitsMock,
   getSessionContext: getSessionContextMock,
 }));
 
@@ -41,6 +43,17 @@ afterEach(() => {
 });
 
 describe("batch session api", () => {
+  it("counts the units in the batches of the signed-in workspace", async () => {
+    resolveProductionBatchAuthMock.mockResolvedValue({ userId: "user-1", workspaceId: "workspace-1" });
+    countBatchUnitsMock.mockResolvedValue({ acrylic: 42, printed: 7 });
+    const { default: handler } = await import("../../api/batch-session.js");
+    const response = createResponseRecorder();
+    await handler({ method: "GET", headers: {}, query: { view: "unitCounts" } }, response);
+    expect(countBatchUnitsMock).toHaveBeenCalledWith({ workspaceId: "workspace-1" });
+    expect(response.body).toEqual({ acrylic: 42, printed: 7 });
+    expect(getSessionContextMock).not.toHaveBeenCalled();
+  });
+
   it("returns the current operator, workspace, and batch context for an authenticated request", async () => {
     resolveProductionBatchAuthMock.mockResolvedValue({
       userId: "user-1",

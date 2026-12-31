@@ -650,6 +650,40 @@ export async function loadOtherBatchTagItems({ workspaceId, excludeBatchId }) {
   }));
 }
 
+/**
+ * Units (item quantities added up) in the workspace's current acrylic and 3D printed batches, for
+ * the menu. Counts the same items `loadProductionBatch` returns, without reading their designs.
+ */
+export async function countBatchUnits({ workspaceId }) {
+  const supabase = createSupabaseAdminClient();
+  const batches = () => supabase.from("production_batches").select("id").eq("workspace_id", workspaceId);
+  const countUnits = async (findBatch) => {
+    const { data: batch, error: batchError } = await findBatch.maybeSingle();
+    if (batchError) throw batchError;
+    if (!batch) return 0;
+    const { data: members, error: membersError } = await supabase
+      .from("batch_items")
+      .select("order_item_id")
+      .eq("workspace_id", workspaceId)
+      .eq("batch_id", batch.id)
+      .neq("status", "archived");
+    if (membersError) throw membersError;
+    if (!members?.length) return 0;
+    const { data: items, error: itemsError } = await supabase
+      .from("order_items")
+      .select("quantity")
+      .eq("workspace_id", workspaceId)
+      .in("id", members.map((row) => row.order_item_id));
+    if (itemsError) throw itemsError;
+    return (items || []).reduce((total, { quantity }) => total + (quantity > 0 ? quantity : 1), 0);
+  };
+  const [acrylic, printed] = await Promise.all([
+    countUnits(batches().eq("kind", "acrylic").order("updated_at", { ascending: false }).limit(1)),
+    countUnits(batches().eq("kind", "printed")),
+  ]);
+  return { acrylic, printed };
+}
+
 /** The batch's snapshot plus the other batch's orders, for shared-tag reconciliation. */
 export async function loadTaggingSnapshot({ batchId, workspaceId }) {
   const [snapshot, otherItems] = await Promise.all([

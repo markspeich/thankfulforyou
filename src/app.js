@@ -82,6 +82,7 @@ import {
   mutateSelectedProductionBatchItems,
   fetchProductionBatchSnapshot,
   fetchBatchSession,
+  fetchBatchUnitCounts,
   ProductionBatchConflictError,
   removeProductionBatchItem,
   saveProductionBatchSnapshot,
@@ -198,6 +199,7 @@ import { createAlertsPage } from "./alerts-page.js";
 import { createTodoPage } from "./todo-page.js";
 import { createListingsPage } from "./listings-page.js";
 import { createAmazonAdsPage } from "./amazon-ads-page.js";
+import { createBatchUnitCounts } from "./batch-unit-counts.js";
 import { createPrintedBatchWorkspace } from "./printed-batch-workspace.js";
 import { createDashboardWorkspace } from "./dashboard-workspace.js";
 import { buildMarketplaceOrderUrl, buildMarketplaceOrderUrlForSource, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
@@ -816,6 +818,13 @@ const dashboardWorkspaceController = dashboardWorkspace ? createDashboardWorkspa
     },
   },
 }) : null;
+const batchUnitCounts = createBatchUnitCounts({
+  fetchCounts: fetchBatchUnitCounts,
+  onCount: renderBatchUnits,
+  getAccessToken: () => productionBatchAccessToken,
+  onAccessToken(token) { productionBatchAccessToken = token; },
+});
+let shownAcrylicUnits = null;
 const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBatchWorkspace({
   root: printedBatchWorkspace,
   getAccessToken: () => productionBatchAccessToken,
@@ -827,6 +836,7 @@ const printedBatchWorkspaceController = printedBatchWorkspace ? createPrintedBat
       writeAppRoute({ workspace: "printedBatch", itemId: id });
     }
   },
+  onUnits(units) { batchUnitCounts.setLocal("printed", units); },
   onBatchChanged() { invalidateDatabaseOrders(); },
   onRefresh() { return refreshWorkspaceData({ source: "printedBatch" }); },
   isRefreshing: () => workspaceRefreshing,
@@ -1154,6 +1164,8 @@ function handleProductionBatchAuthenticationRequired(detail = "Production batch 
   alertsWorkspaceController?.reset();
   todoWorkspaceController?.reset();
   amazonAdsWorkspaceController?.reset();
+  batchUnitCounts.reset();
+  shownAcrylicUnits = null;
   dashboardWorkspaceController?.reset();
   printedBatchWorkspaceController?.reset();
   disableProductionBatchSync(detail);
@@ -1313,6 +1325,8 @@ async function handleProductionBatchSignOut() {
   alertsWorkspaceController?.reset();
   todoWorkspaceController?.reset();
   amazonAdsWorkspaceController?.reset();
+  batchUnitCounts.reset();
+  shownAcrylicUnits = null;
   dashboardWorkspaceController?.reset();
   printedBatchWorkspaceController?.reset();
 
@@ -8151,6 +8165,8 @@ function loadDatabaseOrders({ force = false, reset = false, append = false, awai
   if (shouldAppend && (!databaseOrdersHasMore || !databaseOrdersNextCursor || databaseOrdersLoading)) {
     return databaseOrdersLoadPromise || Promise.resolve();
   }
+  // A forced load follows a change to orders, which may have changed a batch too.
+  if (force) void batchUnitCounts.refresh();
   if (shouldReset) {
     databaseOrdersLoadController?.abort();
   } else if (databaseOrdersLoading) {
@@ -9320,6 +9336,7 @@ async function updateCheckedDatabaseOrdersStatus({
       await loadDatabaseOrders({ force: true });
     } else {
       applyOrderItemsStatusDelta(payload);
+      void batchUnitCounts.refresh();
     }
     updateWorkflowAlert(successMessage, "success");
     if (syncingRemoval && payload.shipStationTagging) {
@@ -12171,6 +12188,11 @@ function renderOrderList() {
 
   orderCountOutput.textContent = String(orders.length);
   orderItemCountOutput.textContent = String(orderItemCount);
+  // This list redraws often, so only a changed number goes to the menu.
+  if (isProductionBatchSyncEnabled() && orderItemCount !== shownAcrylicUnits) {
+    shownAcrylicUnits = orderItemCount;
+    batchUnitCounts.setLocal("acrylic", orderItemCount);
+  }
   completeCountOutput.textContent = `${completeCount} of ${orders.length}`;
   progressCountOutput.textContent = String(progressCount);
   if (notStartedCountOutput) {
@@ -13341,6 +13363,7 @@ function setActiveWorkspace(workspace, options = {}) {
     if (activeWorkspace === "todo") void todoWorkspaceController?.open(options.routeItemId || null);
     else void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
     void amazonAdsWorkspaceController?.refreshCount({ maxAgeMs: ALERTS_MAX_AGE_MS });
+    void batchUnitCounts.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
   }
   if (activeWorkspace === "amazonAds" && productionBatchAccessToken) {
     void amazonAdsWorkspaceController?.open(amazonAdsPage);
@@ -13506,6 +13529,7 @@ function refreshStaleAlerts() {
   void alertsWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
   void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
   void amazonAdsWorkspaceController?.refreshCount({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
+  void batchUnitCounts.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
 }
 
 function renderTodoIndicator(count) {
@@ -13515,6 +13539,17 @@ function renderTodoIndicator(count) {
     badge.textContent = count > 99 ? "99+" : String(count);
   }
   todoWorkspaceButton?.setAttribute("aria-label", count ? `To-Do, ${count} for you` : "To-Do");
+}
+
+/** Units in a production batch. The whole number shows, because it is an amount of work, not a reminder. */
+function renderBatchUnits(kind, units) {
+  const badge = document.querySelector(`[data-batch-badge="${kind}"]`);
+  if (!badge) return;
+  badge.hidden = !units;
+  badge.textContent = String(units);
+  const button = badge.closest("button");
+  const name = button.querySelector(".workspace-nav-label").textContent;
+  button.setAttribute("aria-label", units ? `${name}, ${units} unit${units === 1 ? "" : "s"}` : name);
 }
 
 /** Ad changes that wait for this person's Confirm, on Campaigns and on Ad changes. */

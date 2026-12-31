@@ -1,5 +1,5 @@
 import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
-import { getSessionContext } from "./_lib/production-batch-store.js";
+import { countBatchUnits, getSessionContext } from "./_lib/production-batch-store.js";
 
 export default async function handler(req, res) {
   try {
@@ -10,6 +10,10 @@ export default async function handler(req, res) {
     }
 
     req.auth = await resolveProductionBatchAuth(req);
+    if (req.query?.view === "unitCounts") {
+      res.status(200).json(await countBatchUnits({ workspaceId: req.auth.workspaceId }));
+      return;
+    }
     const context = await getSessionContext(req.auth);
     res.status(200).json(context);
   } catch (error) {
