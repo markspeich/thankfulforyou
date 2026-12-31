@@ -6658,6 +6658,16 @@ img.database-order-row-thumbnail {
 .listings-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .listings-image .listings-image-delete, .listings-header-actions .listings-delete-draft { border: 1px solid #b42318; background: #fff; color: #b42318; box-shadow: none; }
 .listings-image .listings-image-delete:hover:not(:disabled), .listings-header-actions .listings-delete-draft:hover:not(:disabled) { background: #fef3f2; color: #b42318; }
+/* The handle sits above the photo, wherever it is in the markup. */
+.listings-drag-handle { order: -1; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; border-radius: 6px; background: #eef4f6; color: var(--muted); font-size: .78rem; font-weight: 700; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.listings-image { position: relative; }
+.listings-image:has([data-photo-drag]) .photo-thumbnail { cursor: grab; }
+.listings-image.is-dragging { opacity: .4; }
+.listings-image:is(.is-drop-before, .is-drop-after)::after { content: ""; position: absolute; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: #00807c; }
+.listings-image.is-drop-before::after { left: -8px; }
+.listings-image.is-drop-after::after { right: -8px; }
+.listings-drag-ghost { position: fixed; z-index: 1000; top: 0; left: 0; aspect-ratio: 1; object-fit: contain; border: 2px solid #00807c; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px rgb(0 0 0 / 25%); opacity: .9; pointer-events: none; }
+.is-dragging-photo, .is-dragging-photo * { cursor: grabbing !important; user-select: none; }
 .listings-image-place { margin: 0; font-size: .86rem; font-weight: 700; }
 .listings-image-place select { min-height: 32px; }
 .listings-source-photo { display: grid; align-content: start; gap: 6px; }

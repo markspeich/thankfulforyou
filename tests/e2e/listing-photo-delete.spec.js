@@ -181,6 +181,57 @@ test("the position of an included photo can be changed and is saved with the dra
   await page.locator(".listings-images-card").screenshot({ path: testInfo.outputPath("photo-order.png") });
   await page.getByRole("button", { name: "Save draft" }).click();
   await expect(page.getByText("Saved draft", { exact: true })).toBeVisible();
-  expect((state.posts.at(-1).changes || {}).images.map((image) => image.id)).toEqual([id(1), id(2), id(4), id(3)]);
+  expect((state.posts.at(-1).changes || {}).images.map((image) => image.id)).toEqual([id(1), id(4), id(3), id(2)]);
   await expect(moved).toHaveValue("1");
+});
+
+test("included photos are dragged into order with a mouse, and Escape cancels", async ({ page }, testInfo) => {
+  const images = [...PHOTOS.map((image) => (image.id === id(3) ? { ...image, selected: true, approved: true } : image)), photo(5, "uploaded", "navy", { selected: true, approved: true })];
+  await mount(page, draftWith({ images }), (route) => route.fulfill({ json: {} }));
+  await page.evaluate(async () => { (await import("/src/photo-viewer.js")).createPhotoViewer({ root: document.querySelector("main") }); });
+  const places = () => page.locator("[data-image-place]").evaluateAll((lists) => lists.map((list) => list.dataset.imagePlace));
+  await page.locator(".listings-gallery").scrollIntoViewIfNeeded();
+  const drag = async (from, to, side) => {
+    const start = await card(page, from).locator(".photo-thumbnail").boundingBox(); const end = await card(page, to).boundingBox();
+    await page.mouse.move(start.x + 40, start.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width * side, end.y + 60, { steps: 5 });
+  };
+  await drag(5, 3, 0.2);
+  await expect(card(page, 3)).toHaveClass(/is-drop-before/);
+  await page.locator(".listings-images-card").screenshot({ path: testInfo.outputPath("dragging.png") });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(await places()).toEqual([id(3), id(4), id(5)]);
+  await drag(5, 3, 0.2);
+  await page.mouse.up();
+  expect(await places()).toEqual([id(5), id(3), id(4)]);
+  // The main image keeps the first place, and letting go never opens a photo.
+  await drag(4, 1, 0.1);
+  await page.mouse.up();
+  expect(await places()).toEqual([id(4), id(5), id(3)]);
+  await expect(page.locator(".listings-drag-ghost, dialog")).toHaveCount(0);
+  await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+  await card(page, 4).locator(".photo-thumbnail").click();
+  await expect(page.locator("dialog.photo-viewer")).toBeVisible();
+});
+
+test("a finger drags a photo by its handle on a phone", async ({ browser, baseURL }, testInfo) => {
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const images = PHOTOS.map((image) => (image.id === id(3) ? { ...image, selected: true, approved: true } : image));
+  await mount(page, draftWith({ images }), (route) => route.fulfill({ json: {} }));
+  const handle = card(page, 4).locator("[data-photo-drag]");
+  await card(page, 3).scrollIntoViewIfNeeded();
+  await handle.scrollIntoViewIfNeeded();
+  const start = await handle.boundingBox(); const end = await card(page, 3).boundingBox();
+  const client = await context.newCDPSession(page);
+  const touch = (type, x, y) => client.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  const from = [start.x + 30, start.y + 10]; const to = [end.x + 10, end.y + 60];
+  await touch("touchStart", ...from);
+  for (let step = 1; step <= 6; step += 1) await touch("touchMove", from[0] + ((to[0] - from[0]) * step) / 6, from[1] + ((to[1] - from[1]) * step) / 6);
+  await page.screenshot({ path: testInfo.outputPath("phone.png") });
+  await touch("touchEnd");
+  await expect(card(page, 4).locator("[data-image-place]")).toHaveValue("1");
+  await context.close();
 });

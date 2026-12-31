@@ -1039,7 +1039,8 @@ For batch Etsy order sessions, the preferred workflow is:
   - Offering for sale follows the same steps for each color: price and 1 unit, customization in Seller Central with its own tick, then the full quantity. One review covers all colors that are ready for the same step. The main entry is never offered.
   - The go-live checklist has a line for the colors, and a line after creation is done only when every color is. The Listings page links the main entry and every color to the draft's Etsy listing.
   - Not included: colors for groups or listings made outside this draft page, sizes, and reel types as variations (reel types stay in the customization template).
-- Photo order in a draft (operator, December 31, 2026): every included photo in `Gallery review` has a `Position`, saved with the draft. Amazon gets the photos in that order.
+- Photo order in a draft (operator, December 30, 2026): every included photo in `Gallery review` can be dragged into place (operator, December 30, 2026), or moved with its `Position` list, which also works with a keyboard. The order is saved with the draft, and Amazon gets the photos in that order.
+  - A mouse can drag the picture or the handle above it; a finger drags the handle, so the page can still scroll. Escape cancels. After a move, photos that are not included go behind the others.
   - The main image is always first. To put another photo first, choose it as the main image. Changing a position does not remove an approval.
   - With variations, each one shows its own main photo first, then the shared photos in the chosen order.
   - Photos added later go last. The order of the Etsy photos, and the photos used to write copy, do not change.

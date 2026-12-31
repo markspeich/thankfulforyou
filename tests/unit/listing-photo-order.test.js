@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyListingChanges, createListingStore, normalizeListingChanges } from "../../api/_lib/listing-store.js";
 import { selectAmazonPhotos } from "../../api/_lib/listing-amazon-production.js";
 import { movePhoto, orderedPhotos } from "../../src/amazon-colors.js";
+import { dropPlace } from "../../src/listing-photo-drag.js";
 import { applyDraftChanges, mergeUploadedDraft, normalizeListingDraft } from "../../src/listings-workspace.js";
 
 const photo = (id, flags = {}) => ({ id, url: `https://cdn.example.com/${id}.jpg`, kind: "original", selected: true, main: false, approved: true, ...flags });
@@ -14,9 +15,13 @@ describe("photo order in a draft", () => {
   it("moves an included photo and keeps the main image first and approvals as they were", () => {
     expect(ids(orderedPhotos({ images }))).toEqual(["b", "a", "c"]);
     const moved = applyDraftChanges({ images }, { imageId: "c", place: 1 }).images;
-    expect(ids(moved)).toEqual(["b", "off", "c", "a"]);
+    expect(ids(moved)).toEqual(["b", "c", "a", "off"]);
     expect(moved.filter((image) => image.selected).every((image) => image.approved)).toBe(true);
     expect(ids(selectAmazonPhotos({ images: moved }).photos)).toEqual(["b", "c", "a"]);
+  });
+  it("works out the place of a drop next to another photo", () => {
+    const place = (from, target, isAfter) => dropPlace({ from, target, isAfter, first: 1 });
+    expect([place(3, 1, false), place(3, 1, true), place(1, 3, false), place(1, 3, true), place(2, 2, true), place(3, 0, true), place(3, 0, false)]).toEqual([1, 2, 2, 3, 2, 1, 1]);
   });
   it("refuses to move the main image, a photo that is not included, or past either end", () => {
     for (const [id, place] of [["b", 2], ["off", 1], ["a", 0], ["a", 3], ["a", NaN]]) expect(movePhoto({ images }, id, place)).toBe(images);
@@ -33,7 +38,7 @@ describe("photo order in a draft", () => {
   it("keeps an unsaved order when a photo is uploaded, with the new photo last", () => {
     const saved = normalizeListingDraft({ id: "d", images });
     const local = applyDraftChanges({ ...saved, _saved: saved }, { imageId: "c", place: 1 });
-    expect(ids(mergeUploadedDraft(local, { id: "d", images: [photo("new"), ...images] }).images)).toEqual(["b", "off", "c", "a", "new"]);
+    expect(ids(mergeUploadedDraft(local, { id: "d", images: [photo("new"), ...images] }).images)).toEqual(["b", "c", "a", "off", "new"]);
     expect(ids(mergeUploadedDraft({ ...saved, _saved: saved }, { id: "d", images: [photo("new"), ...images] }).images)).toEqual(["new", "a", "off", "b", "c"]);
   });
   it("saves the order with the draft, and keeps it through other edits", async () => {

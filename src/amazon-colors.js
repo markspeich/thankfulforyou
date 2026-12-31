@@ -37,7 +37,7 @@ export function photosFor(draft, imageId) {
 }
 /** The included photos in the order Amazon gets them: the main image, then the others. Variations' own photos are left out. */
 export const orderedPhotos = (draft) => photosFor(draft, mainImageId(draft));
-/** Moves an included photo to another place in that order. Photos that have no place there stay where they are. */
+/** Moves an included photo to another place in that order. Photos that have no place there go behind the others. */
 export function movePhoto(draft, imageId, place) {
   const order = orderedPhotos(draft);
   const from = order.findIndex((image) => image.id === imageId);
@@ -45,7 +45,7 @@ export function movePhoto(draft, imageId, place) {
   if (from < first || !Number.isInteger(place) || place < first || place >= order.length) return draft.images;
   const placed = new Set(order.map((image) => image.id));
   order.splice(place, 0, ...order.splice(from, 1));
-  return draft.images.map((image) => (placed.has(image.id) ? order.shift() : image));
+  return [...order, ...draft.images.filter((image) => !placed.has(image.id))];
 }
 const mainImageId = (draft) => (draft.images || []).find((image) => image.main)?.id || null;
 
