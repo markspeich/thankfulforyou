@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { LIGHTBURN_HELPER_URL, sendFileToLightBurn } from "../../src/lightburn-helper.js";
+import { LIGHTBURN_HELPER_DOWNLOAD_URL, LIGHTBURN_HELPER_URL, sendFileToLightBurn } from "../../src/lightburn-helper.js";
 
 const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
 const send = (fetchImpl) => sendFileToLightBurn({ content: "<svg/>", filename: "batch.svg", fetchImpl });
@@ -28,7 +29,11 @@ describe("sendFileToLightBurn", () => {
   });
 
   it("explains a missing helper and a timeout differently", async () => {
-    await expect(send(async () => { throw new TypeError("Failed to fetch"); })).rejects.toThrow(/Start the helper/);
+    await expect(send(async () => { throw new TypeError("Failed to fetch"); })).rejects.toMatchObject({ helperMissing: true });
     await expect(send(async () => { throw new DOMException("late", "TimeoutError"); })).rejects.toThrow(/before you send them again/);
+  });
+
+  it("offers an installer that ships with the app", () => {
+    expect(existsSync(new URL(`../..${LIGHTBURN_HELPER_DOWNLOAD_URL}`, import.meta.url))).toBe(true);
   });
 });
