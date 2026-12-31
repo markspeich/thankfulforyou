@@ -36,7 +36,7 @@ function createFakeSupabase(tables) {
 }
 
 describe("planFinishedOrderItemClosures", () => {
-  it("completes shipped orders, skips cancelled or refunded ones, and holds batched items", () => {
+  it("completes shipped orders, skips cancelled or refunded ones, and holds only cancelled items that are batched", () => {
     const plan = planFinishedOrderItemClosures({
       openItems: [
         { id: "a1", order_number: "1001" },
@@ -45,6 +45,7 @@ describe("planFinishedOrderItemClosures", () => {
         { id: "c1", order_number: "1003" },
         { id: "d1", order_number: "1004" },
         { id: "e1", order_number: "1005" },
+        { id: "f1", order_number: "1006" },
       ],
       salesOrders: [
         { order_number: "1001", status: "shipped" },
@@ -52,13 +53,14 @@ describe("planFinishedOrderItemClosures", () => {
         { order_number: "1003", status: "refunded" },
         { order_number: "1004", status: "paid" },
         { order_number: "1005", status: "shipped" },
+        { order_number: "1006", status: "canceled" },
       ],
-      batchedItemIds: new Set(["e1"]),
+      batchedItemIds: new Set(["e1", "f1"]),
     });
-    expect(plan.closures).toEqual({ complete: ["a1", "a2"], skipped: ["b1", "c1"] });
-    expect(plan.shippedOrders).toEqual(["1001"]);
+    expect(plan.closures).toEqual({ complete: ["a1", "a2", "e1"], skipped: ["b1", "c1"] });
+    expect(plan.shippedOrders).toEqual(["1001", "1005"]);
     expect(plan.canceledOrders).toEqual(["1002", "1003"]);
-    expect(plan.heldInBatchOrders).toEqual(["1005"]);
+    expect(plan.heldInBatchOrders).toEqual(["1006"]);
   });
 });
 
@@ -102,13 +104,20 @@ describe("closeFinishedOrderItems", () => {
     expect(data.order_items[0].updated_at).toBe("2026-12-20T15:00:00.000Z");
   });
 
-  it("leaves items in an active production batch open", async () => {
+  it("completes a shipped item in an active batch without touching its membership, and holds a cancelled one", async () => {
     const data = tables();
-    data.batch_items.push({ workspace_id: "ws", order_item_id: "a1", status: "active" });
-    const result = await closeFinishedOrderItems({ workspaceId: "ws", supabase: createFakeSupabase(data) });
-    expect(result.heldInBatchOrders).toEqual(["1001"]);
-    expect(data.order_items.find((row) => row.id === "a1").status).toBe("open");
-    expect(result.closedItems).toBe(1);
+    data.batch_items.push(
+      { workspace_id: "ws", order_item_id: "a1", status: "active" },
+      { workspace_id: "ws", order_item_id: "b1", status: "active" },
+    );
+    const supabase = createFakeSupabase(data);
+    const result = await closeFinishedOrderItems({ workspaceId: "ws", supabase });
+    expect(result.shippedOrders).toEqual(["1001"]);
+    expect(result.heldInBatchOrders).toEqual(["1002"]);
+    expect(data.order_items.find((row) => row.id === "a1").status).toBe("complete");
+    expect(data.order_items.find((row) => row.id === "b1").status).toBe("open");
+    expect(data.batch_items.every((row) => row.status === "active")).toBe(true);
+    expect(supabase.updates.every((update) => update.table === "order_items")).toBe(true);
   });
 
   it("writes nothing on a dry run", async () => {

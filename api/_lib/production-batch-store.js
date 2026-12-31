@@ -274,7 +274,7 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
   const [storedItemsResult, presetsResult, sizeGuidesResult] = await Promise.all([
     nextOrderItems.length
       ? supabase.from("order_items")
-        .select("id, imported_color, text_color, source_json")
+        .select("id, status, imported_color, text_color, source_json")
         .eq("workspace_id", snapshot.batch.workspaceId)
         .in("id", nextOrderItems.map(row => row.id))
       : noRows,
@@ -307,6 +307,8 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
         : stored ? stored.text_color ?? "" : row.text_color || "";
       return {
         ...row,
+        // Saving a design must not reopen an order that is already complete (for example, shipped).
+        status: stored?.status === "complete" ? "complete" : row.status,
         imported_color: color || null,
         text_color: textColor || null,
         source_json: {

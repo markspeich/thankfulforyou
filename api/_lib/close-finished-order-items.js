@@ -3,8 +3,9 @@
 // receipts and ShipStation's Amazon orders, so this runs right after it:
 //   shipped            -> item status "complete"
 //   canceled/refunded  -> item status "skipped"
-// Items that sit in a production batch are left alone; completing or editing
-// the batch closes them as before.
+// A shipped item that is still in an active production batch is completed too,
+// and its batch membership is not touched, so it stays in the batch until the
+// batch is completed. A canceled or refunded item in a batch stays open.
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 
 const CHUNK_SIZE = 200;
@@ -46,11 +47,11 @@ export function planFinishedOrderItemClosures({ openItems = [], salesOrders = []
     const number = text(item?.order_number);
     const salesStatus = salesStatusByOrder.get(number);
     if (!salesStatus) continue;
-    if (batchedItemIds.has(item.id)) {
+    const nextStatus = CLOSED_STATUS_BY_SALES_STATUS[salesStatus];
+    if (nextStatus !== "complete" && batchedItemIds.has(item.id)) {
       heldInBatchOrders.add(number);
       continue;
     }
-    const nextStatus = CLOSED_STATUS_BY_SALES_STATUS[salesStatus];
     closures[nextStatus].push(item.id);
     (nextStatus === "complete" ? shippedOrders : canceledOrders).add(number);
   }

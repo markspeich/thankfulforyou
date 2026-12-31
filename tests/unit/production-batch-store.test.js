@@ -6,6 +6,7 @@ const supabaseMock = vi.hoisted(() => ({
   storedOrderItemIds: ["order-1"],
   storedColor: "Hot Pink",
   storedTextColor: "Navy Blue",
+  storedStatus: "open",
   rpcError: null,
   fontAliases: [],
   presets: [],
@@ -185,6 +186,7 @@ function createSelectChain(table) {
           data: supabaseMock.storedOrderItemIds.map((id) => ({
             id,
             workspace_id: "workspace-1",
+            status: supabaseMock.storedStatus,
             amazon_customization_json: { private: "raw Amazon document" },
             imported_color: supabaseMock.storedColor,
             text_color: supabaseMock.storedTextColor,
@@ -220,6 +222,7 @@ afterEach(() => {
   supabaseMock.storedOrderItemIds = ["order-1"];
   supabaseMock.storedColor = "Hot Pink";
   supabaseMock.storedTextColor = "Navy Blue";
+  supabaseMock.storedStatus = "open";
   supabaseMock.rpcError = null;
   supabaseMock.fontAliases = [];
   supabaseMock.sizeGuides = [];
@@ -653,6 +656,13 @@ describe("explicit production color updates", () => {
     const row = supabaseMock.calls.find(c => c.table === "order_items" && c.operation === "upsert").payload[0];
     expect(row.imported_color).toBe(expected);
     expect(row.source_json.colorName).toBe(expected || "");
+  });
+  it.each(["complete", "open"])("keeps an order item %s when its design is saved", async (status) => {
+    supabaseMock.storedStatus = status;
+    const { saveProductionBatch } = await import("../../api/_lib/production-batch-store.js");
+    await saveProductionBatch({ snapshot: snapshot("Hot Pink"), userId: "user-1" });
+    const row = supabaseMock.calls.find(c => c.table === "order_items" && c.operation === "upsert").payload[0];
+    expect(row.status).toBe(status);
   });
   it("does not restore a cleared color on a later stale save", async () => {
     supabaseMock.storedColor = null;
