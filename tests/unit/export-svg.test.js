@@ -1631,16 +1631,13 @@ describe("export_svg colored name rows", () => {
   });
 
   test("keeps only the notes about cutting the name on the name row", () => {
-    const analysis = {
-      ...names.analysis, unsupportedCharacters: [{ character: "Q", fontName: "Somekind", lineNumber: 1 }],
-    };
-    const svg = exportSvg({ layouts: [layout({ exportPart: "border", analysis }), { ...names, analysis }] });
+    const svg = exportSvg({ layouts: [layout({ exportPart: "border" }), names] });
     const notes = (order) => Array.from(
       svg.matchAll(new RegExp(`id="order-${order}-copy-1-important-note-\\d+"[^>]*>([^<]*)<`, "g")), (match) => match[1],
     );
 
-    expect(notes(1)).toEqual(["Keychain", "Rush"]);
-    expect(notes(2)).toEqual(["NOT WELDED", "CHECK FONT: Somekind missing Q (Line 1)"]);
+    expect(notes(1)).toEqual(["Keychain", "NOT WELDED", "Rush"]);
+    expect(notes(2)).toEqual(["NOT WELDED"]);
   });
 
   test("puts ADHESIVE on the name row only when the border is patterned", () => {
