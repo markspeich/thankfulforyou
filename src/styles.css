@@ -800,6 +800,20 @@ select {
   }
 }
 
+.batch-quick-actions-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@container (max-width: 560px) {
+  .batch-quick-actions-three .batch-tool-button.batch-quick-action {
+    padding-inline: 8px;
+  }
+
+  .batch-quick-actions-three .batch-tool-icon {
+    display: none;
+  }
+}
+
 .batch-tool-button.batch-quick-action-primary {
   --button-current-text: #f7fbfd;
   --button-current-enabled: #2f7589;

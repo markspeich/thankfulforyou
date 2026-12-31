@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import sys
@@ -23,7 +24,11 @@ class handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
             previous_asset_env = self._configure_asset_request_context()
             try:
-                self._send_svg(200, build_svg(payload))
+                body = build_svg(payload)
+                if isinstance(payload, dict) and payload.get("outputMode") == "lightburn":
+                    self._send_lightburn(200, body)
+                else:
+                    self._send_svg(200, body)
             finally:
                 self._restore_asset_request_context(previous_asset_env)
         except Exception as error:
@@ -66,6 +71,16 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", 'attachment; filename="badge-reel-layout.svg"')
         self.end_headers()
         self.wfile.write(body.encode("utf-8"))
+
+    def _send_lightburn(self, status, body):
+        # Large batches exceed Vercel's 4.5 MB response limit unless compressed.
+        content = gzip.compress(body.encode("utf-8"), 6)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
 
     def _send_text(self, status, body):
         self.send_response(status)

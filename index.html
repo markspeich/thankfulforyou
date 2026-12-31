@@ -377,7 +377,16 @@
               </div>
               </details>
             </div>
-            <div class="batch-quick-actions" aria-label="Frequent batch actions">
+            <div class="batch-quick-actions batch-quick-actions-three" aria-label="Frequent batch actions">
+              <button id="sendToLightBurnButton" class="batch-tool-button batch-quick-action" type="button">
+                <span class="batch-tool-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" focusable="false">
+                    <path d="M4 12h11M11 8l4 4-4 4" />
+                    <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" />
+                  </svg>
+                </span>
+                <span class="batch-tool-label">Send to LightBurn</span>
+              </button>
               <button id="copyCompletedButton" class="batch-tool-button batch-quick-action batch-quick-action-primary" type="button">
                 <span class="batch-tool-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" focusable="false">
@@ -1417,6 +1426,7 @@
           <tbody></tbody>
         </table>
         <div id="pasteSummaryActions" class="confirmation-dialog-actions">
+          <a id="operationHelperDownload" class="confirmation-dialog-button confirmation-dialog-cancel" download hidden>Get LightBurn Helper</a>
           <button id="pasteSummaryDoneButton" class="confirmation-dialog-button confirmation-dialog-confirm" type="button">
             Done
           </button>

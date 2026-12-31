@@ -22,10 +22,15 @@ from fontTools.svgLib.path import parse_path as draw_svg_path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import pyclipper
 from shapely import BufferJoinStyle
-from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 from shapely.validation import make_valid
+
+if __package__:
+    from .export_lightburn import build_lightburn_project, make_piece
+else:
+    from export_lightburn import build_lightburn_project, make_piece
 
 MM_PER_INCH = 25.4
 BATCH_EXPORT_START_STEP_MM = 2.03 * MM_PER_INCH
@@ -1686,7 +1691,7 @@ def build_color_label(order, instance_id, translate_y, x=None, y=None, center_ve
     )
 
 
-def build_important_notes(order, instance_id, x, center_y):
+def important_note_lines(order):
     notes = []
     # When a colored name has its own row, the name's row label already shows its
     # color and ADHESIVE, and notes about the whole design stay with the border.
@@ -1715,6 +1720,11 @@ def build_important_notes(order, instance_id, x, center_y):
     custom_notes = order.get("custom_notes", "")
     if isinstance(custom_notes, str) and not is_name_row:
         notes.extend(line.strip() for line in custom_notes.splitlines() if line.strip())
+    return notes
+
+
+def build_important_notes(order, instance_id, x, center_y):
+    notes = important_note_lines(order)
     if not notes:
         return ""
 
@@ -2737,6 +2747,9 @@ def build_svg(payload):
     if isinstance(payload, dict) and payload.get("outputMode") == "fixed-design":
         return build_fixed_design_svg(build_single_order_paths(root, payload))
 
+    if isinstance(payload, dict) and payload.get("outputMode") == "lightburn":
+        return build_lightburn_batch(root, payload)
+
     if isinstance(payload, dict) and isinstance(payload.get("layouts"), list):
         return build_batch_svg(root, payload["layouts"])
 
@@ -2751,6 +2764,119 @@ def build_svg(payload):
     if order.get("quantity", 1) > 1:
         desc += f' Quantity exported: {order["quantity"]}.'
     return build_svg_document("Badge reel layout", desc, instances, fixed_columns=True)
+
+
+LIGHTBURN_CURVE_TOLERANCE_MM = 0.02
+LIGHTBURN_SIMPLIFY_TOLERANCE_MM = 0.01
+
+
+def outline_contours(path_data):
+    return [(points, True) for points in parse_svg_path_to_subpaths(path_data, LIGHTBURN_CURVE_TOLERANCE_MM)]
+
+
+def artwork_contours(element, transform):
+    """Outlines of fixed artwork in design millimeters, as (points, is_closed)."""
+    name = local_svg_name(element)
+    if name in BLOCKED_FIXED_SVG_TAGS | UNRENDERED_SVG_TAGS:
+        return []
+    transform = matrix_multiply(transform, parse_transform(element.attrib.get("transform")))
+    if name == "line":
+        subpaths = [[tuple(svg_number(element.attrib.get(key)) for key in pair) for pair in (("x1", "y1"), ("x2", "y2"))]]
+    else:
+        subpaths = element_subpaths(element)
+    contours = [
+        ([apply_matrix(transform, x, y) for x, y in points], name == "polygon" or points[0] == points[-1])
+        for points in subpaths
+    ]
+    for child in element:
+        contours.extend(artwork_contours(child, transform))
+    return contours
+
+
+def simplified_contours(contours):
+    # Keeps large batches under the response limit. The change is far below laser accuracy.
+    return [
+        (list(LineString(points).simplify(LIGHTBURN_SIMPLIFY_TOLERANCE_MM).coords) if len(points) > 3 else points, closed)
+        for points, closed in contours
+    ]
+
+
+def name_contours(order):
+    contours = outline_contours(order["face_path"])
+    for fixed_svg in order["fixed_svgs"]:
+        if fixed_svg["layer"] == "backing":
+            continue
+        scale = min(fixed_svg["width"] / fixed_svg["source_width"], fixed_svg["height"] / fixed_svg["source_height"])
+        placement = (scale, 0.0, 0.0, scale,
+                     fixed_svg["x"] - fixed_svg["source_x"] * scale, fixed_svg["y"] - fixed_svg["source_y"] * scale)
+        for element in fixed_svg["source_elements"]:
+            contours.extend(artwork_contours(element, placement))
+    return contours
+
+
+def border_contours(order):
+    contours = outline_contours(order["backing_path"])
+    artwork_borders = [
+        polygon
+        for fixed_svg in order["fixed_svgs"] if fixed_svg["backing_border"]
+        for polygon in shapely_solid_polygons_from_path(
+            fixed_svg_offset_backing_path(order, fixed_svg), LIGHTBURN_CURVE_TOLERANCE_MM)
+    ]
+    if not artwork_borders:
+        return contours
+    # This file goes straight to the laser, so borders that overlap become one
+    # outline. Only holes that were already open in the border stay open.
+    border = filled_contour_geometry([points for points, _ in contours], "nonzero") or Polygon()
+    material = unary_union([border, *artwork_borders])
+    holes = solid_exterior_geometry(border).difference(material) if not border.is_empty else Polygon()
+    return [
+        (list(ring.coords), True)
+        for part in polygon_parts(solid_exterior_geometry(material).difference(holes))
+        for ring in (part.exterior, *part.interiors)
+    ]
+
+
+def build_lightburn_batch(root, payload):
+    """Turn a batch into a LightBurn project with one page per acrylic color.
+
+    Page contents and order come from buildLightBurnPages in
+    src/production-batch-export-order.js.
+    """
+    designs = []
+    notes = []
+    for layout in payload["layouts"]:
+        label = str(layout.get("orderLabel") or layout.get("text") or "Design")
+        order = build_single_order_paths(root, layout)
+        if len(order["fixed_svgs"]) < len(layout.get("fixedSvgs") or []):
+            raise ValueError(f"LightBurn file: The artwork in {label} could not be loaded. Open that design, check its artwork and save it, then try again.")
+        # Page names already show the color and ADHESIVE.
+        lines = important_note_lines({**order, "export_part": "border"})
+        if lines:
+            notes.append(f"{label}: {', '.join(lines)}")
+        designs.append({
+            "label": label,
+            "order": order,
+            "name": simplified_contours(name_contours(order)),
+            "border": simplified_contours(border_contours(order)),
+        })
+
+    pages = []
+    for page in payload["pages"]:
+        pieces = []
+        for entry in page["pieces"]:
+            design = designs[entry["layout"]]
+            is_border = entry["part"] == "border"
+            piece = make_piece(
+                design[entry["part"]],
+                design["name"] if is_border else (),
+                mirrored=entry.get("mirrored") is True,
+                label=design["label"],
+            )
+            if not piece:
+                raise ValueError(f"LightBurn file: {design['label']} has no {entry['part']} to cut. Open that design and save it again, then try again.")
+            pieces.extend([piece] * design["order"]["quantity"])
+        pages.append({"name": page["name"], "material": page["material"], "pieces": pieces})
+    return build_lightburn_project(pages, notes)
 
 
 def build_batch_svg(root, layouts):

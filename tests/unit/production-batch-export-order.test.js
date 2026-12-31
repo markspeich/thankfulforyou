@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildBatchExportRows } from "../../src/production-batch-export-order.js";
+import { buildBatchExportRows, buildLightBurnPages } from "../../src/production-batch-export-order.js";
 
 // White names keep every design on one row, which isolates border ordering.
 const withWhiteName = (design) => ({ ...design, source: { ...design.source, textColorName: "White" } });
@@ -168,5 +168,41 @@ describe("production batch export name rows", () => {
     const rows = buildBatchExportRows([{ id: "a", source: { colorName: "White" } }], { hasNamePiece: () => false });
 
     expect(summarize(rows)).toEqual([["a", "", "White"]]);
+  });
+});
+
+describe("LightBurn pages", () => {
+  const design = (id, colorName, textColorName) => ({ id, source: { colorName, textColorName } });
+  const summarize = (designs, options) => buildLightBurnPages(designs, options).map(({ name, material, pieces }) => [
+    name, material, pieces.map((piece) => `${piece.design.id} ${piece.part}${piece.mirrored ? " mirrored" : ""}`),
+  ]);
+
+  test("puts each acrylic color on its own page and mirrors only names that need adhesive", () => {
+    expect(summarize([
+      design("a", "Pattern: Leopard", "White"),
+      design("b", "Pink Glitter", "Navy Blue"),
+      design("c", "Black", "White"),
+      design("d", "Pattern: Leopard", "navy blue"),
+      design("e", "Navy Blue", "White"),
+      design("f", "White", ""),
+      design("g", "Mirror Gold", "White"),
+      design("h", "", "White"),
+    ])).toEqual([
+      ["White", "white", ["c name", "e name", "g name", "h name", "f border"]],
+      ["White ADHESIVE", "white", ["a name mirrored"]],
+      ["Black", "solid", ["c border", "f name"]],
+      ["Navy Blue", "solid", ["e border", "b name"]],
+      ["navy blue ADHESIVE", "solid", ["d name mirrored"]],
+      ["Pink Glitter", "glitter", ["b border"]],
+      ["Mirror Gold", "solid", ["g border"]],
+      ["Pattern: Leopard", "solid", ["a border", "d border"]],
+      ["No color", "solid", ["h border"]],
+    ]);
+  });
+
+  test("gives a design without a name piece only a border and lets glitter win over white", () => {
+    expect(summarize([design("a", "White Glitter", "Black")], { hasNamePiece: () => false })).toEqual([
+      ["White Glitter", "glitter", ["a border"]],
+    ]);
   });
 });
