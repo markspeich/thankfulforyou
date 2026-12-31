@@ -1640,7 +1640,7 @@ describe("export_svg colored name rows", () => {
     expect(notes(2)).toEqual(["NOT WELDED"]);
   });
 
-  test("puts ADHESIVE on the name row only when the border is patterned", () => {
+  test("puts ADHESIVE under the name row's color only when the border is patterned", () => {
     const cases = [
       { border: "Pattern: Blue Dots", name: "Orange", adhesive: 1 },
       { border: "Pattern: Blue Dots", name: "Pattern: Leopard", adhesive: 1 },
@@ -1654,8 +1654,10 @@ describe("export_svg colored name rows", () => {
         layout({ ...shared, exportPart: "name", colorName: name, backingColorName: border }),
       ] });
 
-      expect(svg).not.toContain('id="order-1-copy-1-important-notes"');
-      expect(svg.match(/id="order-2-copy-1-important-note-\d+"[^>]*>ADHESIVE</g) || []).toHaveLength(adhesive);
+      expect(svg).not.toContain("important-note");
+      expect(svg.match(/>ADHESIVE</g) || []).toHaveLength(adhesive);
+      expect(svg.match(/id="order-2-copy-1-color-label-2"[^>]*>ADHESIVE</g) || []).toHaveLength(adhesive);
+      expect(svg).toContain(`>${name}</text>`);
       expect(svg).not.toContain("Text Color:");
     }
   });

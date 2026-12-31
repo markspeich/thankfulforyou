@@ -23,6 +23,12 @@ function importedColorGroup(colorName) {
   return 0;
 }
 
+// A name on a patterned acrylic border needs adhesive
+// backing paper. tools/export_svg.py uses the same rule to label the name's row.
+function isPatternBorder(colorName) {
+  return /^pattern/i.test(colorName);
+}
+
 function compareColorNames(left, right) {
   return importedColorGroup(left) - importedColorGroup(right) || importedColorCollator.compare(left, right);
 }
@@ -41,28 +47,32 @@ export function buildBatchExportRows(designs, { hasNamePiece = () => true } = {}
     }
     return [
       { design, exportPart: "border", colorName, textColorName },
-      { design, exportPart: "name", colorName: textColorName, textColorName },
+      { design, exportPart: "name", colorName: textColorName, textColorName, needsAdhesive: isPatternBorder(colorName) },
     ];
   });
 
-  // The count beside a color is the number of pieces to cut from that color.
+  // Adhesive goes on the acrylic before cutting, so names that need it are a
+  // separate group of their color. Each group counts its own pieces to cut.
   const pieceCounts = new Map();
-  rows.forEach(({ design, colorName }) => {
-    if (!colorName) return;
-    const key = colorName.toLowerCase();
-    pieceCounts.set(key, (pieceCounts.get(key) || 0) + itemCount(design));
+  const groupKey = ({ colorName, needsAdhesive }) => `${needsAdhesive ? "adhesive" : "plain"}:${colorName.toLowerCase()}`;
+  rows.forEach((row) => {
+    if (!row.colorName) return;
+    const key = groupKey(row);
+    pieceCounts.set(key, (pieceCounts.get(key) || 0) + itemCount(row.design));
   });
 
   return rows
     .map((row, index) => ({ row, index }))
     .sort((left, right) => (
       compareColorNames(left.row.colorName, right.row.colorName)
-      // Borders first, then the names cut from the same color.
+      // Borders first, then names from the same sheet, then names that need adhesive.
+      || Number(Boolean(left.row.needsAdhesive)) - Number(Boolean(right.row.needsAdhesive))
       || Number(left.row.exportPart === "name") - Number(right.row.exportPart === "name")
       || left.index - right.index
     ))
-    .map(({ row: { design, exportPart, colorName, textColorName } }) => {
-      const count = pieceCounts.get(colorName.toLowerCase()) || 0;
+    .map(({ row }) => {
+      const { design, exportPart, colorName, textColorName } = row;
+      const count = pieceCounts.get(groupKey(row)) || 0;
       return {
         design,
         exportPart,

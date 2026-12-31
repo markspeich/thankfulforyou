@@ -123,6 +123,25 @@ describe("production batch export name rows", () => {
     expect(designs).toEqual(original);
   });
 
+  test("separates names that need adhesive from the rest of their color", () => {
+    const rows = buildBatchExportRows([
+      { id: "dots", source: { colorName: "Pattern: Blue Dots", textColorName: "Navy Blue", quantity: "2" } },
+      { id: "plainName", source: { colorName: "Red", textColorName: "navy blue" } },
+      { id: "border", source: { colorName: "Navy Blue", textColorName: "White", quantity: "3" } },
+      { id: "coral", source: { colorName: "Pattern: Blue Dots", textColorName: "Coral" } },
+    ]);
+
+    expect(summarize(rows)).toEqual([
+      ["coral", "name", "Coral"],
+      ["border", "", "Navy Blue x4"],
+      ["plainName", "name", "navy blue x4"],
+      ["dots", "name", "Navy Blue x2"],
+      ["plainName", "border", "Red"],
+      ["dots", "border", "Pattern: Blue Dots x3"],
+      ["coral", "border", "Pattern: Blue Dots x3"],
+    ]);
+  });
+
   test("counts every copy of a colored name", () => {
     const rows = buildBatchExportRows([
       { id: "a", source: { colorName: "Teal", textColorName: "White", quantity: "2" } },

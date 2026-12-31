@@ -40,6 +40,7 @@ FIXED_SVG_VECTOR_OFFSET_SCALE = 1000
 NOTCH_FILL_RADIUS_MM = 3.0
 COLOR_LABEL_FONT_SIZE_MM = 9.0
 COLOR_LABEL_LINE_HEIGHT_MM = 4.8
+COLOR_LABEL_ADHESIVE_LINE_HEIGHT_MM = 10.8
 IMPORTANT_NOTES_FONT_SIZE_MM = 7.0
 IMPORTANT_NOTES_LINE_HEIGHT_MM = 8.4
 REMOTE_FONT_MAX_BYTES = 2 * 1024 * 1024
@@ -1649,6 +1650,12 @@ def estimate_color_label_width_mm(color_name):
     return max(12.0, len(color_name) * estimated_char_width_mm)
 
 
+def is_patterned_border(order):
+    # Etsy imports store patterned acrylic as "Pattern: <name>" in the backing
+    # color. A name on it needs adhesive, whatever the name's own color is.
+    return order.get("backing_color_name", "").strip().lower().startswith("pattern")
+
+
 def build_color_label(order, instance_id, translate_y, x=None, y=None, center_vertical=False):
     color_name = order.get("color_name", "")
     if not color_name:
@@ -1658,6 +1665,18 @@ def build_color_label(order, instance_id, translate_y, x=None, y=None, center_ve
         x = order["backing_x"] + order["width"] + COLOR_LABEL_MARGIN_MM
     if y is None:
         y = translate_y + min(order["height"] - 1.5, max(COLOR_LABEL_FONT_SIZE_MM, COLOR_LABEL_FONT_SIZE_MM + 1.0))
+    if order.get("export_part") == "name" and is_patterned_border(order):
+        # Adhesive names are their own group of a color. A second line keeps the
+        # label from running into the border column.
+        first_y = y - COLOR_LABEL_ADHESIVE_LINE_HEIGHT_MM / 2
+        lines = "\n".join(
+            f'    <text id="{instance_id}-color-label-{index + 1}" x="{x:.3f}" '
+            f'y="{first_y + COLOR_LABEL_ADHESIVE_LINE_HEIGHT_MM * index:.3f}" '
+            f'font-family="Arial" font-size="{COLOR_LABEL_FONT_SIZE_MM:.3f}" '
+            f'fill="rgb(255, 0, 0)" text-anchor="middle" dominant-baseline="middle">{line}</text>'
+            for index, line in enumerate((color_name, "ADHESIVE"))
+        )
+        return f'  <g id="{instance_id}-color-label">\n{lines}\n  </g>'
     baseline = ' dominant-baseline="middle"' if center_vertical else ""
     return (
         f'  <text id="{instance_id}-color-label" x="{x:.3f}" y="{y:.3f}" '
@@ -1670,8 +1689,7 @@ def build_color_label(order, instance_id, translate_y, x=None, y=None, center_ve
 def build_important_notes(order, instance_id, x, center_y):
     notes = []
     # When a colored name has its own row, the name's row label already shows its
-    # color, ADHESIVE goes with the name, and notes about the whole design stay
-    # with the border.
+    # color and ADHESIVE, and notes about the whole design stay with the border.
     is_name_row = order.get("export_part") == "name"
     is_border_row = order.get("export_part") == "border"
     if order.get("is_keychain", False) and not is_name_row:
@@ -1679,11 +1697,7 @@ def build_important_notes(order, instance_id, x, center_y):
     text_color_name = order.get("text_color_name", "White")
     if text_color_name.lower() != "white" and not is_name_row and not is_border_row:
         notes.append(f"Text Color: {text_color_name}")
-    # A name needs adhesive only when its border is patterned acrylic. Etsy imports
-    # store that border as "Pattern: <name>" in the color. The name's own color
-    # does not matter.
-    backing_color_name = order.get("backing_color_name", "").strip()
-    if backing_color_name.lower().startswith("pattern") and not is_border_row:
+    if is_patterned_border(order) and not is_name_row and not is_border_row:
         notes.append("ADHESIVE")
     if not order.get("weld_exported_design", True):
         notes.append("NOT WELDED")
