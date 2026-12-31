@@ -1610,3 +1610,49 @@ else:
     expect(svg).not.toContain("<tspan");
   });
 });
+
+describe("export_svg colored name rows", () => {
+  const layout = (overrides) => ({
+    text: "Sam", widthMm: 30, heightMm: 20, backingMm: 3, colorName: "Black x2", textColorName: "Teal",
+    isKeychain: true, weldExportedDesign: false, customNotes: "Rush",
+    analysis: { exportFacePath: "M5 5 H25 V15 H5 Z", backingPath: "M2 2 H28 V18 H2 Z", connectedComponentCount: 1 },
+    ...overrides,
+  });
+  const names = { ...layout(), exportPart: "name", colorName: "Teal" };
+
+  test("leaves the name columns empty on the border row and puts the name in the border column", () => {
+    const svg = exportSvg({ layouts: [layout({ exportPart: "border" }), names] });
+    const border = svg.match(/id="order-1-copy-1-mirror-backing-border"[^>]*transform="translate\(([\d.]+)/)[1];
+    const name = svg.match(/id="order-2-copy-1-mirror-name-group" transform="translate\(([\d.]+) [\d.]+\) scale\(-1 1\)/)[1];
+
+    expect(name).toBe(border);
+    expect(svg).not.toMatch(/id="order-1-copy-1-(mirror-)?name-group"/);
+    expect(svg).not.toMatch(/id="order-2-copy-1-(name-group|mirror-backing-group|backing-group)"/);
+  });
+
+  test("keeps only the notes about cutting the name on the name row", () => {
+    const svg = exportSvg({ layouts: [layout({ exportPart: "border" }), names] });
+    const notes = (order) => Array.from(
+      svg.matchAll(new RegExp(`id="order-${order}-copy-1-important-note-\\d+"[^>]*>([^<]*)<`, "g")), (match) => match[1],
+    );
+
+    expect(notes(1)).toEqual(["Keychain", "Text Color: Teal", "NOT WELDED", "Rush"]);
+    expect(notes(2)).toEqual(["NOT WELDED"]);
+  });
+
+  test("does not flip a name cut from patterned acrylic", () => {
+    const svg = exportSvg({ layouts: [{ ...names, colorName: "Pattern: Leopard", textColorName: "Pattern: Leopard" }] });
+
+    expect(svg).toContain('id="order-1-copy-1-name-group"');
+    expect(svg).not.toContain("scale(-1 1)");
+    expect(svg).toContain(">ADHESIVE<");
+  });
+
+  test("keeps whole designs unchanged", () => {
+    const svg = exportSvg({ layouts: [layout()] });
+
+    for (const id of ["mirror-name-group", "name-group", "mirror-backing-group"]) {
+      expect(svg).toContain(`id="order-1-copy-1-${id}"`);
+    }
+  });
+});

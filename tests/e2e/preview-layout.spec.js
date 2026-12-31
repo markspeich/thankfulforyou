@@ -813,8 +813,11 @@ test("saves design notes beside text and includes corresponding notes in every p
   expect(exportPayloads.slice(0, 2).map(payload => payload.customNotes))
     .toEqual(["Pack separately\nCheck clasp & clip", "Pack separately\nCheck clasp & clip"]);
   for (const payload of exportPayloads.slice(2)) {
-    expect(payload.layouts.map(layout => [layout.text, layout.customNotes])).toEqual([
-      ["Alpha", "Pack separately\nCheck clasp & clip"], ["Beta", ""],
+    // The black name on Alpha's white border gets its own row in the Black group.
+    expect(payload.layouts.map(layout => [layout.text, layout.exportPart, layout.colorName, layout.customNotes])).toEqual([
+      ["Alpha", "name", "Black", "Pack separately\nCheck clasp & clip"],
+      ["Alpha", "border", "White", "Pack separately\nCheck clasp & clip"],
+      ["Beta", undefined, "", ""],
     ]);
   }
   const copied = await page.evaluate(() => window.__copiedSvgPayloads);
@@ -824,7 +827,7 @@ test("saves design notes beside text and includes corresponding notes in every p
   }
   const exportPreview = await page.context().newPage();
   await exportPreview.setContent(copied[1]);
-  const noteBoxes = await exportPreview.locator('[id="order-1-copy-1-important-notes"] text').evaluateAll(nodes => nodes.map(node => {
+  const noteBoxes = await exportPreview.locator('[id="order-2-copy-1-important-notes"] text').evaluateAll(nodes => nodes.map(node => {
     const box = node.getBoundingClientRect();
     return { top: box.top, bottom: box.bottom };
   }));

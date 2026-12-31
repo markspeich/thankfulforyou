@@ -1578,6 +1578,7 @@ def build_precomputed_order_paths(payload):
         "is_keychain": payload.get("isKeychain") is True,
         "text_color_name": resolve_text_color_name(payload),
         "custom_notes": payload.get("customNotes", ""),
+        "export_part": resolve_export_part(payload),
     }
 
 
@@ -1613,6 +1614,7 @@ def build_single_order_paths(root, payload):
         "is_keychain": payload.get("isKeychain") is True,
         "text_color_name": resolve_text_color_name(payload),
         "custom_notes": payload.get("customNotes", ""),
+        "export_part": resolve_export_part(payload),
     })
 
 
@@ -1625,6 +1627,14 @@ def resolve_text_color_name(payload):
     if isinstance(color_name, str) and re.search(r"\bwhite\b", color_name, re.IGNORECASE):
         return "Black"
     return "White"
+
+
+def resolve_export_part(payload):
+    # Batch exports split a design whose name is not white into a "border" row
+    # and a "name" row. Anything else is a whole design. Matches
+    # src/production-batch-export-order.js.
+    part = payload.get("exportPart")
+    return part if part in ("border", "name") else ""
 
 
 def estimate_color_label_width_mm(color_name):
@@ -1655,10 +1665,13 @@ def build_color_label(order, instance_id, translate_y, x=None, y=None, center_ve
 
 def build_important_notes(order, instance_id, x, center_y):
     notes = []
-    if order.get("is_keychain", False):
+    # A name row repeats only the notes about cutting the name itself. The rest
+    # stay with the design's border row.
+    is_name_row = order.get("export_part") == "name"
+    if order.get("is_keychain", False) and not is_name_row:
         notes.append("Keychain")
     text_color_name = order.get("text_color_name", "White")
-    if text_color_name.lower() != "white":
+    if text_color_name.lower() != "white" and not is_name_row:
         notes.append(f"Text Color: {text_color_name}")
     # Patterned acrylic needs adhesive. Etsy imports store a patterned backing as
     # "Pattern: <name>" in the color, so check it as well as the text color.
@@ -1667,7 +1680,7 @@ def build_important_notes(order, instance_id, x, center_y):
         notes.append("ADHESIVE")
     if not order.get("weld_exported_design", True):
         notes.append("NOT WELDED")
-    if order.get("backing_piece_count", 1) > 1:
+    if order.get("backing_piece_count", 1) > 1 and not is_name_row:
         # Two short lines so the note fits inside the batch export's notes column.
         notes.append("CHECK BACKING")
         notes.append(f"{order['backing_piece_count']} pieces")
@@ -1679,7 +1692,7 @@ def build_important_notes(order, instance_id, x, center_y):
         line_label = f" (Line {int(line_number)})" if isinstance(line_number, (int, float)) else ""
         notes.append(f"CHECK FONT: {font_name} missing {item['character']}{line_label}")
     custom_notes = order.get("custom_notes", "")
-    if isinstance(custom_notes, str):
+    if isinstance(custom_notes, str) and not is_name_row:
         notes.extend(line.strip() for line in custom_notes.splitlines() if line.strip())
     if not notes:
         return ""
@@ -2563,11 +2576,17 @@ def build_svg_document(title, desc, instances, fixed_columns=False):
                 parts.append(important_notes)
 
         if fixed_columns:
-            parts.append(build_name_group(order, instance_id, mirror_face_x, item_y, mirrored=True))
-            parts.append(build_name_group(order, instance_id, face_x, item_y))
-            # Patterned acrylic has a printed face, so its backing must not be flipped.
+            export_part = order.get("export_part", "")
+            # Patterned acrylic has a printed face, so its pieces must not be flipped.
             mirror_backing = not is_pattern_backing(order)
-            parts.append(build_backing_group(order, instance_id, backing_x, item_y, mirrored=mirror_backing))
+            if not export_part:
+                parts.append(build_name_group(order, instance_id, mirror_face_x, item_y, mirrored=True))
+                parts.append(build_name_group(order, instance_id, face_x, item_y))
+            if export_part == "name":
+                # A colored name is cut from the same sheet as the borders around it.
+                parts.append(build_name_group(order, instance_id, backing_x, item_y, mirrored=mirror_backing))
+            else:
+                parts.append(build_backing_group(order, instance_id, backing_x, item_y, mirrored=mirror_backing))
         else:
             parts.append(build_name_group(order, instance_id, face_x, item_y))
             parts.append(build_backing_group(order, instance_id, backing_x, item_y))
@@ -2716,12 +2735,14 @@ def build_svg(payload):
 def build_batch_svg(root, layouts):
     order_paths = [build_single_order_paths(root, payload) for payload in layouts]
     desc_items = [
-        f"Order {index + 1}: {order['text']}" + (f" (x{order['quantity']})" if order.get("quantity", 1) > 1 else "")
+        f"Order {index + 1}: {order['text']}"
+        + (f" ({order['export_part']} only)" if order.get("export_part") else "")
+        + (f" (x{order['quantity']})" if order.get("quantity", 1) > 1 else "")
         for index, order in enumerate(order_paths)
     ]
     desc = (
         f'{"; ".join(desc_items)}. Each exported instance is stacked below the previous one. '
-        f'Columns are important notes, mirrored design, design, mirrored backing border, and color. Generated as vector paths from the selected production fonts.'
+        f'Columns are important notes, mirrored design, design, mirrored backing border or colored name, and color. Generated as vector paths from the selected production fonts.'
     )
     return build_svg_document("Badge reel batch layout", desc, expand_export_instances(order_paths), fixed_columns=True)
 

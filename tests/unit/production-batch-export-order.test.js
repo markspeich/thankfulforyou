@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
-import {
-  buildBatchExportSources,
-  sortDesignsByImportedColor,
-} from "../../src/production-batch-export-order.js";
+import { buildBatchExportRows } from "../../src/production-batch-export-order.js";
+
+// White names keep every design on one row, which isolates border ordering.
+const withWhiteName = (design) => ({ ...design, source: { ...design.source, textColorName: "White" } });
+const sortBorders = (designs) => buildBatchExportRows(designs.map(withWhiteName)).map(({ design }) => design);
+const colorLabels = (designs) => buildBatchExportRows(designs.map(withWhiteName)).map(({ source }) => source.colorName);
 
 describe("production batch export ordering", () => {
   test("groups solids before glitter before mirror before missing colors without changing the queue", () => {
@@ -21,7 +23,7 @@ describe("production batch export ordering", () => {
     ];
     const original = structuredClone(designs);
 
-    expect(sortDesignsByImportedColor(designs).map(({ id }) => id)).toEqual([
+    expect(sortBorders(designs).map(({ id }) => id)).toEqual([
       "solidA", "solidZ", "glitterA", "glitterTie", "glitterZ",
       "mirrorA", "mirrorZ", "blank", "missing", "null", "empty",
     ]);
@@ -39,7 +41,7 @@ describe("production batch export ordering", () => {
       { id: "solid", source: { colorName: "Amber" } },
     ];
 
-    expect(sortDesignsByImportedColor(designs).map(({ id }) => id)).toEqual([
+    expect(sortBorders(designs).map(({ id }) => id)).toEqual([
       "solid", "solidMentionsPattern", "glitter", "mirror", "patternGlitter", "patternZ", "blank",
     ]);
   });
@@ -55,7 +57,7 @@ describe("production batch export ordering", () => {
       { id: "amber", source: { colorName: " amber" } },
     ];
 
-    expect(sortDesignsByImportedColor(designs).map(({ id }) => id)).toEqual([
+    expect(sortBorders(designs).map(({ id }) => id)).toEqual([
       "amber",
       "first",
       "tie",
@@ -75,11 +77,7 @@ describe("production batch export color labels", () => {
       { source: { colorName: "Blue", quantity: "4" } },
     ];
 
-    expect(buildBatchExportSources(designs)).toEqual([
-      { colorName: "Pink x5", quantity: "2" },
-      { colorName: "pink x5", quantity: "3" },
-      { colorName: "Blue x4", quantity: "4" },
-    ]);
+    expect(colorLabels(designs)).toEqual(["Blue x4", "Pink x5", "pink x5"]);
     expect(designs[0].source.colorName).toBe("Pink");
   });
 
@@ -88,28 +86,68 @@ describe("production batch export color labels", () => {
       source: { colorName: "Pink", quantity },
     }));
 
-    expect(buildBatchExportSources(designs).map((source) => source.colorName)).toEqual(
-      Array(7).fill("Pink x10"),
-    );
+    expect(colorLabels(designs)).toEqual(Array(7).fill("Pink x10"));
   });
 
-  test("appends the order-item count to repeated colors while leaving single and blank colors unchanged", () => {
-    const designs = [
-      { source: { colorName: "Pink", buyerName: "One" } },
-      { source: { colorName: " pink " } },
-      { source: { colorName: "PINK" } },
-      { source: { colorName: "Blue" } },
-      { source: { colorName: "  " } },
-      {},
-    ];
+  test("leaves single and blank colors without a count", () => {
+    const designs = [{ source: { colorName: "Blue" } }, { source: { colorName: "  " } }, {}];
 
-    expect(buildBatchExportSources(designs)).toEqual([
-      { colorName: "Pink x3", buyerName: "One" },
-      { colorName: "pink x3" },
-      { colorName: "PINK x3" },
-      { colorName: "Blue" },
-      { colorName: "" },
-      {},
+    expect(colorLabels(designs)).toEqual(["Blue", "", ""]);
+  });
+});
+
+describe("production batch export name rows", () => {
+  const summarize = (rows) => rows.map(({ design, exportPart, source }) => [design.id, exportPart, source.colorName]);
+
+  test("files a colored name under its own color, after that color's borders", () => {
+    const designs = [
+      { id: "sam", source: { colorName: "Black", textColorName: "Teal" } },
+      { id: "nora", source: { colorName: "White" } },
+      { id: "grace", source: { colorName: "Teal", textColorName: "white" } },
+      { id: "olivia", source: { colorName: "Black" } },
+    ];
+    const original = structuredClone(designs);
+
+    const rows = buildBatchExportRows(designs);
+    expect(summarize(rows)).toEqual([
+      ["sam", "border", "Black x3"],
+      ["olivia", "", "Black x3"],
+      ["nora", "name", "Black x3"],
+      ["grace", "", "Teal x2"],
+      ["sam", "name", "Teal x2"],
+      ["nora", "border", "White"],
     ]);
+    // Without its own text color, a name on white is black. Both rows say so.
+    expect(rows.filter(({ design }) => design.id === "nora").map(({ source }) => source.textColorName))
+      .toEqual(["Black", "Black"]);
+    expect(designs).toEqual(original);
+  });
+
+  test("counts every copy of a colored name", () => {
+    const rows = buildBatchExportRows([
+      { id: "a", source: { colorName: "Teal", textColorName: "White", quantity: "2" } },
+      { id: "b", source: { colorName: "Red", textColorName: " teal ", quantity: "3" } },
+    ]);
+
+    expect(summarize(rows)).toEqual([["b", "border", "Red x3"], ["a", "", "Teal x5"], ["b", "name", "teal x5"]]);
+  });
+
+  test("gives a name its own group when no border shares its color", () => {
+    const rows = buildBatchExportRows([
+      { id: "a", source: { colorName: "Red", textColorName: "Mirror Gold" } },
+      { id: "b", source: { colorName: "Zebra", textColorName: "Glitter Pink" } },
+      { id: "c", source: { textColorName: "Blue" } },
+    ]);
+
+    expect(summarize(rows)).toEqual([
+      ["c", "name", "Blue"], ["a", "border", "Red"], ["b", "border", "Zebra"],
+      ["b", "name", "Glitter Pink"], ["a", "name", "Mirror Gold"], ["c", "border", ""],
+    ]);
+  });
+
+  test("keeps one row for a design with nothing on its top layer", () => {
+    const rows = buildBatchExportRows([{ id: "a", source: { colorName: "White" } }], { hasNamePiece: () => false });
+
+    expect(summarize(rows)).toEqual([["a", "", "White"]]);
   });
 });

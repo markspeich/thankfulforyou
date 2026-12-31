@@ -75,7 +75,7 @@ import {
   resolveNextLineOffsetMm,
 } from "./glyph-layout.js";
 import { buildReloadedPresetSettings } from "./preset-selection.js";
-import { buildBatchExportSources, sortDesignsByImportedColor } from "./production-batch-export-order.js";
+import { buildBatchExportRows } from "./production-batch-export-order.js";
 import {
   completeProductionBatch,
   tagProductionBatchInShipStation,
@@ -15914,11 +15914,29 @@ async function copySvgToClipboard(svgSource) {
   await copySvgSourceToClipboard(svgSource);
 }
 
+// Artwork on the backing layer is cut with the border, so a design made only of
+// that artwork has no separate name piece.
+function layoutHasNamePiece(layout) {
+  return Boolean(String(layout?.text || "").trim())
+    || (Array.isArray(layout?.fixedSvgs) && layout.fixedSvgs.some((fixedSvg) => fixedSvg.layer !== "backing"));
+}
+
+function buildBatchExportLayouts(builtLayouts) {
+  const builtByOrder = new Map(builtLayouts.map((built) => [built.order, built]));
+  return buildBatchExportRows(builtLayouts.map(({ order }) => order), {
+    hasNamePiece: (order) => layoutHasNamePiece(builtByOrder.get(order).layout),
+  }).map(({ design: order, exportPart, source }) => {
+    const { layout, analysis } = builtByOrder.get(order);
+    const payload = buildExportPayload(layout, analysis, source, order.settings);
+    return exportPart ? { ...payload, exportPart } : payload;
+  });
+}
+
 async function exportAllOrders() {
   saveActiveOrderDraft();
   renderOrderList();
 
-  const exportableOrders = sortDesignsByImportedColor(orders.filter(orderHasRenderableDesign));
+  const exportableOrders = orders.filter(orderHasRenderableDesign);
   if (!exportableOrders.length) {
     return;
   }
@@ -15938,7 +15956,6 @@ async function exportAllOrders() {
   let exported = false;
 
   try {
-    const exportSources = buildBatchExportSources(exportableOrders);
     const builtLayouts = exportableOrders.map((order) => {
       const cachedBuild = getSavedCachedBuild(order);
       return {
@@ -15949,7 +15966,7 @@ async function exportAllOrders() {
     });
 
     await requestSvgExport({
-      layouts: builtLayouts.map(({ order, layout, analysis }, index) => buildExportPayload(layout, analysis, exportSources[index], order.settings)),
+      layouts: buildBatchExportLayouts(builtLayouts),
       filename: "badge-reel-layout-batch.svg",
     });
 
@@ -15975,7 +15992,7 @@ async function copyAllOrders() {
   saveActiveOrderDraft();
   renderOrderList();
 
-  const exportableOrders = sortDesignsByImportedColor(orders.filter(orderHasRenderableDesign));
+  const exportableOrders = orders.filter(orderHasRenderableDesign);
   if (!exportableOrders.length || !canCopySvgToClipboard()) {
     return;
   }
@@ -15995,7 +16012,6 @@ async function copyAllOrders() {
   let copied = false;
 
   try {
-    const exportSources = buildBatchExportSources(exportableOrders);
     const builtLayouts = exportableOrders.map((order) => {
       const cachedBuild = getSavedCachedBuild(order);
       return {
@@ -16006,7 +16022,7 @@ async function copyAllOrders() {
     });
 
     const svgSourcePromise = requestSvgSource({
-      layouts: builtLayouts.map(({ order, layout, analysis }, index) => buildExportPayload(layout, analysis, exportSources[index], order.settings)),
+      layouts: buildBatchExportLayouts(builtLayouts),
     });
     await copySvgSourceToClipboard(svgSourcePromise);
     copied = true;
