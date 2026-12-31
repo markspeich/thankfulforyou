@@ -25,12 +25,12 @@ describe("sendFileToLightBurn", () => {
   });
 
   it("shows the helper's own explanation", async () => {
-    await expect(send(async () => reply(503, { error: "Open LightBurn." }))).rejects.toThrow("Open LightBurn.");
+    await expect(send(async () => reply(503, { error: "Open LightBurn." }))).rejects.toMatchObject({ message: "Open LightBurn.", notReceived: true });
   });
 
   it("explains a missing helper and a timeout differently", async () => {
-    await expect(send(async () => { throw new TypeError("Failed to fetch"); })).rejects.toMatchObject({ helperMissing: true });
-    await expect(send(async () => { throw new DOMException("late", "TimeoutError"); })).rejects.toThrow(/before you send them again/);
+    await expect(send(async () => { throw new TypeError("Failed to fetch"); })).rejects.toMatchObject({ helperMissing: true, notReceived: true });
+    await expect(send(async () => { throw new DOMException("late", "TimeoutError"); })).rejects.toSatisfy((error) => /before you send them again/.test(error.message) && !error.notReceived);
   });
 
   it("offers an installer that ships with the app", () => {

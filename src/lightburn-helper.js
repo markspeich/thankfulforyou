@@ -8,6 +8,7 @@ const SEND_TIMEOUT_MS = 100000;
 
 // mode "add" imports into the open project. "replace" opens the file as the project,
 // which a .lbrn2 file with pages needs; LightBurn asks about unsaved changes first.
+// Errors carry `notReceived` when it is certain that LightBurn did not open the file.
 export async function sendFileToLightBurn({ content, filename, mode = "add", fetchImpl = fetch }) {
   let response;
   try {
@@ -24,13 +25,16 @@ export async function sendFileToLightBurn({ content, filename, mode = "add", fet
     // A missing helper and a browser that blocks device access look the same from here.
     throw Object.assign(
       new Error("The app couldn't reach the LightBurn Helper on this computer. Open LightBurn Helper from the Start menu, and if your browser asks to let this site access apps on this device, choose Allow. Then try again."),
-      { helperMissing: true },
+      { helperMissing: true, notReceived: true },
     );
   }
 
   const result = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(result?.error || "The LightBurn Helper refused the designs. Quit it from its icon by the clock, open it again, then retry.");
+    throw Object.assign(
+      new Error(result?.error || "The LightBurn Helper refused the designs. Quit it from its icon by the clock, open it again, then retry."),
+      { notReceived: true },
+    );
   }
   // "sent" means LightBurn took the file but did not report the import result in time.
   return { confirmed: result?.status === "imported" };

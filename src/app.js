@@ -75,7 +75,8 @@ import {
   resolveNextLineOffsetMm,
 } from "./glyph-layout.js";
 import { buildReloadedPresetSettings } from "./preset-selection.js";
-import { buildBatchExportRows } from "./production-batch-export-order.js";
+import { buildBatchExportRows, buildLightBurnPages } from "./production-batch-export-order.js";
+import { LIGHTBURN_HELPER_DOWNLOAD_URL, sendFileToLightBurn } from "./lightburn-helper.js";
 import {
   completeProductionBatch,
   tagProductionBatchInShipStation,
@@ -381,6 +382,7 @@ const batchSyncStatusDetail = document.querySelector("#batchSyncStatusDetail");
 const exportCompletedButton = document.querySelector("#exportCompletedButton");
 const showColorCountsButton = document.querySelector("#showColorCountsButton");
 const copyCompletedButton = document.querySelector("#copyCompletedButton");
+const sendToLightBurnButton = document.querySelector("#sendToLightBurnButton");
 const batchToolsMenu = document.querySelector(".batch-tools-menu");
 const selectVisibleBatchItems = document.querySelector("#selectVisibleBatchItems");
 const batchSelectedCount = document.querySelector("#batchSelectedCount");
@@ -390,6 +392,7 @@ const selectedBatchActionButtons = ["complete", "skip", "remove"].map((operation
 const checkedBatchItemIds = new Set();
 const removedBatchDrafts = new Map();
 let selectedBatchActionBusy = false;
+let sendToLightBurnBusy = false;
 const ordersToolsMenu = document.querySelector("#ordersToolsMenu");
 const refreshOrdersButton = document.querySelector("#refreshOrdersButton");
 const refreshAcrylicBatchButton = document.querySelector("#refreshAcrylicBatchButton");
@@ -424,7 +427,7 @@ const reopenCheckedOrdersButton = document.querySelector("#reopenCheckedOrdersBu
 const editorToolsMenu = document.querySelector(".editor-tools-menu");
 const presetToolsMenu = document.querySelector(".preset-tools-menu");
 const batchActionLabelByButton = new Map(
-  [addOrderButton, importClipboardButton, clearBatchButton, showColorCountsButton, exportCompletedButton, copyCompletedButton, pasteOrdersButton, autoBatchOrdersButton, addCheckedOrdersToBatchButton, addCheckedOrdersToPrintedBatchButton, addSelectedOrderToBatchButton, skipCheckedOrdersButton, reopenCheckedOrdersButton, skipSelectedOrderButton, reopenSelectedOrderButton]
+  [addOrderButton, importClipboardButton, clearBatchButton, showColorCountsButton, exportCompletedButton, copyCompletedButton, sendToLightBurnButton, pasteOrdersButton, autoBatchOrdersButton, addCheckedOrdersToBatchButton, addCheckedOrdersToPrintedBatchButton, addSelectedOrderToBatchButton, skipCheckedOrdersButton, reopenCheckedOrdersButton, skipSelectedOrderButton, reopenSelectedOrderButton]
     .filter(Boolean)
     .map((button) => [button, button.querySelector(".batch-tool-label")]),
 );
@@ -445,6 +448,8 @@ const pasteSummaryDescription = document.querySelector("#pasteSummaryDescription
 const pasteSummaryCounts = document.querySelector("#pasteSummaryCounts");
 const marketplaceImportSummary = document.querySelector("#marketplaceImportSummary");
 const pasteSummaryActions = document.querySelector("#pasteSummaryActions");
+const operationHelperDownload = document.querySelector("#operationHelperDownload");
+operationHelperDownload.href = LIGHTBURN_HELPER_DOWNLOAD_URL;
 const pasteSummaryLabels = [document.querySelector("#pasteSummaryImportedLabel"), document.querySelector("#pasteSummarySkippedLabel"), document.querySelector("#pasteSummaryAddedLabel")];
 const operationProgress = document.querySelector("#operationProgress");
 const operationProgressLabel = document.querySelector("#operationProgressLabel");
@@ -7022,7 +7027,7 @@ function ensureOperationMetricSlots(count) {
   }
   return slots;
 }
-function completeOperationDialog({ title, description, metrics = [], marketplaceRows = [], isError = false }) {
+function completeOperationDialog({ title, description, metrics = [], marketplaceRows = [], isError = false, offerLightBurnHelper = false }) {
   if (!(pasteSummaryDialog instanceof HTMLDialogElement)) return;
   pasteSummaryTitle.textContent = title; pasteSummaryDescription.textContent = description;
   const slots = ensureOperationMetricSlots(Math.max(3, metrics.length));
@@ -7033,6 +7038,7 @@ function completeOperationDialog({ title, description, metrics = [], marketplace
     slot.querySelector("dt").textContent = metric.label || "Total";
     slot.querySelector("dd").textContent = String(Math.max(0, Number(metric.value) || 0));
   });
+  operationHelperDownload.hidden = !offerLightBurnHelper;
   operationProgress.hidden = true; pasteSummaryCounts.hidden = metrics.length === 0; pasteSummaryActions.hidden = false; closePasteSummaryButton.hidden = false;
   const marketplaceBody = marketplaceImportSummary.querySelector("tbody");
   marketplaceBody.replaceChildren(...marketplaceRows.map((row) => {
@@ -12205,6 +12211,7 @@ function renderOrderList() {
   }
   exportCompletedButton.disabled = !allExportableOrdersReady;
   copyCompletedButton.disabled = !allExportableOrdersReady || !canCopySvgToClipboard();
+  sendToLightBurnButton.disabled = !allExportableOrdersReady || sendToLightBurnBusy;
   orderList.replaceChildren();
 
   if (!orders.length) {
@@ -15870,15 +15877,17 @@ async function requestSvgSource({ layout = null, layouts = null, outputMode = nu
   return response.text();
 }
 
-async function requestSvgExport({ layout = null, layouts = null, filename }) {
-  const svgSource = await requestSvgSource({ layout, layouts });
-  const blob = new Blob([svgSource], { type: "image/svg+xml" });
-  const url = URL.createObjectURL(blob);
+function downloadFile(content, filename, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+async function requestSvgExport({ layout = null, layouts = null, filename }) {
+  downloadFile(await requestSvgSource({ layout, layouts }), filename, "image/svg+xml");
 }
 
 function canCopySvgToClipboard() {
@@ -16036,6 +16045,120 @@ async function copyAllOrders() {
     } else {
       resetCopyButtonState(copyCompletedButton, "Copy All Designs");
     }
+    renderOrderList();
+  }
+}
+
+function getLightBurnOrderLabel(order) {
+  const text = String(order.settings?.text || "").trim().replace(/\s+/g, " ");
+  const orderNumber = order.source?.orderNumber;
+  return [orderNumber ? `#${orderNumber}` : buildManualDesignName(order), text].filter(Boolean).join(" ");
+}
+
+async function requestLightBurnProject(exportableOrders) {
+  const layoutByOrder = new Map(exportableOrders.map((order) => [order, getSavedCachedBuild(order)]));
+  const pages = buildLightBurnPages(exportableOrders, {
+    hasNamePiece: (order) => layoutHasNamePiece(layoutByOrder.get(order).layout),
+  });
+  const payload = await enrichExportPayloadWithFixedSvgText({
+    outputMode: "lightburn",
+    layouts: exportableOrders.map((order) => {
+      const { layout, analysis } = layoutByOrder.get(order);
+      return { ...buildExportPayload(layout, analysis, order.source, order.settings), orderLabel: getLightBurnOrderLabel(order) };
+    }),
+    pages: pages.map((page) => ({
+      ...page,
+      pieces: page.pieces.map(({ design, ...piece }) => ({ ...piece, layout: exportableOrders.indexOf(design) })),
+    })),
+  });
+
+  let response;
+  try {
+    response = await fetch("/api/export-svg", {
+      method: "POST",
+      signal: AbortSignal.timeout(120000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error("The app couldn't reach its server to make the LightBurn file. Check your connection, then try again.");
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    // The server marks the problems the operator can fix.
+    if (response.status === 413) {
+      throw new Error("This batch is too large to send at once. Remove some designs from the batch, send it, then send the rest.");
+    }
+    const problem = detail.match(/LightBurn file: (.+)/)?.[1];
+    throw new Error(problem
+      || "The app couldn't make the LightBurn file. Try again. If it keeps failing, use Export All Designs for this batch.");
+  }
+  return response.text();
+}
+
+async function sendBatchToLightBurn() {
+  if (sendToLightBurnBusy) return;
+  saveActiveOrderDraft();
+  renderOrderList();
+
+  const exportableOrders = orders.filter(orderHasRenderableDesign);
+  const unsavedCount = exportableOrders.filter((order) => !isOrderReadyForExport(order)).length;
+  if (!exportableOrders.length) return;
+  if (unsavedCount) {
+    updateWorkflowAlert(`Save ${unsavedCount} ${designNoun(unsavedCount)} before sending the batch to LightBurn.`, "error");
+    return;
+  }
+
+  const confirmed = await showConfirmationDialog({
+    title: "Send to LightBurn?",
+    description: "The batch opens in LightBurn with one page for each acrylic color, in place of the project that is open there now. Save that project in LightBurn first if you want to keep it.",
+    confirmLabel: "Send",
+  });
+  if (!confirmed || sendToLightBurnBusy) return;
+
+  sendToLightBurnBusy = true;
+  sendToLightBurnButton.disabled = true;
+  sendToLightBurnButton.setAttribute("aria-busy", "true");
+  startOperationDialog({
+    title: "Sending to LightBurn",
+    description: "Putting each acrylic color on its own page.",
+    progressLabel: "Making the LightBurn file...",
+  });
+
+  const filename = "batch-by-color.lbrn2";
+  try {
+    const project = await requestLightBurnProject(exportableOrders);
+    updateOperationProgress("Opening it in LightBurn. If LightBurn asks a question, answer it there.");
+    let outcome;
+    try {
+      const { confirmed: opened } = await sendFileToLightBurn({ content: project, filename, mode: "replace" });
+      outcome = opened
+        ? { title: "Sent to LightBurn", description: "The batch is open in LightBurn, with one page for each acrylic color." }
+        : { title: "Check LightBurn", description: "LightBurn received the file but didn't confirm that it opened. Check LightBurn before you send it again." };
+    } catch (error) {
+      if (!error?.notReceived) throw error;
+      // Without the helper, such as on another computer, the file still opens by hand.
+      downloadFile(project, filename, "application/octet-stream");
+      outcome = {
+        title: "Not Sent, File Downloaded",
+        description: `${error.message} The file was downloaded instead: open ${filename} from your Downloads folder in LightBurn.`,
+        isError: true,
+        offerLightBurnHelper: Boolean(error.helperMissing),
+      };
+    }
+    exportableOrders.forEach((order) => {
+      const { layout, analysis } = getSavedCachedBuild(order) || {};
+      if (!layout) return;
+      order.status = "exported";
+      order.capturedLayout = structuredClone(analysis ? { ...layout, analysis } : layout);
+    });
+    persistBatchState();
+    completeOperationDialog(outcome);
+  } catch (error) {
+    showActionOperationError(error, "The batch could not be sent to LightBurn. Try again.");
+  } finally {
+    sendToLightBurnBusy = false;
+    sendToLightBurnButton.removeAttribute("aria-busy");
     renderOrderList();
   }
 }
@@ -16822,6 +16945,7 @@ selectVisibleOrdersInput?.addEventListener("change", () => {
 showColorCountsButton?.addEventListener("click", openBatchColorCountsDialog);
 exportCompletedButton.addEventListener("click", exportAllOrders);
 copyCompletedButton.addEventListener("click", copyAllOrders);
+sendToLightBurnButton.addEventListener("click", sendBatchToLightBurn);
 saveAsNewPresetButton?.addEventListener("click", () => {
   void saveActiveOrderAsNewPreset();
 });

@@ -85,3 +85,41 @@ export function buildBatchExportRows(designs, { hasNamePiece = () => true } = {}
       };
     });
 }
+
+// The LightBurn layer a color is cut on. tools/export_lightburn.py links each
+// one to an entry in the operator's LightBurn material library.
+function lightBurnMaterial(colorName) {
+  const group = importedColorGroup(colorName);
+  if (group === 1) return "glitter";
+  return group === 0 && /\bwhite\b/i.test(colorName) ? "white" : "solid";
+}
+
+// Lists the LightBurn pages of a batch, one per acrylic color, in the order of
+// the batch export with the white names first. Names that need adhesive get
+// their own mirrored page right after their color. `part` is "border" or "name".
+export function buildLightBurnPages(designs, { hasNamePiece = () => true } = {}) {
+  const pages = new Map();
+  const addPiece = (colorName, piece) => {
+    const adhesive = piece.mirrored ? " ADHESIVE" : "";
+    const key = `${colorName}${adhesive}`.toLowerCase();
+    if (!pages.has(key)) {
+      pages.set(key, { name: `${colorName || "No color"}${adhesive}`, material: lightBurnMaterial(colorName), pieces: [] });
+    }
+    pages.get(key).pieces.push(piece);
+  };
+  const rows = buildBatchExportRows(designs, { hasNamePiece });
+  const mirrored = (design) => isPatternBorder(importedColorName(design));
+
+  // A row for a whole design has a white name, or no name piece at all.
+  const whiteNames = rows
+    .filter(({ design, exportPart }) => !exportPart && hasNamePiece(design))
+    .map(({ design }) => ({ design, part: "name", mirrored: mirrored(design) }));
+  [false, true].forEach((adhesive) => {
+    whiteNames.filter((piece) => piece.mirrored === adhesive).forEach((piece) => addPiece("White", piece));
+  });
+  rows.forEach(({ design, exportPart, source }) => {
+    if (exportPart === "name") addPiece(source.textColorName, { design, part: "name", mirrored: mirrored(design) });
+    else addPiece(importedColorName(design), { design, part: "border", mirrored: false });
+  });
+  return [...pages.values()];
+}

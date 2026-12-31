@@ -4687,6 +4687,77 @@ test("starts SVG clipboard writes during the copy button activation and shows co
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+test("sends the batch to LightBurn after a confirmation, and downloads it when the helper is missing", async ({ page }) => {
+  const project = "<LightBurnProject/>";
+  const exportPayloads = [];
+  const helperRequests = [];
+  let helperReply = { status: 200, json: { status: "imported" } };
+  let exportReply = { status: 200, contentType: "application/xml", body: project };
+  await page.route("**/api/layout-analyze", (route) => route.fulfill({ json: buildMockAnalysisResponse() }));
+  await page.route("**/api/export-svg", async (route) => {
+    exportPayloads.push(route.request().postDataJSON());
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    await route.fulfill(exportReply);
+  });
+  await page.route("http://localhost:47613/send", async (route) => {
+    const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    helperRequests.push({ mode: route.request().headers()["x-mode"], body: route.request().postData() });
+    return helperReply ? route.fulfill({ ...helperReply, headers }) : route.abort();
+  });
+
+  const send = page.locator("#sendToLightBurnButton");
+  const confirm = page.locator("#confirmationDialogConfirmButton");
+  const dialog = page.locator("#pasteSummaryDialog");
+  await expect(page.locator(".batch-quick-actions").first().locator("button").nth(1)).toHaveId("copyCompletedButton");
+  await setDesignText(page, "Alpha");
+  await expect(send).toBeDisabled();
+  await completeDesign(page, "Design 1");
+
+  await send.click();
+  await page.locator("#confirmationDialogCancelButton").click();
+  expect(exportPayloads).toHaveLength(0);
+
+  await send.click();
+  await confirm.click();
+  await expect(dialog).toContainText("Making the LightBurn file...");
+  await expect(send).toBeDisabled();
+  await expect(dialog).toContainText("The batch is open in LightBurn");
+  expect(helperRequests).toEqual([{ mode: "replace", body: project }]);
+  expect(exportPayloads[0]).toMatchObject({
+    outputMode: "lightburn",
+    layouts: [{ text: "Alpha", orderLabel: "Design 1 Alpha" }],
+    pages: [
+      { name: "White", material: "white", pieces: [{ layout: 0, part: "name", mirrored: false }] },
+      { name: "No color", material: "solid", pieces: [{ layout: 0, part: "border", mirrored: false }] },
+    ],
+  });
+  await page.locator("#pasteSummaryDoneButton").click();
+  await expect(send).toBeEnabled();
+
+  helperReply = null;
+  await send.click();
+  const downloading = page.waitForEvent("download");
+  await confirm.click();
+  expect((await downloading).suggestedFilename()).toBe("batch-by-color.lbrn2");
+  await expect(dialog).toContainText("Not Sent, File Downloaded");
+  await expect(dialog.getByRole("link", { name: "Get LightBurn Helper" })).toHaveAttribute("href", /LightBurn-Helper-Setup\.exe$/);
+  await expect(dialog).toContainText(/couldn't reach .*LightBurn helper/i);
+  await page.locator("#pasteSummaryDoneButton").click();
+
+  exportReply = { status: 500, contentType: "text/plain", body: "LightBurn file: The artwork in Design 1 could not be loaded." };
+  await send.click();
+  await confirm.click();
+  await expect(dialog).toContainText("Operation Failed");
+  await expect(dialog).toContainText("The artwork in Design 1 could not be loaded.");
+  await expect(page.locator("#operationHelperDownload")).toBeHidden();
+  await page.locator("#pasteSummaryDoneButton").click();
+  await expect(send).toBeEnabled();
+  expect(helperRequests).toHaveLength(2);
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("runs face analysis only when completing", async ({ page }) => {
   const analyzeCounts = new Map();
 
