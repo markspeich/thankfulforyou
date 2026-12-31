@@ -464,7 +464,7 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onToApprove = () 
       ${connected && usesReport ? `<div class="catalog-actions"><button type="button" class="catalog-button is-primary" data-action="refresh" title="Ask Amazon for new results for the last 30 days" ${data.pending ? "disabled" : ""}>Refresh</button></div>` : ""}</header>
       ${isOutdated ? '<div class="catalog-notices ads-outdated" role="status"><p>The app was updated after you opened this page. Reload the page before you confirm changes.</p><button type="button" class="catalog-button" data-action="reload-app">Reload the page</button></div>' : ""}
       ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
-      ${connected && data.pending && usesReport ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected && canChange ? controls.notices() : ""}${connected && page !== "changes" ? controls.waitingNotice() : ""}${body}`;
+      ${connected && data.pending && usesReport ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected && canChange ? controls.notices() : ""}${connected && !["", "changes"].includes(page) ? controls.waitingNotice() : ""}${body}`;
     if (isNameFocused) view.querySelector("h1").focus({ preventScroll: true });
     if (page === "dashboard") { dashboard.render(); return; }
     if (page === "positions") { positions.render(); return; }

@@ -161,7 +161,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     take(result);
     if (!controls.canConfirm) message = "The change is saved for review. Nothing was sent to Amazon.";
     render();
-    if (controls.canConfirm) openReview(result.changeId);
+    if (controls.canConfirm) openReview(result.changeId, focus);
   }
 
   /** What a change does, for its review. */
@@ -178,11 +178,13 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     return itemId ? "This changes real ad spending right away." : "This changes real ad spending right away. Amazon averages budgets over the month, so a single day can cost more.";
   }
 
-  function openReview(id) {
+  /** `opener` gets the keyboard back when the change is not in a list on this page. */
+  function openReview(id, opener = "") {
     const change = controls.changes.find((entry) => entry.id === id);
     if (!change || change.problem || change.moved) return;
     if (isNewCampaign(change)) { openNewCampaign(change); return; }
-    const focus = `[data-change="${id}"]`;
+    const inList = `[data-change="${id}"]`;
+    const focus = opener && !view.querySelector(inList) ? opener : inList;
     const forItem = Boolean(change.itemId);
     const dialog = openDialog("Send this change to Amazon?", `${facts(change)}${reasonOf(change)}
       <p>${effectOf(change)}</p>
@@ -325,7 +327,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
   }
 
   /** One review for every change on the list that can be sent, or only for those with the given ids. */
-  function openReviewAll(ids = null) {
+  function openReviewAll(ids = null, opener = "") {
     const all = waiting().filter(({ id }) => !ids || ids.includes(id));
     // Lower budgets go first, so they make room under the daily limit.
     const growth = (change) => ((change.itemId && change.field !== "dates") || change.totalAfter === undefined ? 0 : change.totalAfter - change.totalBefore);
@@ -359,7 +361,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       ${newCampaigns ? `<p>${newCampaigns === 1 ? "The new campaign needs" : "New campaigns need"} a separate review.</p>` : ""}
       ${total > controls.limitCents && total > controls.totalCents ? '<p class="catalog-error">Together these go above your daily limit. The app stops at the limit and does not send the rest of the higher budgets.</p>' : ""}
       ${renamed.length === changes.length ? "" : "<p>This changes real ad spending right away.</p>"}
-      ${large.length ? `${factTable("More than double", large.map((change) => [[change.campaign, change.item].filter(Boolean).join(", "), `${showBid(change, change.before)} to ${showBid(change, change.after)}`]))}<label class="amazon-review-check"><input type="checkbox" data-large-change /> ${large.length === 1 ? "This amount is" : "These amounts are"} right.</label>` : ""}`, `Confirm and send ${changes.length === 1 ? "it" : `all ${changes.length}`}`, '[data-ads-action="review-all"]', async (_, close) => {
+      ${large.length ? `${factTable("More than double", large.map((change) => [[change.campaign, change.item].filter(Boolean).join(", "), `${showBid(change, change.before)} to ${showBid(change, change.after)}`]))}<label class="amazon-review-check"><input type="checkbox" data-large-change /> ${large.length === 1 ? "This amount is" : "These amounts are"} right.</label>` : ""}`, `Confirm and send ${changes.length === 1 ? "it" : `all ${changes.length}`}`, opener && !view.querySelector('[data-ads-action="review-all"]') ? opener : '[data-ads-action="review-all"]', async (_, close) => {
       close({ focus: false });
       await sendAll(changes.map(({ id }) => id), large.map(({ id }) => id));
     });
@@ -441,7 +443,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     if (result.saved && (problems.length || !controls.canConfirm)) message = `${count(result.saved, "change")} saved for review. Nothing was sent to Amazon.`;
     render();
     if (problems.length) showError(new Error(problems.join(" ")), "Unable to prepare every change.");
-    else if (controls.canConfirm) openReviewAll(result.results.map(({ id }) => id));
+    else if (controls.canConfirm) openReviewAll(result.results.map(({ id }) => id), focus);
   }
   function openDiscardAll() {
     const ids = waiting().map(({ id }) => id);
@@ -584,7 +586,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
       const changes = waiting();
       return changes.length ? waitingCard(changes) : '<section class="catalog-card catalog-section" data-ads-waiting tabindex="-1"><h2>No changes waiting</h2><p class="catalog-muted">Changes that need a review before they go to Amazon show here.</p></section>';
     },
-    /** One line about the waiting changes, for the other pages. */
+    /** One line about the waiting changes, for the other pages except Campaigns. */
     waitingNotice() {
       const number = waiting().length;
       return number ? `<p class="catalog-card ads-waiting-notice" data-ads-notice><strong>${number === 1 ? "1 ad change is waiting." : `${number} ad changes are waiting.`}</strong> <a href="/amazon-ads/changes" data-ads-link="changes">${controls.canConfirm ? "Review" : "See"} ${number === 1 ? "it" : "them"}</a></p>` : "";

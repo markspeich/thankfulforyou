@@ -13565,7 +13565,7 @@ function renderBatchUnits(kind, units) {
   button.setAttribute("aria-label", units ? `${name}, ${units} unit${units === 1 ? "" : "s"}` : name);
 }
 
-/** Ad changes that wait for this person's Confirm, on Campaigns and on Ad changes. */
+/** Ad changes that wait for this person's Confirm, on Ad changes in the menu. */
 function renderAdChangesIndicator(count) {
   document.querySelectorAll("[data-ads-badge]").forEach((badge) => {
     badge.hidden = !count;

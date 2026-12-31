@@ -299,12 +299,15 @@ test("the menu opens each page, and other pages say what waits", async ({ page }
   const menu = page.locator("#workspaceNav");
   expect((await menu.locator(".workspace-nav-label").allTextContents()).map((text) => text.trim()).filter((text) => text).slice(0, 4)).toEqual(["Dashboard", "Orders", "Listings", "Alerts"]);
   // The number is there before any Amazon Ads page was opened.
-  await expect(menu.getByRole("button", { name: "Campaigns, 2 to approve" })).toContainText("2");
+  await expect(menu.getByRole("button", { name: "Ad changes, 2 to approve" })).toContainText("2");
   await page.screenshot({ path: testInfo.outputPath("menu-number.png") });
   await go(page, "Campaigns");
   const heading = (name) => page.getByRole("heading", { name, level: 1 });
   await expect(heading("Campaigns")).toBeVisible();
   await expect(menu.getByRole("button", { name: "Ad changes, 2 to approve" })).toBeVisible();
+  // Campaigns itself says nothing about them, on the page or in the menu.
+  await expect(menu.getByRole("button", { name: "Campaigns", exact: true })).toBeVisible();
+  await expect(page.locator("[data-ads-notice]")).toHaveCount(0);
   await expect(page.getByRole("table", { name: "Changes waiting" })).toHaveCount(0);
   expect([reads, sales.length]).toEqual([1, 0]);
   await page.screenshot({ path: testInfo.outputPath("campaigns.png") });
@@ -333,7 +336,7 @@ test("the menu opens each page, and other pages say what waits", async ({ page }
   await expect(page.getByRole("heading", { name: "2 changes waiting" })).toBeVisible();
   await dismiss(page);
   await menu.getByRole("button", { name: "Listings" }).click();
-  await expect(menu.getByRole("button", { name: "Campaigns, 2 to approve" })).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Ad changes, 2 to approve" })).toBeVisible();
   // An address that is not known opens the first page.
   await page.goto("/amazon-ads/nothing");
   await expect(heading("Campaigns")).toBeVisible();
@@ -348,7 +351,7 @@ test("a slow reading does not bring back a change that was sent", async ({ page 
     confirmChange: (route) => route.fulfill({ json: { changeId: "c1", status: "accepted", message: null, controls: controls({ changes: [change({ status: "applied", confirmedAt: "2026-12-27T18:01:00Z" })] }) } }),
   });
   await dismiss(page);
-  await page.getByRole("link", { name: "Review it" }).click();
+  await go(page, "Ad changes");
   await page.getByRole("button", { name: /^Review and confirm: / }).click();
   await expect.poll(() => Boolean(release)).toBe(true);
   await page.getByRole("button", { name: "Confirm and send" }).click();
@@ -566,7 +569,7 @@ test("the round arrow reads the page again and keeps the picked campaign", async
   await page.screenshot({ path: testInfo.outputPath("reload.png") });
   await expect.poll(() => Boolean(release)).toBe(true);
   release();
-  await expect(page.getByText("1 ad change is waiting.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ad changes, 1 to approve" })).toBeVisible();
   await expect(button).toBeEnabled();
   await expect(button).toBeFocused();
   await expect(page.locator('[data-campaign-row="2"] [data-pick]')).toHaveAttribute("aria-pressed", "true");
@@ -628,8 +631,8 @@ test("pauses a campaign after a review, and offers to change it back", async ({ 
   await page.screenshot({ path: testInfo.outputPath("review.png") });
   await page.keyboard.press("Escape");
   expect(posts).toEqual([{ action: "prepareChange", campaignId: "2", field: "state", value: "PAUSED" }]);
-  await expect(page.getByRole("link", { name: "Review it" })).toBeFocused();
-  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Pause Teacher badge reels" })).toBeFocused();
+  await go(page, "Ad changes");
   await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
   await page.getByRole("button", { name: "Review and confirm" }).click();
   await review.getByRole("button", { name: "Confirm and send" }).click();
@@ -860,7 +863,7 @@ test("confirms or discards the whole waiting list at once", async ({ page }, tes
   expect(posts[0]).toMatchObject({ action: "confirmChanges", confirmed: true, largeIds: ["c11"], batchId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   expect(posts[1]).toMatchObject({ largeIds: [], batchId: posts[0].batchId });
   await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Campaigns, 1 to approve" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ad changes, 1 to approve" })).toBeVisible();
 
   sent.clear();
   await page.getByRole("button", { name: "Refresh the page" }).click();
@@ -869,7 +872,7 @@ test("confirms or discards the whole waiting list at once", async ({ page }, tes
   await page.getByRole("button", { name: "Discard all 15" }).click();
   await expect(page.locator(".amazon-waiting")).toHaveCount(0);
   expect(posts[2].ids).toHaveLength(15);
-  await expect(page.getByRole("button", { name: "Campaigns", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ad changes", exact: true })).toBeVisible();
 });
 
 test("a negative keyword shows what its searches did", async ({ page }, testInfo) => {
