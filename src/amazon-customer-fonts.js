@@ -8,7 +8,8 @@ export function normalizeCustomerFontAlias(value) {
     : "";
 }
 
-function aliasesForFontValue(value) {
+/** The customer choices a font name answers to: itself, and itself without "Laser". */
+export function aliasesForFontValue(value) {
   const normalized = normalizeCustomerFontAlias(value);
   if (!normalized) return [];
   const withoutLaserSuffix = normalized.replace(/\s*[-–—]?\s*laser$/, "").trim();

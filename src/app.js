@@ -49,6 +49,7 @@ import {
 import { deletePreset, deleteSizeGuide, savePresetSnapshot as sendPresetSnapshot } from "./preset-api.js";
 import { computeLineMaskMetrics } from "./text-metrics.js";
 import { DEFAULT_TEXT_COLOR, resolveTextColorName } from "./text-color.js";
+import { presetUsesFont } from "./preset-fonts.js";
 import { buildFontCoverageSummary, formatUnsupportedCharacters } from "./font-coverage.js";
 import { getRenderableTextLines } from "./text-lines.js";
 import { shouldUsePostStretchBackingOffset, shouldUseRasterTextPreview } from "./preview-rendering.js";
@@ -166,6 +167,7 @@ import {
 import {
   buildFontOptions,
   createWorkspaceFont,
+  describeFontVersions,
   archiveWorkspaceFont,
   getFontLibraryOptions,
   getFontRenderingIssue,
@@ -326,6 +328,8 @@ const selectedFontPreview = document.querySelector("#selectedFontPreview");
 const replaceFontButton = document.querySelector("#replaceFontButton");
 const archiveFontButton = document.querySelector("#archiveFontButton");
 const fontEditorStatus = document.querySelector("#fontEditorStatus");
+const fontVersionsCard = document.querySelector("#fontVersionsCard");
+const fontVersionsList = document.querySelector("#fontVersionsList");
 const fontUsedByPresetsList = document.querySelector("#fontUsedByPresetsList");
 const fontUsedByPresetsEmptyState = document.querySelector("#fontUsedByPresetsEmptyState");
 const fixedDesignUploadButton = document.querySelector("#fixedDesignUploadButton");
@@ -12919,26 +12923,27 @@ function renderFixedDesignWorkspace() {
   }
 }
 
-function presetLineSettingsUseFont(settings, fontId) {
-  return settings?.fontId === fontId;
-}
-
-function presetUsesFont(preset, fontId) {
-  if (!preset || !fontId) {
-    return false;
-  }
-
-  if (presetLineSettingsUseFont(preset.lineDefaults, fontId)) {
-    return true;
-  }
-
-  if ((preset.lineRules || []).some((rule) => presetLineSettingsUseFont(rule?.settings, fontId))) {
-    return true;
-  }
-
-  return (preset.listingAssignments || []).some((assignment) => (
-    (assignment?.lineOverrides || []).some((override) => presetLineSettingsUseFont(override?.settings, fontId))
-  ));
+function renderFontVersions(font) {
+  const versions = describeFontVersions(font);
+  fontVersionsCard.hidden = versions.length === 0;
+  fontVersionsList.replaceChildren(...versions.map(({ version, isCurrent, name, detail }) => {
+    const row = document.createElement("li");
+    row.className = "font-version-row";
+    const title = document.createElement("p");
+    title.className = "font-version-title";
+    title.textContent = `v${version} · ${name}`;
+    if (isCurrent) {
+      const badge = document.createElement("span");
+      badge.className = "font-version-current";
+      badge.textContent = "In use";
+      title.append(" ", badge);
+    }
+    const meta = document.createElement("p");
+    meta.className = "font-version-detail";
+    meta.textContent = detail;
+    row.append(title, meta);
+    return row;
+  }));
 }
 
 function renderFontUsedByPresets() {
@@ -13034,6 +13039,7 @@ function renderFontWorkspace() {
       ? "Archived fonts remain available to existing designs and presets. Restore this font to use it in new assignments."
       : "This font can be replaced with a new version or archived from future selections.";
   }
+  renderFontVersions(selectedFont);
   renderFontUsedByPresets();
 }
 

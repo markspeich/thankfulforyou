@@ -83,6 +83,10 @@
     "api/etsy-connection.js": {
       "maxDuration": 300
     },
+    "api/fonts.js": {
+      "includeFiles": "public/fonts/**/*",
+      "maxDuration": 60
+    },
     "api/amazon-import.js": {
       "supportsCancellation": true
     },

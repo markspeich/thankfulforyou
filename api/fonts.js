@@ -1,4 +1,5 @@
-import { resolveProductionBatchAuth } from "./_lib/production-batch-auth.js";
+import { createFontAuth, handleFontAgentRequest } from "./_lib/font-agent.js";
+import { createTodoStore } from "./_lib/todo-store.js";
 import fontAliasHandler from "./_lib/font-alias-handler.js";
 import {
   createWorkspaceFont,
@@ -39,6 +40,11 @@ function readFontSettingsPayload(req) {
   };
 }
 
+/** Who saves the version, as named on the To-Do list. */
+async function readPersonId({ workspaceId, userId }) {
+  return (await createTodoStore().getMember({ workspaceId, userId })).id;
+}
+
 function sendError(res, error, fallbackMessage = "Unable to manage fonts.") {
   if (error?.statusCode && error?.expose) {
     res.status(error.statusCode).json({ error: error.message });
@@ -57,7 +63,11 @@ export default async function handler(req, res) {
   }
 
   try {
-    req.auth = await resolveProductionBatchAuth(req);
+    req.auth = await createFontAuth()(req);
+    if (req.auth.agentId) {
+      await handleFontAgentRequest(req, res, req.auth);
+      return;
+    }
 
     if (req.method === "GET") {
       const fonts = await listWorkspaceFonts({
@@ -78,6 +88,7 @@ export default async function handler(req, res) {
         workspaceId: req.auth.workspaceId,
         displayName,
         file,
+        personId: await readPersonId(req.auth),
       });
       res.status(201).json({ font });
       return;
@@ -98,6 +109,7 @@ export default async function handler(req, res) {
         workspaceId: req.auth.workspaceId,
         fontId,
         file,
+        personId: await readPersonId(req.auth),
       });
       res.status(200).json({ font });
       return;

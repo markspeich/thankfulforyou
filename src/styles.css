@@ -4560,6 +4560,48 @@ img.database-order-row-thumbnail {
   gap: 6px;
 }
 
+.font-versions-list {
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.font-version-row {
+  padding: 6px 9px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #d6e1e7;
+  border-radius: 8px;
+}
+
+.font-version-title,
+.font-version-detail {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.font-version-title {
+  color: #21465e;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.font-version-current {
+  padding: 1px 7px;
+  color: #006c68;
+  font-size: 0.78rem;
+  background: #dff1ef;
+  border-radius: 999px;
+}
+
+.font-version-detail {
+  color: #587182;
+  font-size: 0.82rem;
+}
+
 .compact-preset-usage-link {
   display: block;
   min-height: 28px;

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import zlib from "node:zlib";
 
@@ -32,6 +33,9 @@ export function createFontStoreError(statusCode, message) {
     expose: true,
   });
 }
+
+const nameTaken = (name) => createFontStoreError(409, `Another font is already named "${name}", so nothing was changed. Fonts need different names, also when one is archived.`);
+export const fontChanged = (version) => createFontStoreError(409, `This font is now on version ${version}, so nothing was changed. Check the latest version, then try again.`);
 
 function cleanPathPart(value) {
   return String(value || "")
@@ -239,6 +243,20 @@ export function normalizeFontRow(row) {
     archived_at: row.archived_at ?? row.deleted_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    ...(row.versions ? { versions: row.versions.map(normalizeVersionRow).sort((a, b) => b.version - a.version) } : {}),
+  };
+}
+
+function normalizeVersionRow(row) {
+  return {
+    version: row.version,
+    display_name: row.display_name ?? null,
+    file_name: row.file_name,
+    file_format: row.file_format,
+    uploaded_by: row.uploader?.name ?? null,
+    uploaded_at: row.uploaded_at,
+    restored_by: row.restorer?.name ?? null,
+    restored_at: row.restored_at ?? null,
   };
 }
 
@@ -307,11 +325,42 @@ async function uploadFontObject(supabase, storagePath, file, contentType) {
   }
 }
 
+/** Takes back a file whose version was refused, so the same upload can be tried again. */
+async function removeUnusedFontObject(supabase, storagePath) {
+  const { error } = await supabase.storage.from(FONT_STORAGE_BUCKET).remove([storagePath]);
+  if (error) console.error("A font file that is not used could not be removed", storagePath, error.message);
+}
+
+async function rejectTakenName(supabase, { workspaceId, fontId, displayName }) {
+  const { data, error } = await supabase.from("fonts").select("id").eq("workspace_id", workspaceId).eq("display_name", displayName).neq("id", fontId).limit(1);
+  if (error) throw error;
+  if (data?.length) throw nameTaken(displayName);
+}
+
+const FONT_COLUMNS = "id, workspace_id, display_name, family_name, storage_bucket, storage_path, public_url, file_name, file_format, version, bridging_enabled, archived_at, deleted_at, created_at, updated_at";
+const VERSION_COLUMNS = "version, display_name, file_name, file_format, uploaded_at, restored_at, uploader:todo_people!font_versions_uploaded_by_fkey(name), restorer:todo_people!font_versions_restored_by_fkey(name)";
+
+/** Points the font at a version, only while it is still on the version it was read with. */
+async function setFontVersion(supabase, { workspaceId, fontId, existing, values, personId }) {
+  const { data, error } = await supabase
+    .from("fonts")
+    .update({ ...values, version_saved_by: personId, updated_at: new Date().toISOString() })
+    .eq("workspace_id", workspaceId)
+    .eq("id", fontId)
+    .eq("version", existing.version)
+    .select(FONT_COLUMNS)
+    .maybeSingle();
+  if (error?.code === "23505" && /display_name/.test(error.message)) throw nameTaken(values.display_name);
+  if (error) throw error;
+  if (!data) throw createFontStoreError(409, "This font changed at the same moment, so nothing was changed. Check the latest version, then try again.");
+  return normalizeFontRow(data);
+}
+
 export async function listWorkspaceFonts({ workspaceId, includeArchived = false }) {
   const supabase = createSupabaseAdminClient();
   let query = supabase
     .from("fonts")
-    .select("id, workspace_id, display_name, family_name, storage_bucket, storage_path, public_url, file_name, file_format, version, bridging_enabled, archived_at, deleted_at, created_at, updated_at")
+    .select(`${FONT_COLUMNS}, versions:font_versions(${VERSION_COLUMNS})`)
     .eq("workspace_id", workspaceId)
     .order("display_name", { ascending: true });
 
@@ -329,12 +378,13 @@ export async function listWorkspaceFonts({ workspaceId, includeArchived = false 
   return (data || []).map(normalizeFontRow);
 }
 
-export async function createWorkspaceFont({ workspaceId, displayName, file }) {
+/** The font takes the name inside the file, unless keepName says to use displayName as it is. */
+export async function createWorkspaceFont({ workspaceId, displayName, file, keepName = false, personId = null }) {
   const supabase = createSupabaseAdminClient();
   const upload = normalizeUploadedFontFile(file);
   const fontId = `font-${crypto.randomUUID()}`;
   const version = 1;
-  const resolvedDisplayName = resolveUploadedFontDisplayName({
+  const resolvedDisplayName = keepName ? displayName : resolveUploadedFontDisplayName({
     file,
     fallbackDisplayName: displayName || upload.fileName.replace(/\.[^.]+$/, ""),
   });
@@ -342,6 +392,7 @@ export async function createWorkspaceFont({ workspaceId, displayName, file }) {
     throw createFontStoreError(400, "Font display name is required.");
   }
 
+  await rejectTakenName(supabase, { workspaceId, fontId, displayName: resolvedDisplayName });
   const storagePath = buildFontStoragePath({
     workspaceId,
     fontId,
@@ -365,6 +416,7 @@ export async function createWorkspaceFont({ workspaceId, displayName, file }) {
     bridging_enabled: true,
     archived_at: null,
     deleted_at: null,
+    version_saved_by: personId,
   };
 
   const { data, error } = await supabase
@@ -374,6 +426,9 @@ export async function createWorkspaceFont({ workspaceId, displayName, file }) {
     .single();
 
   if (error) {
+    // Only an answer from the database says that it did not save the font.
+    if (error.code) await removeUnusedFontObject(supabase, storagePath);
+    if (error.code === "23505" && /display_name/.test(error.message)) throw nameTaken(resolvedDisplayName);
     throw error;
   }
 
@@ -397,49 +452,113 @@ async function getWorkspaceFontOrThrow(supabase, { workspaceId, fontId }) {
   return data;
 }
 
-export async function replaceWorkspaceFont({ workspaceId, fontId, file }) {
+/** Without a displayName the font takes the name inside the file, as the Fonts page does. */
+export async function replaceWorkspaceFont({ workspaceId, fontId, file, displayName = null, existing = null, personId = null }) {
   const supabase = createSupabaseAdminClient();
-  const existing = await getWorkspaceFontOrThrow(supabase, { workspaceId, fontId });
-  rejectMissingFontReplacement(existing);
+  const current = existing || await getWorkspaceFontOrThrow(supabase, { workspaceId, fontId });
 
   const upload = normalizeUploadedFontFile(file);
-  const version = Number(existing.version || 1) + 1;
-  const resolvedDisplayName = resolveUploadedFontDisplayName({
+  const resolvedDisplayName = displayName || resolveUploadedFontDisplayName({
     file,
-    fallbackDisplayName: existing.display_name,
+    fallbackDisplayName: current.display_name,
   });
-  const storagePath = buildFontStoragePath({
-    workspaceId,
-    fontId,
-    version,
-    fileName: upload.fileName,
-  });
+  await rejectTakenName(supabase, { workspaceId, fontId, displayName: resolvedDisplayName });
+
+  // After going back, the version in use is not the newest one.
+  const { data: newest, error } = await supabase.from("font_versions").select("version").eq("font_id", fontId).order("version", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw error;
+  const version = Math.max(Number(current.version || 1), newest?.version || 0) + 1;
+  // Its own folder, so a file left by an upload that failed is never in the way.
+  const folder = crypto.randomUUID().slice(0, 8);
+  const storagePath = buildFontStoragePath({ workspaceId, fontId, version, fileName: upload.fileName }).replace(/([^/]+)$/, `${folder}/$1`);
   await uploadFontObject(supabase, storagePath, file, upload.contentType);
-  const publicUrl = await getPublicUrl(supabase, storagePath);
 
-  const { data, error } = await supabase
-    .from("fonts")
-    .update({
-      display_name: resolvedDisplayName,
-      family_name: buildWorkspaceFontFamily(fontId),
-      storage_bucket: FONT_STORAGE_BUCKET,
-      storage_path: storagePath,
-      public_url: publicUrl,
-      file_name: upload.fileName,
-      file_format: upload.fileFormat,
-      version,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("workspace_id", workspaceId)
-    .eq("id", fontId)
-    .select()
-    .single();
-
-  if (error) {
+  try {
+    return await setFontVersion(supabase, {
+      workspaceId,
+      fontId,
+      existing: current,
+      personId,
+      values: {
+        display_name: resolvedDisplayName,
+        family_name: buildWorkspaceFontFamily(fontId),
+        storage_bucket: FONT_STORAGE_BUCKET,
+        storage_path: storagePath,
+        public_url: await getPublicUrl(supabase, storagePath),
+        file_name: upload.fileName,
+        file_format: upload.fileFormat,
+        version,
+      },
+    });
+  } catch (error) {
+    // Only an answer from the database says that it did not save the version.
+    if (error?.expose || error?.code) await removeUnusedFontObject(supabase, storagePath);
     throw error;
   }
+}
 
-  return normalizeFontRow(data);
+/** Every font name that customers picked on an imported order, as the order says it. */
+export async function listCustomerFontNames({ workspaceId }) {
+  const supabase = createSupabaseAdminClient();
+  const names = new Set();
+  const pageSize = 1000;
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from("order_items")
+      .select("selections:source_json->customerFontSelections")
+      .eq("workspace_id", workspaceId)
+      .not("source_json->customerFontSelections", "is", null)
+      .order("id")
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    for (const { selections } of data) {
+      for (const selection of Array.isArray(selections) ? selections : []) if (typeof selection?.name === "string") names.add(selection.name);
+    }
+    if (data.length < pageSize) return [...names];
+  }
+}
+
+export async function getWorkspaceFont({ workspaceId, fontId }) {
+  return getWorkspaceFontOrThrow(createSupabaseAdminClient(), { workspaceId, fontId });
+}
+
+export async function getWorkspaceFontVersion({ workspaceId, fontId, version }) {
+  const { data, error } = await createSupabaseAdminClient().from("font_versions").select("*").eq("workspace_id", workspaceId).eq("font_id", fontId).eq("version", version).maybeSingle();
+  if (error) throw error;
+  if (!data) throw createFontStoreError(404, `This font has no saved version ${version}.`);
+  return data;
+}
+
+/** The bytes of a fonts or font_versions row. The three first fonts come with the app itself. */
+export async function readFontFile(row) {
+  if (row.storage_path.startsWith("public/fonts/")) {
+    return readFile(new URL(`../../public/fonts/${basename(row.storage_path)}`, import.meta.url));
+  }
+  const { data, error } = await createSupabaseAdminClient().storage.from(row.storage_bucket).download(row.storage_path);
+  if (error) throw error;
+  return Buffer.from(await data.arrayBuffer());
+}
+
+/** Uses an earlier version again. Every version stays, so this can be undone the same way. */
+export async function useWorkspaceFontVersion({ workspaceId, fontId, existing, version, displayName = null, personId = null }) {
+  const supabase = createSupabaseAdminClient();
+  const target = await getWorkspaceFontVersion({ workspaceId, fontId, version });
+  if (displayName) await rejectTakenName(supabase, { workspaceId, fontId, displayName });
+  return setFontVersion(supabase, {
+    workspaceId,
+    fontId,
+    existing,
+    personId,
+    values: {
+      ...(displayName ? { display_name: displayName } : {}),
+      storage_bucket: target.storage_bucket,
+      storage_path: target.storage_path,
+      public_url: target.public_url || await getPublicUrl(supabase, target.storage_path),
+      file_name: target.file_name,
+      file_format: target.file_format,
+      version: target.version,
+    },
+  });
 }
 
 export async function updateWorkspaceFontSettings({ workspaceId, fontId, displayName, bridgingEnabled }) {

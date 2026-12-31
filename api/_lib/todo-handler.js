@@ -1,4 +1,5 @@
 import { databaseErrorLogArgs } from "./database-error-log.js";
+import { sendDownload } from "./send-download.js";
 import { createTodoAlerts } from "./todo-alerts.js";
 import { createTodoStore } from "./todo-store.js";
 import { createTodoAuth, createTodoService, todoError } from "./todo-service.js";
@@ -34,12 +35,7 @@ export function createTodoHandler({ resolveActor = createTodoAuth(), service = n
         if (typeof download === "string") return res.status(200).json(await todo.downloadLink({ workspaceId, fileId: download }));
         if (typeof content === "string") {
           const { file, bytes } = await todo.fileContent({ workspaceId, fileId: content });
-          // Sent as a plain download, in pieces, so an uploaded page can never run on this address.
-          res.setHeader("Content-Type", "application/octet-stream");
-          res.setHeader("X-Content-Type-Options", "nosniff");
-          res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`)}`);
-          for (let from = 0; from < bytes.length; from += 256 * 1024) res.write(bytes.subarray(from, from + 256 * 1024));
-          return res.end();
+          return sendDownload(res, { name: file.name, bytes });
         }
         if (typeof id === "string") return res.status(200).json(await todo.detail({ workspaceId, id }));
         return res.status(200).json(await todo.describe({ workspaceId, me }));

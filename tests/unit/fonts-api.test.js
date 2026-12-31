@@ -10,6 +10,7 @@ const restoreWorkspaceFontMock = vi.fn();
 
 vi.mock("../../api/_lib/production-batch-auth.js", () => ({
   resolveProductionBatchAuth: resolveProductionBatchAuthMock,
+  readBearerToken: () => "token-1",
 }));
 
 vi.mock("../../api/_lib/font-store.js", () => ({
@@ -19,6 +20,11 @@ vi.mock("../../api/_lib/font-store.js", () => ({
   updateWorkspaceFontSettings: updateWorkspaceFontSettingsMock,
   archiveWorkspaceFont: archiveWorkspaceFontMock,
   restoreWorkspaceFont: restoreWorkspaceFontMock,
+  createFontStoreError: (statusCode, message) => Object.assign(new Error(message), { statusCode, expose: true }),
+}));
+
+vi.mock("../../api/_lib/todo-store.js", () => ({
+  createTodoStore: () => ({ getMember: async ({ userId }) => ({ id: `person-${userId}` }) }),
 }));
 
 function createResponseRecorder() {
@@ -143,6 +149,7 @@ describe("fonts api route", () => {
       workspaceId: "workspace-1",
       fontId: "candlepin",
       file,
+      personId: "person-user-1",
     });
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({

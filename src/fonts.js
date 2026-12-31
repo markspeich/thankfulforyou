@@ -30,7 +30,23 @@ export function normalizeFontRecord(record, { includeArchived = false } = {}) {
     archivedAt, isArchived: Boolean(archivedAt),
     bridgingEnabled: typeof (record.bridging_enabled ?? record.bridgingEnabled) === "boolean"
       ? (record.bridging_enabled ?? record.bridgingEnabled) : true,
+    versions: Array.isArray(record.versions) ? record.versions : [],
   };
+}
+
+const day = (value) => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+/** The saved versions of a font as short lines, newest first. */
+export function describeFontVersions(font) {
+  return (font?.versions || []).map((entry) => ({
+    version: entry.version,
+    isCurrent: entry.version === font.version,
+    name: entry.display_name || entry.file_name,
+    detail: [
+      `Uploaded by ${entry.uploaded_by || "unknown"}, ${day(entry.uploaded_at)}`,
+      ...(entry.restored_at ? [`Brought back by ${entry.restored_by || "unknown"}, ${day(entry.restored_at)}`] : []),
+    ].join(" · "),
+  }));
 }
 
 export function buildFontOptions(records = [], { includeArchived = false } = {}) {
