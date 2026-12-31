@@ -163,3 +163,24 @@ test("a failed check changes nothing, and someone who can't confirm can't delete
   await expect(page.getByRole("dialog")).toContainText("your sign-in can't change Amazon listings");
   expect(state.posts.every((body) => body.action === "checkPhotoRemoval")).toBe(true);
 });
+
+test("the position of an included photo can be changed and is saved with the draft", async ({ page }, testInfo) => {
+  const images = PHOTOS.map((image) => (image.id === id(3) ? { ...image, selected: true, approved: true } : image));
+  const state = await mount(page, draftWith({ images }), (route, body, current) => {
+    current.draft = draftWith({ images: body.changes.images, revision: 2 });
+    return route.fulfill({ json: { draft: current.draft } });
+  });
+  await expect(card(page, 1)).toContainText("Position 1 (main)");
+  await expect(card(page, 2)).not.toContainText("Position");
+  await expect(card(page, 4).getByLabel("Position of photo 4")).toHaveValue("2");
+  await card(page, 4).getByLabel("Position of photo 4").selectOption("2");
+  const moved = card(page, 4).locator("[data-image-place]");
+  await expect(moved).toHaveValue("1");
+  await expect(moved).toBeFocused();
+  await expect(card(page, 4).getByRole("checkbox", { name: "Approved" })).toBeChecked();
+  await page.locator(".listings-images-card").screenshot({ path: testInfo.outputPath("photo-order.png") });
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByText("Saved draft", { exact: true })).toBeVisible();
+  expect((state.posts.at(-1).changes || {}).images.map((image) => image.id)).toEqual([id(1), id(2), id(4), id(3)]);
+  await expect(moved).toHaveValue("1");
+});

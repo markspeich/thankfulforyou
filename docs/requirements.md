@@ -1039,6 +1039,11 @@ For batch Etsy order sessions, the preferred workflow is:
   - Offering for sale follows the same steps for each color: price and 1 unit, customization in Seller Central with its own tick, then the full quantity. One review covers all colors that are ready for the same step. The main entry is never offered.
   - The go-live checklist has a line for the colors, and a line after creation is done only when every color is. The Listings page links the main entry and every color to the draft's Etsy listing.
   - Not included: colors for groups or listings made outside this draft page, sizes, and reel types as variations (reel types stay in the customization template).
+- Photo order in a draft (operator, December 31, 2026): every included photo in `Gallery review` has a `Position`, saved with the draft. Amazon gets the photos in that order.
+  - The main image is always first. To put another photo first, choose it as the main image. Changing a position does not remove an approval.
+  - With variations, each one shows its own main photo first, then the shared photos in the chosen order.
+  - Photos added later go last. The order of the Etsy photos, and the photos used to write copy, do not change.
+  - For a listing already on Amazon, the new order is sent only with `Preview new photos` and `Send photos to Amazon`.
 - Deleting photos from a draft (operator, December 26, 2026): every photo in `Gallery review` has `Delete`, with one confirmation. The draft must be saved first.
   - Uploaded and prepared photos are deleted for good, with their file in the app. A deleted Etsy photo leaves the Amazon photos but stays in `Etsy listing details`, where `Add to Amazon photos` puts it back, not included. The Etsy listing never changes. Putting a photo back changes only the draft.
   - The main image, a variation's main photo, and the last photo can't be deleted. The app says to choose another main photo first and never picks one itself. Photos are deleted one at a time.

@@ -6658,6 +6658,8 @@ img.database-order-row-thumbnail {
 .listings-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .listings-image .listings-image-delete, .listings-header-actions .listings-delete-draft { border: 1px solid #b42318; background: #fff; color: #b42318; box-shadow: none; }
 .listings-image .listings-image-delete:hover:not(:disabled), .listings-header-actions .listings-delete-draft:hover:not(:disabled) { background: #fef3f2; color: #b42318; }
+.listings-image-place { margin: 0; font-size: .86rem; font-weight: 700; }
+.listings-image-place select { min-height: 32px; }
 .listings-source-photo { display: grid; align-content: start; gap: 6px; }
 .listings-source-photo.is-removed img { opacity: 0.5; }
 .listings-source-photo span { color: var(--muted); font-size: 0.8rem; }
