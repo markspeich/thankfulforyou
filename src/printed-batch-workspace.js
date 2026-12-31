@@ -13,7 +13,7 @@ import {
 } from "./orders-api.js";
 import { runAuthenticatedRequest } from "./authenticated-request.js";
 import { KEYCHAIN_DESIGNS, KEYCHAIN_DESIGN_KEYS } from "./keychains/keychain-designs.js";
-import { keychainJobFor } from "./keychains/keychain-orders.js";
+import { keychainJobFor, unmatchedKeychainOptions } from "./keychains/keychain-orders.js";
 import { amsSlotsForColors, buildBambu3mf } from "./keychains/bambu-3mf.js";
 import { createZip } from "./zip-writer.js";
 import { buildMarketplaceOrderUrl, getSourceMarketplace, marketplaceDisplayName } from "./marketplace-order-links.js";
@@ -755,6 +755,7 @@ export function createPrintedBatchWorkspace(deps) {
     const listingTitle = item.source?.listingTitle || "Order item";
     const imageUrl = listingImageUrl(item);
     const ams = amsSlotsForColors(job.backingColor, job.nameColor);
+    const unmatched = unmatchedKeychainOptions(item);
     const nameHint = job.nameColorSpecified ? `AMS Slot ${ams.textSlot}` : `default · AMS Slot ${ams.textSlot}`;
     return `
       <article class="printed-item${issue ? " has-issue" : ""}" data-item-id="${escapeHtml(item.id)}">
@@ -791,6 +792,10 @@ export function createPrintedBatchWorkspace(deps) {
             <div><dt>Backing color</dt><dd>${escapeHtml(job.backingColor || "—")} <span class="printed-field-hint">(AMS Slot ${ams.backingSlot})</span></dd></div>
           </dl>
         </div>
+        ${unmatched.length ? `<div class="unmatched-options" aria-label="Other options">
+          <span class="unmatched-options-heading">Other options <span class="unmatched-options-hint">(not used by the app yet)</span></span>
+          ${unmatched.map(({ name, value }) => `<span class="unmatched-option">${escapeHtml(name)}: <strong>${escapeHtml(value)}</strong></span>`).join("")}
+        </div>` : ""}
         <div class="printed-files" role="group" aria-labelledby="${idBase}-files">
           <span id="${idBase}-files" class="printed-files-label">Design file${job.fileNames.length === 1 ? "" : "s"}</span>
           ${job.fileNames.map((name) => {

@@ -1918,8 +1918,36 @@ h2 {
   line-height: 1.35;
 }
 
-.customer-font-selections[hidden] {
+.customer-font-selections[hidden],
+.unmatched-options[hidden] {
   display: none;
+}
+
+.unmatched-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.35;
+}
+
+.unmatched-options-heading {
+  font-weight: 750;
+}
+
+.unmatched-options-hint {
+  font-weight: 400;
+}
+
+.unmatched-option {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.unmatched-option strong {
+  color: var(--ink);
 }
 
 .section-heading {
@@ -2556,8 +2584,11 @@ button:disabled {
   grid-template-columns: 78px minmax(0, 1fr) auto;
 }
 
-.top-card-reference .customer-font-selections {
+.top-card-reference .customer-choices {
+  display: grid;
   grid-area: fonts;
+  align-content: start;
+  gap: 6px;
 }
 
 .top-card-text {

@@ -3787,6 +3787,7 @@ test(PRODUCTION_BATCH_AMAZON_FONT_TEST_TITLE, async ({ page }) => {
         id: `amazon-order-item:${customization.orderItemId}`,
         revision: 1,
         text: "Alicia\nRN",
+        unmatchedOptions: [{ name: "Badge Shape", value: "Rectangle" }],
         status: "in-progress",
         source: {
           marketplace: "amazon",
@@ -3826,6 +3827,7 @@ test(PRODUCTION_BATCH_AMAZON_FONT_TEST_TITLE, async ({ page }) => {
     "Line 1 Font: Skywalk (Skywalk Laser)",
     "Line 2 Font: Somekind (Somekind)",
   ].join(""));
+  await expect(page.locator("#customerFontSelections + #unmatchedOptions")).toContainText("Badge Shape: Rectangle");
   await expect(page.locator('.line-control-card[data-line-index="0"] select[data-setting="fontId"]')).toHaveValue("skywalk");
   await expect(page.locator('.line-control-card[data-line-index="1"] select[data-setting="fontId"]')).toHaveValue("somekind");
 

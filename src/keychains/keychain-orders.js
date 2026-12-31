@@ -73,6 +73,13 @@ export function keychainTitleFor(item = {}) {
   return choices(item.source).find((choice) => TITLE_LABEL.test(choice.label))?.value || "";
 }
 
+/** Choices from order import's unmatched list that this page does not use either. */
+export function unmatchedKeychainOptions(item = {}) {
+  const used = [TITLE_LABEL, NAME_COLOR_LABEL, BACKING_COLOR_LABEL];
+  return (Array.isArray(item.unmatchedOptions) ? item.unmatchedOptions : [])
+    .filter((option) => !used.some((label) => label.test(clean(option?.name))));
+}
+
 /**
  * Where the design choice for this listing and title is saved. Titles share
  * a listing (RN and LVN orders, say) but need different designs.

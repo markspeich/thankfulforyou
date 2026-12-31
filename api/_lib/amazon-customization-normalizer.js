@@ -1,4 +1,4 @@
-import { findBadgeReelTypeCandidate } from "../../src/badge-reel-types.js";
+import { findBadgeReelTypeCandidate, resolveBadgeReelTypeId } from "../../src/badge-reel-types.js";
 
 const MAX_NOTES_LENGTH = 1000;
 const URL_PATTERN = /^(?:https?:)?\/\//i;
@@ -285,6 +285,20 @@ function customerFontData(freeTextFields, configurationFields, candidates = []) 
   return { textFields, customerFontSelections };
 }
 
+/** Customer choices that normalizeShipStationItem reads into no field: not text, color, badge reel or a line's font. */
+function unmatchedFields(freeTextFields, configurationFields) {
+  const label = (response) => response.name.trim().toLowerCase();
+  const textLabels = new Set(freeTextFields.filter((response) => fontFieldBase(response.name) == null).map(label));
+  const color = configurationFields.find((response) => label(response) === "color");
+  const badgeReel = configurationFields.find((response) => ["badge reel", "badge reel type"].includes(label(response)));
+  return [...freeTextFields, ...configurationFields].filter((response) => {
+    const fontBase = fontFieldBase(response.name);
+    if (fontBase != null) return !textLabels.has(fontBase);
+    if (freeTextFields.includes(response) || response === color) return false;
+    return !(response === badgeReel && resolveBadgeReelTypeId(response.value));
+  });
+}
+
 const TITLE_PREFIX = "Amazon Customization -- ";
 const ALL_ITEMS_HEADER = `${TITLE_PREFIX}All Items`;
 const LEGACY_ITEM_MARKER_PATTERN = /^Amazon Order Item: /;
@@ -439,6 +453,7 @@ export function normalizeShipStationItem({ shipment = {}, item = {}, customizati
     ),
     { label: "rawName", value: "rawValue" },
   );
+  const unmatchedOptions = unmatchedFields(freeTextFields, configurationFields);
   const orderItemId = normalizedItemId(item.external_order_item_id);
   const text = textFields.map((response) => response.value).join("\n");
   const price = structuredUnitPrice(item.unit_price);
@@ -466,6 +481,7 @@ export function normalizeShipStationItem({ shipment = {}, item = {}, customizati
         : {}),
       ...(price ? { price } : {}),
       personalizationResponses: [...freeTextFields, ...configurationFields],
+      ...(unmatchedOptions.length ? { unmatchedOptions } : {}),
       ...(customerFontSelections.length ? { customerFontSelections } : {}),
       customizationNeeded: textFields.length === 0,
     },

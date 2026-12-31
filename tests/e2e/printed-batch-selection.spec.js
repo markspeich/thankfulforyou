@@ -67,6 +67,7 @@ async function installPrintedBatch(page, {
   waitForRelease = null,
   shipStationTagging = null,
   extraOrders = 0,
+  unmatchedOptions = [],
 } = {}) {
   await installSupabaseSession(page);
 
@@ -76,7 +77,7 @@ async function installPrintedBatch(page, {
     batch: printedBatch,
     activeOrderItemId: "item-1a",
     orderItems: [
-      buildPrintedItem({ id: "item-1a", orderNumber: "1001", buyerName: "Alice", name: "Sarah", listingId: "555" }),
+      { ...buildPrintedItem({ id: "item-1a", orderNumber: "1001", buyerName: "Alice", name: "Sarah", listingId: "555" }), unmatchedOptions },
       buildPrintedItem({ id: "item-1b", orderNumber: "1001", buyerName: "Alice", name: "Mason", listingId: "555" }),
       buildPrintedItem({ id: "item-2a", orderNumber: "1002", buyerName: "Bob", name: "Chloe", listingId: "555" }),
       buildPrintedItem({ id: "item-3a", orderNumber: "1003", buyerName: "Cara", name: "Noah", listingId: "999" }),
@@ -260,6 +261,14 @@ for (const [operation, label] of [["complete", "Mark as Complete"], ["skip", "Sk
     await expect(queueMenuToggle).toBeFocused();
   });
 }
+
+test("3D printed batch shows choices the app does not recognize", async ({ page }) => {
+  await installPrintedBatch(page, { unmatchedOptions: [{ name: "Title", value: "RN" }, { name: "Badge Shape", value: "Rectangle" }] });
+  const options = page.locator('.printed-item[data-item-id="item-1a"] .unmatched-options');
+  await expect(options).toContainText("Badge Shape: Rectangle");
+  await expect(options).not.toContainText("Title");
+  await expect(page.locator('.printed-item[data-item-id="item-1b"] .unmatched-options')).toHaveCount(0);
+});
 
 test("3D printed batch complete selected warns when checked orders have items needing attention", async ({ page }) => {
   await installPrintedBatch(page);

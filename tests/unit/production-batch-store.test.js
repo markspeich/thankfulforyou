@@ -188,7 +188,7 @@ function createSelectChain(table) {
             amazon_customization_json: { private: "raw Amazon document" },
             imported_color: supabaseMock.storedColor,
             text_color: supabaseMock.storedTextColor,
-            source_json: { colorName: supabaseMock.storedColor },
+            source_json: { colorName: supabaseMock.storedColor, unmatchedOptions: [{ name: "Badge Shape", value: "Rectangle" }] },
             quantity: 1,
             revision: 1,
           })),
@@ -642,6 +642,7 @@ describe("explicit production color updates", () => {
     const row = supabaseMock.calls.find(c => c.table === "order_items" && c.operation === "upsert").payload[0];
     expect(row.imported_color).toBe("Hot Pink");
     expect(row.source_json.colorName).toBe("Hot Pink");
+    expect(row.source_json.unmatchedOptions).toEqual([{ name: "Badge Shape", value: "Rectangle" }]);
   });
   it.each([
     [{ orderItemId: "order-1", action: "set", colorName: " Purple " }, "Purple"],

@@ -1,3 +1,4 @@
+import { unmatchedOptionsForRow } from "./unmatched-options.js";
 import { NO_SIZE_GUIDE_ID } from "../../src/bounding-size-presets.js";
 
 function toNumber(value, fallback = null) {
@@ -223,6 +224,8 @@ function buildOrderItemFromRows({ orderItem, design, designLines }) {
     analysisBadge: normalizeJsonValue(design?.analysis_badge_json, null),
     pendingAnalysisSignature: normalizeStringValue(design?.pending_analysis_signature),
     source: buildSource(orderItem),
+    // Read-only, like the tags below.
+    unmatchedOptions: unmatchedOptionsForRow(orderItem),
     // ShipStation production tags (null: not checked yet) and the operator's
     // corrected 3D keychain name. Read-only here: batch saves never write them.
     productionTags: Array.isArray(orderItem.production_tags) ? orderItem.production_tags : null,

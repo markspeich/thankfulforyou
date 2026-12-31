@@ -933,6 +933,20 @@ test("keeps compact badge reel status accurate when detail hydration fails", asy
   await expect(cards.filter({ hasText: "Blank first" }).locator(".database-order-item-meta > dd").nth(3)).toHaveText("Unrecognized");
 });
 
+test("shows choices the app does not recognize below the recognized fields", async ({ page }) => {
+  const ordersPayload = buildOrdersPayload();
+  ordersPayload.orders[0].items[0].unmatchedOptions = [{ name: "Badge Shape", value: "Rectangle" }];
+  await installSupabaseSession(page);
+  await installProductionBatchRoutes(page);
+  await installOrdersWorkspaceRoutes(page, { ordersPayload });
+  await page.goto("/orders");
+  const workspace = page.getByRole("region", { name: "Orders workspace" });
+  await workspace.locator(".database-order-row").filter({ hasText: "Order 1001" }).getByRole("button").click();
+  const cards = workspace.locator(".database-order-item-card");
+  await expect(cards.filter({ hasText: "Ada RN" }).locator(".database-order-item-meta + .unmatched-options")).toContainText("Badge Shape: Rectangle");
+  await expect(cards.filter({ hasText: "PICU" }).locator(".unmatched-options")).toBeHidden();
+});
+
 test("renders canonical badge reel type metadata in selected order item cards", async ({ page }) => {
   const ordersPayload = buildOrdersPayload();
   ordersPayload.orders[0].items[0].badgeReelTypeId = "swivel-alligator";

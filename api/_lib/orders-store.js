@@ -1,3 +1,4 @@
+import { unmatchedOptionsForRow } from "./unmatched-options.js";
 import { createSupabaseAdminClient } from "./supabase-admin.js";
 import { badgeReelTypeLabel } from "../../src/badge-reel-types.js";
 import { resolveTextColorName } from "../../src/text-color.js";
@@ -254,6 +255,7 @@ function normalizeOrderItem(row, { design, lines, activeBatchItemIds }) {
     orderDate: row.order_date ?? null,
     quantity: toPositiveInteger(row.quantity, 1),
     source,
+    unmatchedOptions: unmatchedOptionsForRow(row),
     revision: Number.isInteger(row.revision) ? row.revision : null,
     updatedAt: row.updated_at ?? null,
     updatedBy: row.updated_by ?? null,
@@ -410,7 +412,7 @@ export async function listWorkspaceOrders({ workspaceId, activeBatchId = null, s
   const supabase = createSupabaseAdminClient();
   let orderItemsQuery = supabase
     .from("order_items")
-    .select("id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, badge_reel_type_id, ship_by_date, order_date, quantity, source_json, revision, updated_at, updated_by")
+    .select("id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, badge_reel_type_id, ship_by_date, order_date, quantity, source_json, etsy_import_diagnostics, revision, updated_at, updated_by")
     .eq("workspace_id", workspaceId);
   if (statusFilter === "complete") {
     orderItemsQuery = orderItemsQuery.eq("status", "complete");
@@ -560,7 +562,7 @@ export async function getWorkspaceOrderDetail({ workspaceId, orderId, activeBatc
   const supabase = createSupabaseAdminClient();
   let query = supabase
     .from("order_items")
-    .select("id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, badge_reel_type_id, ship_by_date, order_date, quantity, source_json, revision, updated_at, updated_by")
+    .select("id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, badge_reel_type_id, ship_by_date, order_date, quantity, source_json, etsy_import_diagnostics, revision, updated_at, updated_by")
     .eq("workspace_id", workspaceId);
   query = kind === "order" ? query.eq("order_number", value) : query.eq("id", value);
   const { data: itemRows, error: orderItemsError } = await query.order("created_at", { ascending: true });

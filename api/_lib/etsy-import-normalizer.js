@@ -99,6 +99,21 @@ function classifyPersonalizationVariation(variation) {
   };
 }
 
+/** The listing options order import reads the color and the text color from. */
+export function findEtsyColorVariations(variations) {
+  const label = (variation) => text(variation.formatted_name).toLowerCase();
+  return {
+    color: variations.find((variation) => COLOR_LABEL_ALIASES.has(label(variation)))
+      ?? variations.find((variation) => PATTERN_LABEL_PATTERN.test(label(variation))),
+    textColor: variations.find((variation) => TEXT_COLOR_LABEL_PATTERN.test(label(variation))),
+  };
+}
+
+/** Whether order import turns this answer into design text or a font. */
+export function isUsedEtsyPersonalization(variation) {
+  return ["design_text", "font_selection"].includes(classifyPersonalizationVariation(variation).classification);
+}
+
 export function normalizeEtsyTransaction({ receipt = {}, transaction = {}, listing = {}, image = {}, getPresetIdForListingId = () => null }) {
   const variations = variationsOf(transaction);
   const variationDiagnostics = variations.map(classifyPersonalizationVariation);
@@ -152,14 +167,12 @@ export function normalizeEtsyTransaction({ receipt = {}, transaction = {}, listi
   const listingId = id(transaction.listing_id ?? listing.listing_id);
   const transactionId = id(transaction.transaction_id);
   const variationLabel = (variation) => text(variation.formatted_name).toLowerCase();
-  const color = variations.find((variation) => COLOR_LABEL_ALIASES.has(variationLabel(variation)))
-    ?? variations.find((variation) => PATTERN_LABEL_PATTERN.test(variationLabel(variation)));
+  const { color, textColor } = findEtsyColorVariations(variations);
   const rawColorName = text(color?.formatted_value);
   const colorName = rawColorName && color && PATTERN_LABEL_PATTERN.test(variationLabel(color))
     && !rawColorName.toLowerCase().startsWith(PATTERN_COLOR_PREFIX.toLowerCase())
     ? `${PATTERN_COLOR_PREFIX}${rawColorName}`
     : rawColorName;
-  const textColor = variations.find((variation) => TEXT_COLOR_LABEL_PATTERN.test(variationLabel(variation)));
   // Raw listing value; the order store resolves the White/Black default when it is blank.
   const textColorName = text(textColor?.formatted_value);
   const badgeReelType = findBadgeReelTypeCandidate(variations, { label: "formatted_name", value: "formatted_value" });

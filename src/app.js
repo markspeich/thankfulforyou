@@ -493,6 +493,9 @@ const textInput = document.querySelector("#textInput");
 const designTextNoneHint = document.querySelector("#designTextNoneHint");
 const customNotesInput = document.querySelector("#customNotesInput");
 const customerFontSelections = document.querySelector("#customerFontSelections");
+const unmatchedOptions = document.querySelector("#unmatchedOptions");
+// By order item id, from the server. Kept off the order itself so it never enters saves or save comparisons.
+const unmatchedOptionsByOrderId = new Map();
 const fontAliasDialog = document.querySelector("#fontAliasDialog");
 const closeFontAliasDialogButton = document.querySelector("#closeFontAliasDialogButton");
 const cancelFontAliasDialogButton = document.querySelector("#cancelFontAliasDialogButton");
@@ -4414,6 +4417,8 @@ function hydrateStoredOrder(order, index) {
     text,
   });
   const currentSignature = buildSettingsSignature(settings);
+
+  if (Array.isArray(order.unmatchedOptions)) unmatchedOptionsByOrderId.set(order.id, order.unmatchedOptions);
 
   const cachedBuild = normalizeStoredCachedBuild(order.cachedBuild);
   const previousCompletedBuild = normalizeStoredCachedBuild(order.previousCompletedBuild);
@@ -8976,7 +8981,11 @@ function renderSelectedDatabaseOrderItems() {
     );
 
     cardBody.append(listingColumn, previewColumn);
-    card.append(cardHeader, cardBody, status, savedDesign, meta);
+    const otherOptions = document.createElement("div");
+    otherOptions.className = "unmatched-options";
+    otherOptions.setAttribute("aria-label", "Other options");
+    fillUnmatchedOptions(otherOptions, item.unmatchedOptions);
+    card.append(cardHeader, cardBody, status, savedDesign, meta, otherOptions);
     databaseOrderItemsShell.append(card);
   });
 }
@@ -12100,6 +12109,26 @@ function renderCustomerFontSelections(order) {
   customerFontSelections.hidden = rows.length === 0;
 }
 
+/** Customer choices the app has no field for; order import keeps them only as text. */
+function fillUnmatchedOptions(container, options) {
+  const rows = (Array.isArray(options) ? options : []).map(({ name, value }) => {
+    const row = document.createElement("span");
+    row.className = "unmatched-option";
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    row.append(`${name}: `, strong);
+    return row;
+  });
+  const heading = document.createElement("span");
+  heading.className = "unmatched-options-heading";
+  const hint = document.createElement("span");
+  hint.className = "unmatched-options-hint";
+  hint.textContent = "(not used by the app yet)";
+  heading.append("Other options ", hint);
+  container.replaceChildren(...(rows.length ? [heading, ...rows] : []));
+  container.hidden = rows.length === 0;
+}
+
 function getVisibleBatchOrders() {
   const searchTerm = orderSearchInput.value.trim().toLowerCase();
   return orders.filter((order) => !searchTerm || `${buildBatchOrderNumber(order)} ${order.text} ${order.source?.orderNumber || ""} ${order.source?.listingId || ""} ${order.source?.buyerName || ""}`.toLowerCase().includes(searchTerm));
@@ -12253,6 +12282,7 @@ function renderOrderList() {
   renderImportedColor(activeOrder);
   renderPresetListingIndicator(activeOrder);
   renderCustomerFontSelections(activeOrder);
+  fillUnmatchedOptions(unmatchedOptions, unmatchedOptionsByOrderId.get(activeOrder?.id));
   renderBatchOrderNumberInto(activeOrderName, activeOrder, { fallback: "No design selected" });
   activeOrderMeta.textContent = buildActiveMeta(activeOrder);
   renderProductionBatchToast(activeOrder);

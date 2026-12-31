@@ -31,7 +31,7 @@ function normalizeBatchRow(row) {
 
 // Pass orderItemIds to load only those items' rows. A full batch carries every design's stored
 // build (megabytes for a large batch), so a save that touches one item should not read them all.
-const ORDER_ITEM_COLUMNS = "id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, quantity, source_json, production_tags, keychain_name, revision, updated_at, updated_by";
+const ORDER_ITEM_COLUMNS = "id, workspace_id, status, order_number, buyer_name, listing_id, transaction_id, imported_color, text_color, quantity, source_json, etsy_import_diagnostics, production_tags, keychain_name, revision, updated_at, updated_by";
 const DESIGN_COLUMNS = "id, workspace_id, order_item_id, design_text, custom_notes, preset_id, size_guide_id, size_guide_none, backing_border_mm, weld_exported_design, notch_fill, uppercase_text, global_horizontal_scale, global_vertical_scale, production_status, cached_build_json, previous_completed_build_json, saved_settings_signature, completed_settings_signature, analysis_badge_json, pending_analysis_signature, revision, updated_at, updated_by";
 const DESIGN_LINE_COLUMNS = "design_id, line_index, item_kind, text, font_id, letter_bridge_mm, line_bridge_mm, offset_x_mm, offset_y_mm, text_height_mm, horizontal_scale, vertical_scale, lock_text_height, fixed_design_id, fixed_design_version, svg_size_mm, fixed_svg_backing_border, fixed_svg_layer";
 
@@ -309,7 +309,13 @@ export async function saveProductionBatch({ snapshot, userId, changedOrderItemId
         ...row,
         imported_color: color || null,
         text_color: textColor || null,
-        source_json: { ...row.source_json, colorName: color, textColorName: textColor },
+        source_json: {
+          ...row.source_json,
+          // The browser does not send this back; keep what import stored.
+          ...(stored?.source_json?.unmatchedOptions ? { unmatchedOptions: stored.source_json.unmatchedOptions } : {}),
+          colorName: color,
+          textColorName: textColor,
+        },
       };
     });
   }

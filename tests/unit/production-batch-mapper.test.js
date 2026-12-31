@@ -327,6 +327,7 @@ describe("production batch relational snapshot mapping", () => {
           savedSettingsSignature: "completed-signature",
           completedSettingsSignature: "completed-signature",
           pendingAnalysisSignature: null,
+          unmatchedOptions: [],
           productionTags: null,
           keychainName: null,
           analysisBadge: {
