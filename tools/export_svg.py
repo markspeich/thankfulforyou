@@ -1579,6 +1579,8 @@ def build_precomputed_order_paths(payload):
         "text_color_name": resolve_text_color_name(payload),
         "custom_notes": payload.get("customNotes", ""),
         "export_part": resolve_export_part(payload),
+        # A name row is labeled with the name's color, so its border's color comes separately.
+        "backing_color_name": str(payload.get("backingColorName", payload.get("colorName")) or ""),
     }
 
 
@@ -1615,6 +1617,8 @@ def build_single_order_paths(root, payload):
         "text_color_name": resolve_text_color_name(payload),
         "custom_notes": payload.get("customNotes", ""),
         "export_part": resolve_export_part(payload),
+        # A name row is labeled with the name's color, so its border's color comes separately.
+        "backing_color_name": str(payload.get("backingColorName", payload.get("colorName")) or ""),
     })
 
 
@@ -1665,18 +1669,21 @@ def build_color_label(order, instance_id, translate_y, x=None, y=None, center_ve
 
 def build_important_notes(order, instance_id, x, center_y):
     notes = []
-    # A name row repeats only the notes about cutting the name itself. The rest
-    # stay with the design's border row.
+    # When a colored name has its own row, the name's row label already shows its
+    # color, ADHESIVE goes with the name, and notes about the whole design stay
+    # with the border.
     is_name_row = order.get("export_part") == "name"
+    is_border_row = order.get("export_part") == "border"
     if order.get("is_keychain", False) and not is_name_row:
         notes.append("Keychain")
     text_color_name = order.get("text_color_name", "White")
-    if text_color_name.lower() != "white" and not is_name_row:
+    if text_color_name.lower() != "white" and not is_name_row and not is_border_row:
         notes.append(f"Text Color: {text_color_name}")
-    # Patterned acrylic needs adhesive. Etsy imports store a patterned backing as
-    # "Pattern: <name>" in the color, so check it as well as the text color.
-    color_name = order.get("color_name", "") or ""
-    if text_color_name.lower().startswith("pattern") or color_name.lower().startswith("pattern"):
+    # A name needs adhesive only when its border is patterned acrylic. Etsy imports
+    # store that border as "Pattern: <name>" in the color. The name's own color
+    # does not matter.
+    backing_color_name = order.get("backing_color_name", "").strip()
+    if backing_color_name.lower().startswith("pattern") and not is_border_row:
         notes.append("ADHESIVE")
     if not order.get("weld_exported_design", True):
         notes.append("NOT WELDED")

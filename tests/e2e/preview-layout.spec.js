@@ -814,6 +814,7 @@ test("saves design notes beside text and includes corresponding notes in every p
     .toEqual(["Pack separately\nCheck clasp & clip", "Pack separately\nCheck clasp & clip"]);
   for (const payload of exportPayloads.slice(2)) {
     // The black name on Alpha's white border gets its own row in the Black group.
+    expect(payload.layouts[0].backingColorName).toBe("White");
     expect(payload.layouts.map(layout => [layout.text, layout.exportPart, layout.colorName, layout.customNotes])).toEqual([
       ["Alpha", "name", "Black", "Pack separately\nCheck clasp & clip"],
       ["Alpha", "border", "White", "Pack separately\nCheck clasp & clip"],
@@ -821,8 +822,9 @@ test("saves design notes beside text and includes corresponding notes in every p
     ]);
   }
   const copied = await page.evaluate(() => window.__copiedSvgPayloads);
+  expect(copied[0].indexOf("Text Color: Black")).toBeLessThan(copied[0].indexOf("Pack separately"));
+  expect(copied[1]).not.toContain("Text Color: Black");
   for (const svg of copied) {
-    expect(svg.indexOf("Text Color: Black")).toBeLessThan(svg.indexOf("Pack separately"));
     expect(svg).toContain("Check clasp &amp; clip");
   }
   const exportPreview = await page.context().newPage();
@@ -831,9 +833,8 @@ test("saves design notes beside text and includes corresponding notes in every p
     const box = node.getBoundingClientRect();
     return { top: box.top, bottom: box.bottom };
   }));
-  expect(noteBoxes).toHaveLength(3);
+  expect(noteBoxes).toHaveLength(2);
   expect(noteBoxes[1].top).toBeGreaterThanOrEqual(noteBoxes[0].bottom);
-  expect(noteBoxes[2].top).toBeGreaterThanOrEqual(noteBoxes[1].bottom);
   await exportPreview.screenshot({ path: testInfo.outputPath("export-rendered.png"), fullPage: true });
   await exportPreview.close();
 });

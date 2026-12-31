@@ -1446,7 +1446,7 @@ else:
     }
   });
 
-  test("adds ADHESIVE under the text color when the text color or backing color is patterned", () => {
+  test("adds ADHESIVE only when the backing color is patterned", () => {
     const layout = {
       text: "Ada", widthMm: 40, heightMm: 20, colorName: "Black",
       analysis: {
@@ -1459,8 +1459,8 @@ else:
       const match = exportSvg({ ...layout, textColorName, colorName }).match(/<g id="order-1-copy-1-important-notes">([\s\S]*?)<\/g>/);
       return match ? Array.from(match[1].matchAll(/>([^<]*)<\/text>/g), (line) => line[1]) : [];
     };
-    expect(notesFor("Pattern: Leopard")).toEqual(["Text Color: Pattern: Leopard", "ADHESIVE"]);
-    expect(notesFor("pattern - plaid")).toEqual(["Text Color: pattern - plaid", "ADHESIVE"]);
+    expect(notesFor("Pattern: Leopard")).toEqual(["Text Color: Pattern: Leopard"]);
+    expect(notesFor("pattern - plaid")).toEqual(["Text Color: pattern - plaid"]);
     expect(notesFor("Gold")).toEqual(["Text Color: Gold"]);
     expect(notesFor("Leopard Pattern")).toEqual(["Text Color: Leopard Pattern"]);
     // Order 4283668802: Etsy "Pattern" variation stored on the backing color.
@@ -1636,8 +1636,28 @@ describe("export_svg colored name rows", () => {
       svg.matchAll(new RegExp(`id="order-${order}-copy-1-important-note-\\d+"[^>]*>([^<]*)<`, "g")), (match) => match[1],
     );
 
-    expect(notes(1)).toEqual(["Keychain", "Text Color: Teal", "NOT WELDED", "Rush"]);
+    expect(notes(1)).toEqual(["Keychain", "NOT WELDED", "Rush"]);
     expect(notes(2)).toEqual(["NOT WELDED"]);
+  });
+
+  test("puts ADHESIVE on the name row only when the border is patterned", () => {
+    const cases = [
+      { border: "Pattern: Blue Dots", name: "Orange", adhesive: 1 },
+      { border: "Pattern: Blue Dots", name: "Pattern: Leopard", adhesive: 1 },
+      { border: "Red", name: "Pattern: Leopard", adhesive: 0 },
+      { border: "", name: "Pattern: Leopard", adhesive: 0 },
+    ];
+    for (const { border, name, adhesive } of cases) {
+      const shared = { textColorName: name, weldExportedDesign: true, isKeychain: false, customNotes: "" };
+      const svg = exportSvg({ layouts: [
+        layout({ ...shared, exportPart: "border", colorName: border }),
+        layout({ ...shared, exportPart: "name", colorName: name, backingColorName: border }),
+      ] });
+
+      expect(svg).not.toContain('id="order-1-copy-1-important-notes"');
+      expect(svg.match(/id="order-2-copy-1-important-note-\d+"[^>]*>ADHESIVE</g) || []).toHaveLength(adhesive);
+      expect(svg).not.toContain("Text Color:");
+    }
   });
 
   test("does not flip a name cut from patterned acrylic", () => {
@@ -1645,7 +1665,6 @@ describe("export_svg colored name rows", () => {
 
     expect(svg).toContain('id="order-1-copy-1-name-group"');
     expect(svg).not.toContain("scale(-1 1)");
-    expect(svg).toContain(">ADHESIVE<");
   });
 
   test("keeps whole designs unchanged", () => {

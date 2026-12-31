@@ -15928,7 +15928,8 @@ function buildBatchExportLayouts(builtLayouts) {
   }).map(({ design: order, exportPart, source }) => {
     const { layout, analysis } = builtByOrder.get(order);
     const payload = buildExportPayload(layout, analysis, source, order.settings);
-    return exportPart ? { ...payload, exportPart } : payload;
+    if (!exportPart) return payload;
+    return { ...payload, exportPart, ...(exportPart === "name" ? { backingColorName: order.source?.colorName?.trim() || "" } : {}) };
   });
 }
 
