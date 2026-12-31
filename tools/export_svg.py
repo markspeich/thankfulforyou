@@ -1670,8 +1670,8 @@ def build_color_label(order, instance_id, translate_y, x=None, y=None, center_ve
 def build_important_notes(order, instance_id, x, center_y):
     notes = []
     # When a colored name has its own row, the name's row label already shows its
-    # color, ADHESIVE goes with the name, and notes about the whole design stay
-    # with the border.
+    # color, notes about the name itself go with the name, and notes about the
+    # whole design stay with the border.
     is_name_row = order.get("export_part") == "name"
     is_border_row = order.get("export_part") == "border"
     if order.get("is_keychain", False) and not is_name_row:
@@ -1685,13 +1685,13 @@ def build_important_notes(order, instance_id, x, center_y):
     backing_color_name = order.get("backing_color_name", "").strip()
     if backing_color_name.lower().startswith("pattern") and not is_border_row:
         notes.append("ADHESIVE")
-    if not order.get("weld_exported_design", True):
+    if not order.get("weld_exported_design", True) and not is_border_row:
         notes.append("NOT WELDED")
     if order.get("backing_piece_count", 1) > 1 and not is_name_row:
         # Two short lines so the note fits inside the batch export's notes column.
         notes.append("CHECK BACKING")
         notes.append(f"{order['backing_piece_count']} pieces")
-    for item in order.get("unsupported_characters", []):
+    for item in [] if is_border_row else order.get("unsupported_characters", []):
         if not isinstance(item, dict) or not item.get("character"):
             continue
         font_name = str(item.get("fontName") or item.get("fontId") or "Selected font")
