@@ -954,6 +954,10 @@ select {
   transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, color 120ms ease, transform 120ms ease;
 }
 
+a.batch-tool-button {
+  text-decoration: none;
+}
+
 .batch-tool-button:hover:not(:disabled) {
   color: var(--button-current-text-hover);
   background: var(--button-current-enabled-hover);

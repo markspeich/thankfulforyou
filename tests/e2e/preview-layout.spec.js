@@ -4604,6 +4604,13 @@ test("copies the current design and all batched designs to the clipboard", async
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+test("offers the LightBurn Helper installer in the batch tools menu", async ({ page }) => {
+  await openBatchTools(page);
+  const downloadStarted = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Get LightBurn Helper" }).click();
+  expect((await downloadStarted).suggestedFilename()).toBe("LightBurn-Helper-Setup.exe");
+});
+
 test("starts SVG clipboard writes during the copy button activation and shows copy progress", async ({ page }) => {
   await page.evaluate(() => {
     window.__copiedSvgPayloads = [];
