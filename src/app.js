@@ -788,7 +788,7 @@ const listingsWorkspaceController = listingsWorkspace ? createListingsPage({
 const amazonAdsWorkspaceController = amazonAdsWorkspace ? createAmazonAdsPage({
   root: amazonAdsWorkspace,
   onPage(page) { setActiveWorkspace("amazonAds", { routeItemId: page }); },
-  onWaiting: renderAdChangesIndicator,
+  onToApprove: renderAdChangesIndicator,
   getAccessToken: () => productionBatchAccessToken,
   onAccessToken(token) { productionBatchAccessToken = token; },
   onAuthenticationRequired(detail) { handleProductionBatchAuthenticationRequired(detail || "Production batch session expired. Sign in again to continue."); },
@@ -8005,6 +8005,7 @@ async function refreshWorkspaceData({ source = "orders" } = {}) {
         : Promise.resolve(null),
       alertsWorkspaceController?.refresh(),
       todoWorkspaceController?.refresh(),
+      amazonAdsWorkspaceController?.refreshCount(),
     ]);
 
     const rejectedResults = [presetsResult, fontsResult, acrylicResult, printedResult, ordersResult, dashboardResult]
@@ -13309,6 +13310,7 @@ function setActiveWorkspace(workspace, options = {}) {
     else void alertsWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
     if (activeWorkspace === "todo") void todoWorkspaceController?.open(options.routeItemId || null);
     else void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS });
+    void amazonAdsWorkspaceController?.refreshCount({ maxAgeMs: ALERTS_MAX_AGE_MS });
   }
   if (activeWorkspace === "amazonAds" && productionBatchAccessToken) {
     void amazonAdsWorkspaceController?.open(amazonAdsPage);
@@ -13473,6 +13475,7 @@ function refreshStaleAlerts() {
   if (document.hidden || !productionBatchAccessToken) return;
   void alertsWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
   void todoWorkspaceController?.refresh({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
+  void amazonAdsWorkspaceController?.refreshCount({ maxAgeMs: ALERTS_MAX_AGE_MS / 2 });
 }
 
 function renderTodoIndicator(count) {
@@ -13484,13 +13487,15 @@ function renderTodoIndicator(count) {
   todoWorkspaceButton?.setAttribute("aria-label", count ? `To-Do, ${count} for you` : "To-Do");
 }
 
-/** Ad changes that wait for a review. The number is only known while an Amazon Ads page is open. */
+/** Ad changes that wait for this person's Confirm, on Campaigns and on Ad changes. */
 function renderAdChangesIndicator(count) {
-  const badge = document.querySelector("[data-ads-badge]");
-  if (!badge) return;
-  badge.hidden = !count;
-  badge.textContent = count > 99 ? "99+" : String(count);
-  badge.closest("button").setAttribute("aria-label", count ? `Ad changes, ${count} waiting` : "Ad changes");
+  document.querySelectorAll("[data-ads-badge]").forEach((badge) => {
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? "99+" : String(count);
+    const button = badge.closest("button");
+    const name = button.querySelector(".workspace-nav-label").textContent;
+    button.setAttribute("aria-label", count ? `${name}, ${count} to approve` : name);
+  });
 }
 
 function renderAlertIndicators(count) {

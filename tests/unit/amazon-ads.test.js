@@ -237,7 +237,7 @@ describe("Amazon Ads changes", () => {
     let time = 0;
     return {
       rows, suggestions, listSuggestions: async () => ({ ...suggestions }), saveSuggestions: async ({ suggestions: found }) => { Object.assign(suggestions, found); }, settings,
-      isConfirmer: async ({ userId }) => confirmers.includes(userId), getLimits: async () => ({ ...settings }),
+      isConfirmer: async ({ userId }) => confirmers.includes(userId), countReady: async () => rows.filter(({ status }) => status === "ready").length, getLimits: async () => ({ ...settings }),
       startLimit: async ({ limitCents }) => { settings.limitCents ??= limitCents; },
       setLimits: async ({ before, after }) => { if (Object.keys(before).some((name) => before[name] !== after[name] && settings[name] !== before[name])) return false; Object.assign(settings, after); return true; },
       setStopped: async ({ isStopped }) => { settings.isStopped = isStopped; },
@@ -571,6 +571,23 @@ describe("Amazon Ads changes", () => {
     expect(controls.totalCents).toBe(1500);
     await expect(bid(changes, "k1", 90)).rejects.toThrow(/last change to this bid/);
     await bid(changes, "k2", 55);
+  });
+  it("counts the waiting changes for the menu, only for someone who can confirm, without asking Amazon", async () => {
+    const { changes, service, requests, connections } = setupChanges();
+    await prepare(changes, "1", "state", "PAUSED");
+    await bid(changes, "k1", 60);
+    const asked = requests.length;
+    const call = async (who) => {
+      const res = { setHeader() {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
+      await createAmazonAdsHandler({ env, resolveAuth: async () => ({ workspaceId: "w", ...who }), createService: () => service })({ method: "POST", headers: { host: "app.example" }, body: { action: "countToApprove" } }, res);
+      return res;
+    };
+    expect((await call({ userId: "mark" })).body).toEqual({ toApprove: 2 });
+    expect((await call({ userId: "paula" })).body).toEqual({ toApprove: 0 });
+    expect((await call({ userId: null, agentId: "marketing" })).statusCode).toBe(403);
+    expect(requests).toHaveLength(asked);
+    connections.state.connection = null;
+    expect((await call({ userId: "mark" })).body).toEqual({ toApprove: 0 });
   });
   it("lets a Claude's key prepare changes with a reason, but never send one", async () => {
     const { service, updates, store } = setupChanges();

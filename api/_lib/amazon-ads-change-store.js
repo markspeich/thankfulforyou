@@ -115,6 +115,11 @@ export function createAmazonAdsChangeStore({ supabase = createSupabaseAdminClien
       const [open, finished] = await Promise.all([recent().in("status", OPEN), recent().not("status", "in", `(${OPEN.join(",")})`).limit(HISTORY_LIMIT)]);
       return [...check(open), ...check(finished)].map(toChange).sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt));
     },
+    async countReady({ workspaceId, accountId }) {
+      const { count, error } = await table().select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("advertiser_account_id", accountId).eq("status", "ready");
+      if (error) throw error;
+      return count || 0;
+    },
     /** One person's or Claude's changes that were confirmed or discarded at or after a time, oldest first. */
     async listDecided({ workspaceId, accountId, createdBy, since }) {
       const found = [];

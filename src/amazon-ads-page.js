@@ -42,7 +42,7 @@ function formatTime(value) {
  * The pages of the Amazon Ads section. They share one reading of the results and of Amazon, so moving
  * between them is quick and keeps the period and the picked campaigns.
  */
-export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () => {}, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, dialogs = {}, navigate = (url) => window.location.assign(url) }) {
+export function createAmazonAdsPage({ root, onPage = () => {}, onToApprove = () => {}, getAccessToken, onAccessToken, onAuthenticationRequired = () => {}, dialogs = {}, navigate = (url) => window.location.assign(url) }) {
   root.innerHTML = '<section class="catalog-view ads-view" aria-label="Amazon Ads"></section>';
   const view = root.firstElementChild;
   // The large view sits beside the page, so a redraw does not close it.
@@ -71,10 +71,33 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
   let active = false;
   let epoch = 0;
   let timer = null;
+  let countVersion = 0;
+  let countedAt = 0;
+  let isCounting = false;
 
   const send = (operation) => runAuthenticatedRequest((accessToken) => operation(accessToken), { accessToken: getAccessToken?.() || null, onAccessToken });
 
-  const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults, suggestion: (id) => suggestions.get(id) || null });
+  const controls = createAmazonAdsControls({ root, view, run: (...options) => run(...options), reload: () => loadControls(), render: () => render(), showError: (...options) => dialogs.error?.(...options), results: monthResults, suggestion: (id) => suggestions.get(id) || null, onTake: setToApprove });
+
+  /** The number in the menu. The changes on this page set it, and a background check does while they are not being read. */
+  function setToApprove(number) {
+    countVersion += 1;
+    countedAt = Date.now();
+    onToApprove(number);
+  }
+  // Runs on every page of the app, so a failure keeps the last number and never interrupts other work.
+  async function refreshCount({ maxAgeMs = 0 } = {}) {
+    if (isCounting || (maxAgeMs && Date.now() - countedAt < maxAgeMs)) return;
+    const requestEpoch = epoch;
+    const requestVersion = countVersion;
+    isCounting = true;
+    try {
+      const { toApprove } = await send((accessToken) => runAmazonAdsAction({ action: "countToApprove", accessToken }));
+      // A change confirmed while this was loading must not be counted again.
+      if (requestEpoch === epoch && requestVersion === countVersion) setToApprove(toApprove || 0);
+    } catch { /* The next check tries again. */ }
+    finally { if (requestEpoch === epoch) isCounting = false; }
+  }
 
   // Total sales come from the app's own records, so they are read apart from the ad results.
   const ownRequests = {
@@ -443,7 +466,6 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       ${problems.length ? `<div class="catalog-notices" role="alert">${problems.map((problem) => `<p>${escapeHtml(problem)}</p>`).join("")}</div>` : ""}
       ${connected && data.pending && usesReport ? '<p class="catalog-card catalog-section" role="status" tabindex="-1" data-pending>Amazon is preparing your report. It usually takes a few minutes, and you can leave this page.</p>' : ""}${connected && canChange ? controls.notices() : ""}${connected && page !== "changes" ? controls.waitingNotice() : ""}${body}`;
     if (isNameFocused) view.querySelector("h1").focus({ preventScroll: true });
-    onWaiting(active && connected ? controls.waitingCount() : 0);
     if (page === "dashboard") { dashboard.render(); return; }
     if (page === "positions") { positions.render(); return; }
     if (!data?.periods || !["connected", "reconnect_required"].includes(data.state)) return;
@@ -533,7 +555,8 @@ export function createAmazonAdsPage({ root, onPage = () => {}, onWaiting = () =>
       // Someone may have prepared a change since the section was opened.
       if (page === "changes" && data.state === "connected") await loadControls();
     },
-    close() { active = false; photoViewer.close(); onWaiting(0); connectionProblem = ""; clearTimeout(timer); },
-    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; showPaused = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; controls.reset(); sales.reset(); dashboard.reset(); positions.reset(); render(); },
+    refreshCount,
+    close() { active = false; photoViewer.close(); connectionProblem = ""; clearTimeout(timer); },
+    reset() { epoch += 1; photoViewer.close(); clearTimeout(timer); data = null; loadError = ""; busy = false; isLoading = false; reloading = false; search = ""; noOrders = false; showPaused = false; pickedCampaigns.clear(); allBids = false; suggestions.clear(); wantedSuggestions = []; suggestionProblem = ""; isSuggesting = false; isCounting = false; setToApprove(0); countedAt = 0; controls.reset(); sales.reset(); dashboard.reset(); positions.reset(); render(); },
   };
 }

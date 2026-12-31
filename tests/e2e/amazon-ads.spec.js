@@ -90,6 +90,7 @@ async function openApp(page, path, view, respond = {}) {
     if (route.request().method() === "GET") return route.fulfill({ json: view });
     const body = route.request().postDataJSON();
     if (body.action === "controls" && !respond.controls) return route.fulfill({ json: { controls: controls() } });
+    if (body.action === "countToApprove" && !respond.countToApprove) return route.fulfill({ json: { toApprove: 0 } });
     if (body.action === "suggestBids" && !respond.suggestBids) return route.fulfill({ json: { suggestions } });
     if (body.action === "salesByListing" && !respond.salesByListing) return route.fulfill({ json: { salesByListing: salesByListing(body) } });
     if (body.action !== "controls") posts.push(body);
@@ -290,16 +291,20 @@ test("the menu opens each page, and other pages say what waits", async ({ page }
   let reads = 0;
   const sales = [];
   await openApp(page, "/listings", connected(), {
+    countToApprove: (route) => route.fulfill({ json: { toApprove: 2 } }),
     controls: (route) => { reads += 1; return route.fulfill({ json: { controls: controls({ changes: [change(), change({ id: "c2", campaignId: "1", campaign: "Nurse badge reels" })] }) } }); },
     salesByListing: (route, body) => { sales.push(body); return route.fulfill({ json: { salesByListing: salesByListing(body) } }); },
   });
   await dismiss(page);
   const menu = page.locator("#workspaceNav");
   expect((await menu.locator(".workspace-nav-label").allTextContents()).map((text) => text.trim()).filter((text) => text).slice(0, 4)).toEqual(["Dashboard", "Orders", "Listings", "Alerts"]);
+  // The number is there before any Amazon Ads page was opened.
+  await expect(menu.getByRole("button", { name: "Campaigns, 2 to approve" })).toContainText("2");
+  await page.screenshot({ path: testInfo.outputPath("menu-number.png") });
   await go(page, "Campaigns");
   const heading = (name) => page.getByRole("heading", { name, level: 1 });
   await expect(heading("Campaigns")).toBeVisible();
-  await expect(menu.getByRole("button", { name: "Ad changes, 2 waiting" })).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Ad changes, 2 to approve" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Changes waiting" })).toHaveCount(0);
   expect([reads, sales.length]).toEqual([1, 0]);
   await page.screenshot({ path: testInfo.outputPath("campaigns.png") });
@@ -328,7 +333,7 @@ test("the menu opens each page, and other pages say what waits", async ({ page }
   await expect(page.getByRole("heading", { name: "2 changes waiting" })).toBeVisible();
   await dismiss(page);
   await menu.getByRole("button", { name: "Listings" }).click();
-  await expect(menu.getByRole("button", { name: "Ad changes", exact: true })).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Campaigns, 2 to approve" })).toBeVisible();
   // An address that is not known opens the first page.
   await page.goto("/amazon-ads/nothing");
   await expect(heading("Campaigns")).toBeVisible();
@@ -855,6 +860,7 @@ test("confirms or discards the whole waiting list at once", async ({ page }, tes
   expect(posts[0]).toMatchObject({ action: "confirmChanges", confirmed: true, largeIds: ["c11"], batchId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   expect(posts[1]).toMatchObject({ largeIds: [], batchId: posts[0].batchId });
   await expect(page.getByRole("heading", { name: "1 change waiting" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Campaigns, 1 to approve" })).toBeVisible();
 
   sent.clear();
   await page.getByRole("button", { name: "Refresh the page" }).click();
@@ -863,6 +869,7 @@ test("confirms or discards the whole waiting list at once", async ({ page }, tes
   await page.getByRole("button", { name: "Discard all 15" }).click();
   await expect(page.locator(".amazon-waiting")).toHaveCount(0);
   expect(posts[2].ids).toHaveLength(15);
+  await expect(page.getByRole("button", { name: "Campaigns", exact: true })).toBeVisible();
 });
 
 test("a negative keyword shows what its searches did", async ({ page }, testInfo) => {

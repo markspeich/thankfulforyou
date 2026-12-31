@@ -187,6 +187,14 @@ export function createAmazonAdsService({ env = process.env, client = createAmazo
       env, now, changeStore: changeStore || createAmazonAdsChangeStore(),
       readListings: async ({ workspaceId }) => (await (salesStore || createSalesByListingStore()).getListings({ workspaceId })).amazonListings, ...searchOptions,
     }),
+    /** How many ad changes wait for this person's Confirm, for the menu. It never asks Amazon, and is 0 for someone who can't confirm. */
+    async countToApprove({ workspaceId, userId }) {
+      if (!configured()) return 0;
+      const connection = await store.getConnection({ workspaceId });
+      if (!connection?.accountId || connection.status === "reconnect_required") return 0;
+      const saved = changeStore || createAmazonAdsChangeStore();
+      return await saved.isConfirmer({ workspaceId, userId }) ? saved.countReady({ workspaceId, accountId: connection.accountId }) : 0;
+    },
     changes: () => createAmazonAdsChangeService({ readAccount, client, alert, findListings, now, ...(changeStore ? { store: changeStore } : {}) }),
     authorizeUrl: ({ redirectUri, state }) => client.buildAuthorizeUrl({ redirectUri, state }),
     async connect({ workspaceId, userId, code, redirectUri }) {

@@ -93,7 +93,7 @@ export function centsFrom(text) {
 }
 
 /** `run` shows the working and error dialogs and resolves to the answer, or null after a failure. */
-export function createAmazonAdsControls({ root, view, run, reload, render, showError, results = () => null, suggestion = () => null }) {
+export function createAmazonAdsControls({ root, view, run, reload, render, showError, results = () => null, suggestion = () => null, onTake = () => {} }) {
   let controls = null;
   let failure = "";
   let message = "";
@@ -127,7 +127,7 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     if (campaign && isBidding(field)) return campaign.ended ? undefined : field === "bid_strategy" ? campaign.bidStrategy : campaign.placementAdjustments.find(({ placement }) => placement === itemId)?.percent ?? 0;
     return campaign && !campaign.ended ? (field === "state" ? campaign.state : campaign.budgetCents) : undefined;
   }
-  const take = (result) => { if (result?.controls) { controls = result.controls; failure = ""; } };
+  const take = (result) => { if (result?.controls) { controls = result.controls; failure = ""; onTake(controls.canConfirm ? waiting().length : 0); } };
 
   // Dialogs use the app's shared look and return focus to the button that opened them.
   function openDialog(title, content, submitLabel, returnFocus, onSubmit) {
@@ -572,7 +572,6 @@ export function createAmazonAdsControls({ root, view, run, reload, render, showE
     stateLabel(id) { const campaign = find(id); return campaign ? ` · ${campaign.ended ? "Ended" : isPaused(id) ? "Paused" : campaign.startDate > pacificToday() ? `Starts ${formatDay(campaign.startDate)}` : "Running"}${campaign.endDate && !campaign.ended ? ` · Ends ${formatDay(campaign.endDate)}` : ""}` : ""; },
     /** Drops the message about the last change, which does not belong on another page. */
     clearMessage() { message = ""; },
-    waitingCount: () => waiting().length,
     /** What to know before changing anything. */
     notices() {
       if (failure) return `<div class="catalog-notices" role="alert"><p>Budgets and campaign status could not be read, so ads can't be changed right now. ${escapeHtml(failure)}</p><button type="button" class="catalog-button" data-ads-action="retry">Try again</button></div>`;

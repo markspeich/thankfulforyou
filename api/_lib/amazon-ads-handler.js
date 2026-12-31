@@ -109,6 +109,7 @@ export function createAmazonAdsHandler({ env = process.env, resolveAuth = create
         if (!action) throw new AmazonAdsError("This key can only read the ads, prepare or discard its own changes, and add or remove tracked search keywords. A person confirms changes in the app.", { statusCode: 403 });
         return res.status(200).json(await action(service.changes(), { workspaceId, userId, agentId }, body));
       }
+      if (body.action === "countToApprove") return res.status(200).json({ toApprove: await service.countToApprove({ workspaceId, userId }) });
       if (body.action === "dashboard") return res.status(200).json({ dashboard: await service.readDashboard({ workspaceId, userId, range: body.range, startDate: body.startDate, endDate: body.endDate }) });
       if (body.action === "setTargetAcos") return res.status(200).json({ target: await service.setTargetAcos({ workspaceId, userId, percent: body.percent, current: body.current }) });
       if (body.action === "setSearchSettings") return res.status(200).json({ searchPositions: await service.searchPositions().setSettings({ workspaceId, userId, cap: body.cap, weeklyOn: body.weeklyOn, current: body.current }) });
