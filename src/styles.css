@@ -6515,6 +6515,9 @@ img.database-order-row-thumbnail {
 .amazon-comparison th:first-child { width: 22%; }
 .etsy-photos { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .catalog-section .etsy-photos li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: start; margin: 0; }
+.etsy-photos li { position: relative; }
+.etsy-photo-picture { display: grid; gap: 6px; }
+.etsy-photo-picture:has([data-photo-drag]) img { cursor: grab; }
 .etsy-photos img { display: block; width: 110px; aspect-ratio: 1; box-sizing: border-box; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .etsy-photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .etsy-photos + .etsy-photo-actions { margin-top: 14px; }
@@ -6662,8 +6665,12 @@ img.database-order-row-thumbnail {
 .listings-drag-handle { order: -1; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; border-radius: 6px; background: #eef4f6; color: var(--muted); font-size: .78rem; font-weight: 700; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .listings-image { position: relative; }
 .listings-image:has([data-photo-drag]) .photo-thumbnail { cursor: grab; }
-.listings-image.is-dragging { opacity: .4; }
-.listings-image:is(.is-drop-before, .is-drop-after)::after { content: ""; position: absolute; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: #00807c; }
+:is(.listings-image, .etsy-photos li).is-dragging { opacity: .4; }
+:is(.listings-image, .etsy-photos li):is(.is-drop-before, .is-drop-after)::after { content: ""; position: absolute; border-radius: 2px; background: #00807c; }
+.listings-image:is(.is-drop-before, .is-drop-after)::after { top: 0; bottom: 0; width: 4px; }
+.etsy-photos li:is(.is-drop-before, .is-drop-after)::after { left: 0; right: 0; height: 4px; }
+.etsy-photos li.is-drop-before::after { top: -9px; }
+.etsy-photos li.is-drop-after::after { bottom: -9px; }
 .listings-image.is-drop-before::after { left: -8px; }
 .listings-image.is-drop-after::after { right: -8px; }
 .listings-drag-ghost { position: fixed; z-index: 1000; top: 0; left: 0; aspect-ratio: 1; object-fit: contain; border: 2px solid #00807c; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px rgb(0 0 0 / 25%); opacity: .9; pointer-events: none; }

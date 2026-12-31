@@ -169,6 +169,32 @@ test("photos are added, replaced, moved, described and removed before a review",
   await shot(page, testInfo, "photos-phone");
 });
 
+test("photos are dragged into order, and the first one becomes the main photo", async ({ page }, testInfo) => {
+  const svg = (color) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="${color}"/></svg>`)}`;
+  const value = [["1", "teal"], ["2", "orange"], ["3", "purple"]].map(([id, color]) => ({ id, url: svg(color), alt: `Alt ${id}` }));
+  const text = [{ id: "title", label: "Title", kind: "text", maxLength: 140, maxItems: null, value: TITLE }, { id: "description", label: "Description", kind: "longText", maxLength: 50000, maxItems: null, value: DESCRIPTION }, { id: "tags", label: "Tags", kind: "list", maxLength: null, maxItems: 13, maxItemLength: 20, value: TAGS }];
+  await open(page, "/listings/etsy%3A42", { fields: [...text, { id: "photos", label: "Photos", kind: "photos", group: "photos", maxLength: null, maxItems: null, value }] });
+  await page.getByRole("button", { name: "Edit listing" }).click();
+  const alts = () => page.locator("[data-photo-alt]").evaluateAll((nodes) => nodes.map((node) => node.value));
+  await page.getByAltText("Photo 3", { exact: true }).scrollIntoViewIfNeeded();
+  const drag = async (grip, to, share) => {
+    const start = await grip.boundingBox(); const end = await page.locator(".etsy-photos > li").nth(to).boundingBox();
+    await page.mouse.move(start.x + 20, start.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(end.x + 60, end.y + end.height * share, { steps: 5 });
+  };
+  await drag(page.getByAltText("Photo 3", { exact: true }), 0, 0.2);
+  await expect(page.locator(".etsy-photos > li").first()).toHaveClass(/is-drop-before/);
+  await shot(page, testInfo, "photos-drag");
+  await page.mouse.up();
+  expect(await alts()).toEqual(["Alt 3", "Alt 1", "Alt 2"]);
+  await expect(page.getByLabel("Position of photo 1")).toBeFocused();
+  await drag(page.locator("[data-photo-drag]").first(), 1, 0.8);
+  await page.mouse.up();
+  expect(await alts()).toEqual(["Alt 1", "Alt 3", "Alt 2"]);
+  await expect(page.locator(".listings-drag-ghost")).toHaveCount(0);
+});
+
 test("options and choices are edited, with a photo for a choice", async ({ page }, testInfo) => {
   const svg = (color) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="${color}"/></svg>`)}`;
   const choice = (name, values = {}) => ({ name, isOn: true, photoId: null, photoUrl: null, ...values });

@@ -1386,6 +1386,7 @@ Browser test (December 13, 2026, throwaway page in the agent scratchpad, not in 
   - The review warns when order import would no longer recognize an option (color, text color, font, badge reel type) or a badge reel type, and when a new choice has no SKU.
   - The inventory from before is kept with the change, so `Change back` also brings back removed choices with their prices and SKUs.
 - Photos: add, replace, remove, reorder, and edit alt text (at most 500 characters). A listing keeps 1 to 20 photos, and one change can add at most 10. New photos are JPEG or PNG, up to 10 MB each. They wait in the private `listing-draft-assets` bucket and are deleted there once the change shows on Etsy.
+  - Photos are dragged into order (operator, December 30, 2026) the same way as in an Amazon draft, or moved with `Position`. The first photo is the main one.
   - Etsy changes photos one request at a time: new photos and alt texts first, then the final set and order. If that stops partway, the change says that only part of it is on Etsy.
   - Removing the photo that shoppers see for an option gives a warning in the review. Links between the other photos and options are read before and after, and put back if Etsy dropped them.
   - Etsy keeps removed photos, so `Change back` can put them back by their number.

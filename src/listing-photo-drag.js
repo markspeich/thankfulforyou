@@ -1,4 +1,4 @@
-// Dragging the photos of an Amazon draft into order. A drop picks the matching choice in the photo's Position list,
+// Dragging photos into order, in an Amazon draft and in Edit Etsy listing. A drop picks the matching choice in the photo's Position list,
 // so dragging and the list always do the same thing.
 const START_PX = 6;
 const EDGE_PX = 70;
@@ -12,12 +12,17 @@ export function dropPlace({ from, target, isAfter, first }) {
   return Math.max(first, gap > from ? gap - 1 : gap);
 }
 
-export function createPhotoDrag({ root }) {
+export const DRAFT_PHOTOS = { gallery: ".listings-gallery", card: ".listings-image", list: "[data-image-place]", picture: ".photo-thumbnail", isColumn: false };
+export const ETSY_PHOTOS = { gallery: ".etsy-photos", card: ".etsy-photos > li", list: "[data-photo-place]", picture: "img", isColumn: true };
+
+/** `list` finds a photo's Position list, whose data value names the photo. In a column, photos go above or below each other. */
+export function createPhotoDrag({ root, gallery, card: cardSelector, list: listSelector, picture: pictureSelector, isColumn }) {
   let drag = null;
-  const listOf = (card) => card.querySelector("[data-image-place]");
-  // Photos with a place on Amazon: the main image, and the ones with a Position list.
-  const cards = () => [...root.querySelectorAll(".listings-image")].filter((card) => listOf(card) || card.querySelector("[data-place-main]"));
-  const cardOf = (imageId) => cards().find((card) => listOf(card)?.dataset.imagePlace === imageId);
+  const listOf = (card) => card.querySelector(listSelector);
+  const nameOf = (list) => list.getAttribute(listSelector.slice(1, -1));
+  // Photos with a place: the ones with a Position list, and the main image of a draft.
+  const cards = () => [...root.querySelectorAll(cardSelector)].filter((card) => listOf(card) || card.querySelector("[data-place-main]"));
+  const cardOf = (name) => cards().find((card) => listOf(card) && nameOf(listOf(card)) === name);
   const placeOf = (card) => Number(listOf(card)?.value ?? 0);
 
   function clearMarks() {
@@ -29,12 +34,12 @@ export function createPhotoDrag({ root }) {
     for (const card of cards()) {
       const box = card.getBoundingClientRect();
       // The row counts first, then the closest photo in it.
-      const far = distance(drag.y, box.top, box.bottom) * 1000 + Math.abs(drag.x - (box.left + box.width / 2));
+      const far = distance(drag.y, box.top, box.bottom) * 1000 + (isColumn ? 0 : Math.abs(drag.x - (box.left + box.width / 2)));
       if (!best || far < best.far) best = { far, card, box };
     }
     const own = cardOf(drag.imageId);
     if (!best || !own) return null;
-    const isAfter = !listOf(best.card) || drag.x > best.box.left + best.box.width / 2;
+    const isAfter = !listOf(best.card) || (isColumn ? drag.y > best.box.top + best.box.height / 2 : drag.x > best.box.left + best.box.width / 2);
     const place = dropPlace({ from: placeOf(own), target: placeOf(best.card), isAfter, first: Number(listOf(own).options[0].value) });
     return { own, card: best.card, isAfter, place };
   }
@@ -49,7 +54,7 @@ export function createPhotoDrag({ root }) {
     if (!drag?.ghost) return;
     const step = drag.y < EDGE_PX ? -SCROLL_PX : drag.y > window.innerHeight - EDGE_PX ? SCROLL_PX : 0;
     if (step) {
-      let node = root.querySelector(".listings-gallery");
+      let node = root.querySelector(gallery);
       while (node && !(node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY))) node = node.parentElement;
       (node || window).scrollBy({ top: step, behavior: "instant" });
       draw();
@@ -57,7 +62,7 @@ export function createPhotoDrag({ root }) {
     drag.frame = requestAnimationFrame(scrollAtEdge);
   }
   function begin() {
-    const picture = cardOf(drag.imageId)?.querySelector(".photo-thumbnail img");
+    const picture = cardOf(drag.imageId)?.querySelector("img");
     if (!picture) { end(); return; }
     drag.size = Math.min(picture.clientWidth, 140);
     drag.ghost = document.createElement("img");
@@ -118,12 +123,12 @@ export function createPhotoDrag({ root }) {
   root.addEventListener("pointerdown", (event) => {
     if (drag || event.button !== 0 || !event.isPrimary) return;
     // A finger on the picture scrolls the page, so touch drags by the handle only.
-    const grip = event.target.closest(event.pointerType === "touch" ? "[data-photo-drag]" : "[data-photo-drag], .photo-thumbnail");
-    const list = grip?.closest(".listings-image")?.querySelector("[data-image-place]");
-    if (!list || list.disabled) return;
-    drag = { imageId: list.dataset.imagePlace, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY };
+    const grip = event.target.closest(event.pointerType === "touch" ? "[data-photo-drag]" : `[data-photo-drag], ${pictureSelector}`);
+    const list = grip?.closest(cardSelector)?.querySelector(listSelector);
+    if (!list || list.disabled || list.options.length < 2) return;
+    drag = { imageId: nameOf(list), pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY };
     for (const [type, listener] of LISTENERS) document.addEventListener(type, listener, true);
   });
   // The browser's own picture dragging would take over otherwise.
-  root.addEventListener("dragstart", (event) => { if (event.target.closest?.(".listings-gallery")) event.preventDefault(); });
+  root.addEventListener("dragstart", (event) => { if (event.target.closest?.(gallery)) event.preventDefault(); });
 }

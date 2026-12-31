@@ -1,4 +1,5 @@
 import { comparison, editedFields, issueList, openEditDialog, toFormValue } from "./amazon-listing-editor.js";
+import { ETSY_PHOTOS, createPhotoDrag, dragHandleMarkup } from "./listing-photo-drag.js";
 import { fetchEtsyConfirmers, runCatalogAction, uploadEtsyPhoto } from "./listings-api.js";
 
 // Editing a live Etsy listing: the form, the old and new comparison, Confirm, and the
@@ -59,12 +60,12 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
   function photoListMarkup() {
     const list = photos();
     const places = (index) => list.map((_photo, place) => `<option value="${place}" ${place === index ? "selected" : ""}>${place + 1}${place ? "" : " (main)"}</option>`).join("");
-    return `<ol class="etsy-photos">${list.map((photo, index) => `<li><img src="${escapeHtml(photo.url)}" alt="Photo ${index + 1}" /><div class="amazon-edit-field">
+    return `<ol class="etsy-photos">${list.map((photo, index) => `<li><div class="etsy-photo-picture">${list.length > 1 ? dragHandleMarkup() : ""}<img src="${escapeHtml(photo.url)}" alt="Photo ${index + 1}" /></div><div class="amazon-edit-field">
         <label for="etsy-photo-alt-${index}">Alt text of photo ${index + 1}</label><textarea id="etsy-photo-alt-${index}" rows="2" maxlength="500" data-photo-alt="${index}">${escapeHtml(photo.alt)}</textarea>
         <div class="etsy-photo-actions"><label>Position <select data-photo-place="${index}" aria-label="Position of photo ${index + 1}">${places(index)}</select></label>
           <label class="catalog-button">Replace<input type="file" accept="image/jpeg,image/png" data-photo-replace="${index}" aria-label="Replace photo ${index + 1}" /></label>
           <button type="button" class="catalog-button" data-photo-remove="${index}" aria-label="Remove photo ${index + 1}" ${list.length > 1 ? "" : "disabled"}>Remove</button></div></div></li>`).join("")}</ol>
-      <div class="etsy-photo-actions"><label class="catalog-button">Add photos<input type="file" accept="image/jpeg,image/png" multiple data-photo-add ${list.length >= MAX_PHOTOS ? "disabled" : ""} /></label><span class="catalog-muted">${list.length} of ${MAX_PHOTOS} photos. JPEG or PNG, up to 10 MB each. Alt text describes a photo for people who can't see it, and for search.</span></div>`;
+      <div class="etsy-photo-actions"><label class="catalog-button">Add photos<input type="file" accept="image/jpeg,image/png" multiple data-photo-add ${list.length >= MAX_PHOTOS ? "disabled" : ""} /></label><span class="catalog-muted">${list.length} of ${MAX_PHOTOS} photos. ${list.length > 1 ? "Drag them into order, or pick a Position. " : ""}JPEG or PNG, up to 10 MB each. Alt text describes a photo for people who can't see it, and for search.</span></div>`;
   }
   function drawPhotos(focus = "") {
     const node = view.querySelector("[data-etsy-photos]");
@@ -271,6 +272,7 @@ export function createEtsyListingEditor({ root, view, getListing, runAction, rel
     const limit = view.querySelector(`[data-etsy-limit="${CSS.escape(etsyField)}"]`);
     if (limit) limit.textContent = limitText(editing().fields.find((field) => field.id === etsyField), event.target.value);
   });
+  createPhotoDrag({ root: view, ...ETSY_PHOTOS });
   view.addEventListener("change", (event) => {
     const { photoPlace, photoReplace, photoAdd, optionPart, option, choice } = event.target.dataset;
     if (!edit) return;

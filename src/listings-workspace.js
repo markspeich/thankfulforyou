@@ -8,7 +8,7 @@ import { BADGE_HOLDER, DETAIL_KEYS_BY_ATTRIBUTE, NUMBER_KEYS, TEXT_KEYS, answerK
 import { productPanelMarkup } from "./amazon-product-panel.js";
 import { readyChecklistMarkup, variationTitleWarning } from "./amazon-ready-checklist.js";
 import { photoButtonMarkup, photoThumbnailMarkup } from "./photo-viewer.js";
-import { createPhotoDrag, dragHandleMarkup } from "./listing-photo-drag.js";
+import { DRAFT_PHOTOS, createPhotoDrag, dragHandleMarkup } from "./listing-photo-drag.js";
 import { createPhotoDeletion, deleteButtonMarkup, etsyPhotosMarkup } from "./listing-photo-delete.js";
 
 const EMPTY_BULLETS = Object.freeze(["", "", "", "", ""]);
@@ -746,7 +746,7 @@ export function createListingsWorkspace({ root, getAccessToken, onAccessToken, o
   root.addEventListener("click", event => {
     if (!loading && event.target.closest("[data-choose-file]")) root.querySelector("[data-upload]")?.click();
   });
-  createPhotoDrag({ root });
+  createPhotoDrag({ root, ...DRAFT_PHOTOS });
   root.addEventListener("dragover", event => {
     const zone = event.target.closest("[data-upload-zone]");
     if (!zone) return;
