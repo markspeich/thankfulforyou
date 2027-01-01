@@ -28,9 +28,9 @@ from shapely.ops import unary_union
 from shapely.validation import make_valid
 
 if __package__:
-    from .export_lightburn import build_lightburn_project, make_piece
+    from .export_lightburn import build_lightburn_project, is_oversized, make_piece
 else:
-    from export_lightburn import build_lightburn_project, make_piece
+    from export_lightburn import build_lightburn_project, is_oversized, make_piece
 
 MM_PER_INCH = 25.4
 BATCH_EXPORT_START_STEP_MM = 2.03 * MM_PER_INCH
@@ -2770,8 +2770,8 @@ LIGHTBURN_CURVE_TOLERANCE_MM = 0.02
 LIGHTBURN_SIMPLIFY_TOLERANCE_MM = 0.01
 
 
-def outline_contours(path_data):
-    return [(points, True) for points in parse_svg_path_to_subpaths(path_data, LIGHTBURN_CURVE_TOLERANCE_MM)]
+def outline_contours(path_data, tolerance_mm=LIGHTBURN_CURVE_TOLERANCE_MM):
+    return [(points, True) for points in parse_svg_path_to_subpaths(path_data, tolerance_mm)]
 
 
 def artwork_contours(element, transform):
@@ -2836,6 +2836,89 @@ def border_contours(order):
     ]
 
 
+NOTE_FONT_PATH = Path(__file__).resolve().parent / "fonts" / "DejaVuSansCondensed-Bold.ttf"
+NOTE_TEXT_SIZE_MM = 4.5
+NOTE_LINE_HEIGHT_MM = 5.5
+NOTE_MAX_WIDTH_MM = 42.0
+# Notes are only read on screen, so coarse curves keep the file small.
+NOTE_CURVE_TOLERANCE_MM = 0.06
+
+
+class NoteWriter:
+    """Draws operator notes as outlines, because LightBurn's own text format is undocumented."""
+
+    def __init__(self):
+        font = TTFont(NOTE_FONT_PATH)
+        self.glyphs = font.getGlyphSet()
+        self.characters = font.getBestCmap()
+        self.scale = NOTE_TEXT_SIZE_MM / font["head"].unitsPerEm
+        self.ascent = font["hhea"].ascent * self.scale
+
+    def glyph(self, character):
+        return self.glyphs[self.characters.get(ord(character)) or self.characters[0xFFFD]]
+
+    def width(self, text):
+        return sum(self.glyph(character).width for character in text) * self.scale
+
+    def wrap(self, text):
+        lines = []
+        line = ""
+        for word in text.split():
+            if line and self.width(f"{line} {word}") <= NOTE_MAX_WIDTH_MM:
+                line = f"{line} {word}"
+                continue
+            if line:
+                lines.append(line)
+            # A word wider than the note is broken, so it can't run into another piece.
+            while self.width(word) > NOTE_MAX_WIDTH_MM:
+                end = next(end for end in range(len(word), 0, -1) if self.width(word[:end]) <= NOTE_MAX_WIDTH_MM)
+                lines.append(word[:end])
+                word = word[end:]
+            line = word
+        return [*lines, line] if line else lines
+
+    def draw(self, notes):
+        """Lay notes out right-aligned, next to the piece that follows them."""
+        # NFC joins accents to their letters. Emoji modifiers have no shape of their own.
+        lines = [
+            line
+            for note in notes
+            for line in self.wrap("".join(
+                character for character in unicodedata.normalize("NFC", note)
+                if character.isspace() or unicodedata.category(character) not in {"Cc", "Cf", "Mn"}
+            ))
+        ]
+        if not lines:
+            return None
+        block_width = max(map(self.width, lines))
+        contours = []
+        for index, line in enumerate(lines):
+            x = block_width - self.width(line)
+            baseline = index * NOTE_LINE_HEIGHT_MM + self.ascent
+            for character in line:
+                glyph = self.glyph(character)
+                pen = SVGPathPen(self.glyphs)
+                glyph.draw(TransformPen(pen, (self.scale, 0, 0, -self.scale, x, baseline)))
+                contours.extend(outline_contours(pen.getCommands(), NOTE_CURVE_TOLERANCE_MM))
+                x += glyph.width * self.scale
+        return {
+            "contours": contours,
+            "width": block_width,
+            "height": len(lines) * NOTE_LINE_HEIGHT_MM,
+        }
+
+
+def piece_notes(order, part):
+    """Notes for one piece. Notes about the border alone stay off the name."""
+    if part == "border":
+        return important_note_lines({**order, "export_part": "border"})
+    custom = order.get("custom_notes")
+    return [
+        *important_note_lines({**order, "export_part": "name"}),
+        *((line.strip() for line in custom.splitlines() if line.strip()) if isinstance(custom, str) else ()),
+    ]
+
+
 def build_lightburn_batch(root, payload):
     """Turn a batch into a LightBurn project with one page per acrylic color.
 
@@ -2843,16 +2926,12 @@ def build_lightburn_batch(root, payload):
     src/production-batch-export-order.js.
     """
     designs = []
-    notes = []
+    note_writer = NoteWriter()
     for layout in payload["layouts"]:
         label = str(layout.get("orderLabel") or layout.get("text") or "Design")
         order = build_single_order_paths(root, layout)
         if len(order["fixed_svgs"]) < len(layout.get("fixedSvgs") or []):
             raise ValueError(f"LightBurn file: The artwork in {label} could not be loaded. Open that design, check its artwork and save it, then try again.")
-        # Page names already show the color and ADHESIVE.
-        lines = important_note_lines({**order, "export_part": "border"})
-        if lines:
-            notes.append(f"{label}: {', '.join(lines)}")
         designs.append({
             "label": label,
             "order": order,
@@ -2870,13 +2949,17 @@ def build_lightburn_batch(root, payload):
                 design[entry["part"]],
                 design["name"] if is_border else (),
                 mirrored=entry.get("mirrored") is True,
-                label=design["label"],
             )
             if not piece:
                 raise ValueError(f"LightBurn file: {design['label']} has no {entry['part']} to cut. Open that design and save it again, then try again.")
+            notes = piece_notes(design["order"], entry["part"])
+            if is_oversized(piece):
+                notes.append("LARGER THAN THE SHEET")
+            # Page names already show the color and ADHESIVE.
+            piece["note"] = note_writer.draw(notes)
             pieces.extend([piece] * design["order"]["quantity"])
         pages.append({"name": page["name"], "material": page["material"], "pieces": pieces})
-    return build_lightburn_project(pages, notes)
+    return build_lightburn_project(pages)
 
 
 def build_batch_svg(root, layouts):

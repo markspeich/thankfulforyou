@@ -6,7 +6,7 @@ const versionArgs = !process.env.PYTHON && process.platform === "win32" ? ["-3.1
 
 function run(payload) {
   return spawnSync(pythonCommand, [...versionArgs, "tools/export_svg.py"], {
-    cwd: process.cwd(), encoding: "utf8", input: JSON.stringify({ outputMode: "lightburn", ...payload }),
+    cwd: process.cwd(), encoding: "utf8", maxBuffer: 20 * 1024 * 1024, input: JSON.stringify({ outputMode: "lightburn", ...payload }),
   });
 }
 
@@ -90,18 +90,61 @@ describe("LightBurn project", () => {
     });
   });
 
-  test("keeps an oversized piece in the file and says so in the notes", () => {
+  const isNote = ({ cut, box: [left] }, pieceLeft) => cut === 2 && left > pieceLeft;
+  const around = (shapes) => [
+    Math.min(...shapes.map(({ box: bounds }) => bounds[0])), Math.min(...shapes.map(({ box: bounds }) => bounds[1])),
+    Math.max(...shapes.map(({ box: bounds }) => bounds[2])), Math.max(...shapes.map(({ box: bounds }) => bounds[3])),
+  ];
+
+  test("keeps an oversized piece in the file with a note beside it", () => {
     const xml = build({ layouts: [layout({ width: 500 })], pages: [page("Black", [border])] });
     expect(pageNames(xml)).toEqual(["Black"]);
-    expect(xml).toContain('ShowOnLoad="1" Notes="Black: #1 Mia is larger than a 12 x 19 inch sheet"');
+    expect(paths(xml).filter((shape) => isNote(shape, 505)).length).toBeGreaterThan(10);
   });
 
-  test("puts order notes in the project notes, and none when there are none", () => {
-    const pages = [page("Black", [border])];
-    expect(build({ layouts: [layout()], pages })).toContain('<Notes ShowOnLoad="0" Notes=""/>');
-    const xml = build({ layouts: [layout({ isKeychain: true, weldExportedDesign: false, customNotes: 'Use "gold" <ring>' })], pages });
-    expect(xml).toContain('ShowOnLoad="1"');
-    expect(xml).toMatch(/#1 Mia: Keychain, NOT WELDED, Use (&quot;|")gold(&quot;|") &lt;ring&gt;/);
+  test("puts notes on the uncut layer to the left of their piece, clear of the next column", () => {
+    const xml = build({
+      layouts: [layout({ width: 100, height: 90, quantity: "4", customNotes: 'Fix "i" é' })],
+      pages: [page("Black", [border])],
+    });
+    const outlines = paths(xml).filter(({ cut }) => cut === 0).map(({ box: bounds }) => bounds);
+    const nextColumn = outlines[3][0];
+    const notes = around(paths(xml).filter((shape) => isNote(shape, 105) && shape.box[2] < nextColumn && shape.box[1] < 95));
+    // x is the distance from the right edge, so a larger x is further left.
+    expect(notes[0]).toBeGreaterThanOrEqual(108);
+    expect(notes[2]).toBeLessThanOrEqual(nextColumn - 2.5);
+    expect((notes[1] + notes[3]) / 2).toBeCloseTo(50, -1);
+    // All four copies have the note, and the project opens without a pop-up.
+    expect(paths(xml).filter(({ cut }) => cut === 2).length % 4).toBe(0);
+    expect(xml).toContain('<Notes ShowOnLoad="0" Notes=""/>');
+  });
+
+  test("does not let a note push a piece that fits onto another page", () => {
+    const xml = build({ layouts: [layout({ width: 470, customNotes: "Check this one" })], pages: [page("Black", [border])] });
+    expect(pageNames(xml)).toEqual(["Black"]);
+  });
+
+  test("keeps long and tall notes clear of the pieces after them", () => {
+    const customNotes = Array.from({ length: 12 }, () => "Supercalifragilisticexpialidociousandthensomemore").join("\n");
+    const xml = build({ layouts: [layout({ quantity: "2", customNotes })], pages: [page("Black", [border])] });
+    const [first, second] = paths(xml).filter(({ cut }) => cut === 0).map(({ box: bounds }) => bounds);
+    const noteShapes = paths(xml).filter((shape) => isNote(shape, 65));
+    const firstNote = around(noteShapes.slice(0, noteShapes.length / 2));
+    expect(firstNote[2] - firstNote[0]).toBeLessThanOrEqual(42);
+    expect(second[1]).toBeGreaterThan(firstNote[3]);
+    expect(first[1]).toBe(5);
+  });
+
+  test("shows each note beside the piece it is about", () => {
+    const guideCount = (piece, rest) => paths(build({ layouts: [layout(rest)], pages: [page("Black", [piece])] })).filter(({ cut }) => cut === 2).length;
+    const plainBorder = guideCount(border, {});
+    expect(guideCount(name, {})).toBe(0);
+    expect(guideCount(name, { isKeychain: true })).toBe(0);
+    expect(guideCount(border, { isKeychain: true })).toBeGreaterThan(plainBorder);
+    for (const rest of [{ weldExportedDesign: false }, { customNotes: "Fix i" }]) {
+      expect(guideCount(name, rest)).toBeGreaterThan(0);
+      expect(guideCount(border, rest)).toBeGreaterThan(plainBorder);
+    }
   });
 
   test("scales fixed artwork, keeps it with the name and joins its border to the backing", () => {

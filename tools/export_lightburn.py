@@ -16,7 +16,10 @@ PIECE_GAP_MM = 3.0
 USABLE_WIDTH_MM = SHEET_WIDTH_MM - 2 * SHEET_MARGIN_MM
 USABLE_HEIGHT_MM = SHEET_HEIGHT_MM - 2 * SHEET_MARGIN_MM
 
-NAME_GUIDE_CUT_INDEX = 2
+# Notes sit beside their piece on the guide layer, so they are never cut.
+NOTE_GAP_MM = 3.0
+
+GUIDE_CUT_INDEX = 2
 # Page material -> (LightBurn layer number, material library entry).
 # LightBurn fixes each layer's color: 0 black, 1 blue, 2 red, 4 yellow.
 MATERIAL_LAYERS = {
@@ -35,11 +38,12 @@ UI_PREFS = (
 )
 
 
-def make_piece(contours, guide_contours=(), mirrored=False, label=""):
+def make_piece(contours, guide_contours=(), mirrored=False, note=None):
     """Move a piece to its own top-left corner.
 
     Contours are (points, is_closed) pairs in millimeters. Guide contours keep
-    their place on the piece but do not affect the space it takes.
+    their place on the piece but do not affect the space it takes. A note is
+    {"contours", "width", "height"}, drawn to the left of the piece.
     """
     points = [point for contour, _ in contours for point in contour]
     if not points:
@@ -56,7 +60,7 @@ def make_piece(contours, guide_contours=(), mirrored=False, label=""):
         "guides": place(guide_contours),
         "width": max(sign * x for x, _ in points) - left,
         "height": max(y for _, y in points) - top,
-        "label": label,
+        "note": note,
     }
 
 
@@ -68,6 +72,8 @@ def pack_sheets(pieces):
     """Fill sheets in order: down the right edge, then the next column to its left.
 
     Returns sheets of (piece, from_right, from_top), measured from the margin.
+    A note keeps the pieces after it clear, but may reach past the sheet's edge,
+    because it is not cut.
     """
     sheets = [[]]
     from_right = from_top = column_width = 0.0
@@ -75,12 +81,13 @@ def pack_sheets(pieces):
         if from_top and from_top + piece["height"] > USABLE_HEIGHT_MM:
             from_right += column_width + PIECE_GAP_MM
             from_top = column_width = 0.0
-        if sheets[-1] and from_right + max(column_width, piece["width"]) > USABLE_WIDTH_MM:
+        if sheets[-1] and from_right + piece["width"] > USABLE_WIDTH_MM:
             sheets.append([])
             from_right = from_top = column_width = 0.0
         sheets[-1].append((piece, from_right, from_top))
-        from_top += piece["height"] + PIECE_GAP_MM
-        column_width = max(column_width, piece["width"])
+        note = piece["note"]
+        from_top += max(piece["height"], note["height"] if note else 0.0) + PIECE_GAP_MM
+        column_width = max(column_width, piece["width"] + (NOTE_GAP_MM + note["width"] if note else 0.0))
     return sheets
 
 
@@ -120,6 +127,19 @@ def piece_group(contours, piece, from_right, from_top, cut_index):
     return f'<Shape Type="Group"><XForm>1 0 0 1 0 0</XForm><Children>\n{shapes}</Children></Shape>\n'
 
 
+def note_group(piece, from_right, from_top):
+    note = piece["note"]
+    if not note:
+        return ""
+    # Centered on the piece, or level with its top when the note is taller.
+    down = max(0.0, (piece["height"] - note["height"]) / 2)
+    contours = [
+        ([(x - NOTE_GAP_MM - note["width"], y + down) for x, y in points], closed)
+        for points, closed in note["contours"]
+    ]
+    return piece_group(contours, piece, from_right, from_top, GUIDE_CUT_INDEX)
+
+
 def cut_settings():
     layers = [
         f'<CutSetting type="Cut"><index Value="{index}"/><name Value="{entry}"/>'
@@ -127,10 +147,10 @@ def cut_settings():
         f'<priority Value="{index}"/></CutSetting>\n'
         for index, entry in MATERIAL_LAYERS.values()
     ]
-    # The name on a border only shows where to glue it, so its output is off.
+    # Names on borders and notes are only there to read, so the output is off.
     layers.insert(2, (
-        f'<CutSetting type="Scan"><index Value="{NAME_GUIDE_CUT_INDEX}"/><name Value="Name on border"/>'
-        f'<doOutput Value="0"/><priority Value="{NAME_GUIDE_CUT_INDEX}"/></CutSetting>\n'
+        f'<CutSetting type="Scan"><index Value="{GUIDE_CUT_INDEX}"/><name Value="Guide, not cut"/>'
+        f'<doOutput Value="0"/><priority Value="{GUIDE_CUT_INDEX}"/></CutSetting>\n'
     ))
     return "".join(layers)
 
@@ -140,14 +160,10 @@ def attribute(value):
     return quoteattr(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value)))
 
 
-def build_lightburn_project(pages, notes=()):
+def build_lightburn_project(pages):
     """Write pages of {"name", "material", "pieces"} as one project."""
-    notes = list(notes)
     sheets = []
     for page in pages:
-        for piece in page["pieces"]:
-            if is_oversized(piece):
-                notes.append(f"{page['name']}: {piece['label'] or 'A piece'} is larger than a 12 x 19 inch sheet")
         for index, sheet in enumerate(pack_sheets(page["pieces"]) if page["pieces"] else []):
             sheets.append((f"{page['name']} {index + 1}" if index else page["name"], page["material"], sheet))
     if not sheets:
@@ -157,7 +173,8 @@ def build_lightburn_project(pages, notes=()):
         cut_index = MATERIAL_LAYERS[material][0]
         return "".join(
             piece_group(piece["contours"], piece, from_right, from_top, cut_index)
-            + piece_group(piece["guides"], piece, from_right, from_top, NAME_GUIDE_CUT_INDEX)
+            + piece_group(piece["guides"], piece, from_right, from_top, GUIDE_CUT_INDEX)
+            + note_group(piece, from_right, from_top)
             for piece, from_right, from_top in sheet
         )
 
@@ -178,5 +195,5 @@ def build_lightburn_project(pages, notes=()):
             f'<Shape Type="Group" SubType="Page" Name={attribute(name)}><XForm>1 0 0 1 0 0</XForm><Children>\n'
             f"{sheet_shapes(material, sheet)}</Children></Shape>\n"
         )
-    parts.append(f'<Notes ShowOnLoad="{int(bool(notes))}" Notes={attribute(chr(10).join(notes))}/>\n</LightBurnProject>\n')
+    parts.append('<Notes ShowOnLoad="0" Notes=""/>\n</LightBurnProject>\n')
     return "".join(parts)
